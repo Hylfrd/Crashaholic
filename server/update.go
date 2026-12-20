@@ -30,7 +30,7 @@ var (
 // IsPersonalBuild keeps the fork outside the upstream updater across branding
 // changes. Both historical and current version prefixes identify this fork.
 func IsPersonalBuild(version string) bool {
-	return strings.HasPrefix(version, "personal-") || strings.HasPrefix(version, "prtseek-")
+	return strings.HasPrefix(version, "ctfagent-") || strings.HasPrefix(version, "personal-") || strings.HasPrefix(version, "prtseek-")
 }
 
 // RestartRequested 返回一个在"请退出并让守护进程重新拉起我"时关闭的 channel。

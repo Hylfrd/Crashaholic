@@ -1,7 +1,7 @@
 """Exercise the actual launcher against isolated services; the builder is a fixture.
 
 The separate build-state tests cover real source hashing. This fixture avoids a
-full npm/Go rebuild per launcher scenario, while running the real application.
+full Go rebuild per launcher scenario, while running the real application.
 """
 import hashlib
 import ctypes
@@ -25,19 +25,19 @@ def quote(value):
 
 def main():
     binary = Path(sys.argv[1]).resolve(strict=True)
-    build = json.loads((ROOT / 'server/webui/dist/build-info.json').read_text())
-    with tempfile.TemporaryDirectory(prefix='prtseek launcher ') as temporary:
+    build = json.loads(Path(str(binary) + '.build.json').read_text())
+    with tempfile.TemporaryDirectory(prefix='ctfagent launcher ') as temporary:
         # Windows runners may expose TEMP through RUNNER~1, while CIM returns
         # the long executable path. Compare canonical filesystem paths.
         root = Path(temporary).resolve()
         (root / '.dev').mkdir()
         (root / 'scripts').mkdir()
-        for name in ['start-prtseek.ps1', 'start-prtseek.cmd', 'update-prtseek.cmd']:
+        for name in ['start.ps1', 'update.cmd']:
             shutil.copy2(ROOT / name, root / name)
         (root / 'go.mod').write_text('fixture')
         (root / 'generation').write_text('1')
         # Legacy root exe must never shadow the source checkout build.
-        (root / 'prtseek.exe').write_bytes(b'old non-executable root artifact')
+        (root / 'ctfagent.exe').write_bytes(b'old non-executable root artifact')
         state = r"""
 const fs=require('fs'), crypto=require('crypto'), path=require('path');
 const root=path.resolve(__dirname,'..'), binary=process.argv[3];
@@ -49,11 +49,11 @@ else {try {process.exitCode=JSON.stringify(JSON.parse(fs.readFileSync(binary+'.b
         builder = """
 $ErrorActionPreference='Stop'
 if(Test-Path -LiteralPath (Join-Path $PSScriptRoot 'fail-build')) { throw 'Fixture compilation failure' }
-Copy-Item -LiteralPath $env:FIXTURE_BINARY -Destination (Join-Path $PSScriptRoot '.dev/prtseek-next.exe') -Force
-& node (Join-Path $PSScriptRoot 'scripts/build-state.mjs') write (Join-Path $PSScriptRoot '.dev/prtseek-next.exe')
+Copy-Item -LiteralPath $env:FIXTURE_BINARY -Destination (Join-Path $PSScriptRoot '.dev/ctfagent-next.exe') -Force
+& node (Join-Path $PSScriptRoot 'scripts/build-state.mjs') write (Join-Path $PSScriptRoot '.dev/ctfagent-next.exe')
 if($LASTEXITCODE -ne 0) {throw 'fixture metadata failed'}
 """
-        (root / 'build-prtseek.ps1').write_text(builder)
+        (root / 'build.ps1').write_text(builder)
         env = dict(os.environ, FIXTURE_BINARY=str(binary), FIXTURE_BUILD=json.dumps(build),
                    prtseek_CONFIG=str(root/'missing.json'), prtseek_DB_PATH=str(root/'test.db'), prtseek_SKILL_DIR=str(root/'skills'))
         sock = socket.socket()
@@ -65,19 +65,19 @@ if($LASTEXITCODE -ne 0) {throw 'fixture metadata failed'}
             # A background Windows child can inherit a pipe handle even when
             # its own stdout is redirected. Use files so communicate() does
             # not wait for a healthy long-lived service to close that handle.
-            script = str(root/'start-prtseek.ps1')
+            script = str(root/'start.ps1')
             if short_path:
                 buffer = ctypes.create_unicode_buffer(32768)
                 length = ctypes.windll.kernel32.GetShortPathNameW(script, buffer, len(buffer))
                 assert 0 < length < len(buffer), 'cannot resolve Windows short path'
                 script = buffer.value
             with (root/'launcher-test.log').open('w') as log:
-                result = subprocess.run([PS, '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, '-NoBrowser', '-Port', str(port), '-ProxyPort', '0', *extra], env=env, stdout=log, stderr=subprocess.STDOUT, timeout=90)
+                result = subprocess.run([PS, '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, '-Port', str(port), '-ProxyPort', '0', *extra], env=env, stdout=log, stderr=subprocess.STDOUT, timeout=90)
             assert (result.returncode == 0) == ok, (root/'launcher-test.log').read_text(errors='replace')
             return result
 
         def instances():
-            code = f"@(Get-CimInstance Win32_Process -Filter \"Name='prtseek.exe'\" | Where-Object {{$_.ExecutablePath -eq {quote(root/'.dev/prtseek.exe')} -or $_.ExecutablePath -eq {quote(root/'prtseek.exe')}}} | ForEach-Object {{$_.ProcessId}}) | ConvertTo-Json -Compress"
+            code = f"@(Get-CimInstance Win32_Process -Filter \"Name='ctfagent.exe'\" | Where-Object {{$_.ExecutablePath -eq {quote(root/'.dev/ctfagent.exe')} -or $_.ExecutablePath -eq {quote(root/'ctfagent.exe')}}} | ForEach-Object {{$_.ProcessId}}) | ConvertTo-Json -Compress"
             result = subprocess.check_output([PS, '-NoProfile', '-Command', code], text=True).strip()
             if not result:
                 return []
@@ -86,7 +86,7 @@ if($LASTEXITCODE -ne 0) {throw 'fixture metadata failed'}
 
         def stop():
             # Select by exact test-installation path again before any termination.
-            code = f"Get-CimInstance Win32_Process -Filter \"Name='prtseek.exe'\" | Where-Object {{$_.ExecutablePath -eq {quote(root/'.dev/prtseek.exe')} -or $_.ExecutablePath -eq {quote(root/'prtseek.exe')}}} | ForEach-Object {{Stop-Process -Id $_.ProcessId; Wait-Process -Id $_.ProcessId -Timeout 15 -ErrorAction SilentlyContinue}}"
+            code = f"Get-CimInstance Win32_Process -Filter \"Name='ctfagent.exe'\" | Where-Object {{$_.ExecutablePath -eq {quote(root/'.dev/ctfagent.exe')} -or $_.ExecutablePath -eq {quote(root/'ctfagent.exe')}}} | ForEach-Object {{Stop-Process -Id $_.ProcessId; Wait-Process -Id $_.ProcessId -Timeout 15 -ErrorAction SilentlyContinue}}"
             subprocess.run([PS, '-NoProfile', '-Command', code], check=True, capture_output=True)
 
         def health():
@@ -110,7 +110,7 @@ if($LASTEXITCODE -ne 0) {throw 'fixture metadata failed'}
             launch('-Update')
             second = instances()
             assert len(second) == 1 and second != first
-            assert (root/'.dev/prtseek.exe.previous').exists()
+            assert (root/'.dev/ctfagent.exe.previous').exists()
             stop()
             # A different process owning the requested port must be left alone.
             with socket.socket() as foreign:
@@ -120,9 +120,9 @@ if($LASTEXITCODE -ne 0) {throw 'fixture metadata failed'}
                 assert foreign.getsockname()[1] == port
             # A release install must work without source/build tooling.
             (root/'go.mod').unlink()
-            shutil.copy2(binary, root/'prtseek.exe')
+            shutil.copy2(binary, root/'ctfagent.exe')
             manifest = dict(build, binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest())
-            (root/'prtseek.exe.build.json').write_text(json.dumps(manifest))
+            (root/'ctfagent.exe.build.json').write_text(json.dumps(manifest))
             (root/'node.cmd').write_text('@echo off\nexit /b 99\n')
             launch()
             assert health()['ok'] and len(instances()) == 1

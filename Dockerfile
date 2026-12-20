@@ -1,17 +1,9 @@
-FROM node:22-bookworm-slim AS web-build
-WORKDIR /src
-COPY web/package*.json ./web/
-RUN cd web && npm ci --no-audit --no-fund
-COPY . .
-RUN cd web && npm run build:static
-
 FROM golang:1.26.10-bookworm AS go-build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-COPY --from=web-build /src/web/out ./server/webui/dist
-RUN CGO_ENABLED=0 go build -trimpath -tags embedui -ldflags="-s -w -X main.version=$(tr -d '\r\n' < VERSION)" -o /prtseek ./cmd/prtseek
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=$(tr -d '\r\n' < VERSION)" -o /ctfagent ./cmd/ctfagent
 
 FROM python:3.12-slim-bookworm
 
@@ -32,11 +24,11 @@ RUN npm install -g @playwright/mcp@latest @playwright/cli@latest playwright@late
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 # 使用上面的源码构建产物。
-COPY --from=go-build /prtseek /app/prtseek
+COPY --from=go-build /ctfagent /app/ctfagent
 # 守护启动脚本：进程退出后按退出码决定是否重新拉起。
-# 它同时负责把 SIGTERM 转发给 prtseek，保证容器停止时可以优雅关闭。
+# 它同时负责把 SIGTERM 转发给 ctfagent，保证容器停止时可以优雅关闭。
 COPY start.sh /app/start.sh
-RUN chmod +x /app/prtseek /app/start.sh
+RUN chmod +x /app/ctfagent /app/start.sh
 COPY skills/ /app/skills/
 # data/（SQLite + jwt.key）持久化点
 VOLUME ["/app/data"]

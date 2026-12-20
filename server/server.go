@@ -31,14 +31,11 @@ import (
 	"github.com/Autumn-27/norma/transcript"
 )
 
-// BuildVersion is the backend application version, injected from cmd/prtseek at
-// startup (which in turn gets it from -ldflags "-X main.version=<tag>").
-// Defaults to "dev" for local builds. Exposed to the frontend via GET /api/health.
+// BuildVersion and BuildID identify the running backend to the launcher.
 var BuildVersion = "dev"
-var WebUIBuildID string
+var BuildID string
 
-// Server exposes the prtseek backend over a JSON HTTP API for the shadcn/ui
-// frontend.
+// Server exposes the JSON HTTP API.
 type Server struct {
 	scheduleMu sync.Mutex
 	m          *Manager
@@ -1043,13 +1040,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/intercept/judge", s.interceptSetJudgeConfig)
 	mux.HandleFunc("GET /api/intercept/judge/usage", s.interceptJudgeUsage) // 兜底审批累计 token 用量
 
-	// /api/* goes through CORS + JWT; everything else is served by the embedded
-	// frontend (no JWT required; the optional Basic Auth gate wraps both). With the
-	// no-embed build the webui handler just 404s (run `next dev` separately).
 	api := cors(s.requireAuth(mux))
 	root := http.NewServeMux()
 	root.Handle("/api/", api)
-	root.Handle("/", s.webuiHandler())
 	return s.requireBasicAuth(root)
 }
 
@@ -1057,7 +1050,7 @@ func (s *Server) Handler() http.Handler {
 
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, 200, map[string]any{"ok": true, "service": "prtseek", "version": BuildVersion, "build_id": WebUIBuildID})
+	writeJSON(w, 200, map[string]any{"ok": true, "service": "ctfagent", "version": BuildVersion, "build_id": BuildID})
 }
 
 func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
@@ -3615,8 +3608,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if req.NotifyBaseURL != nil {
-		// 统一裁掉尾部斜杠:回链拼接用的是 fmt.Sprintf("%s/function/..."),
-		// 留着尾部斜杠会产出 "//function/..." 这种双斜杠路径。
+		// 裁掉尾部斜杠，避免通知中的 API 链接出现双斜杠。
 		base := trimTrailingSlash(strings.TrimSpace(*req.NotifyBaseURL))
 		if base != "" && !strings.HasPrefix(base, "http://") && !strings.HasPrefix(base, "https://") {
 			writeErr(w, 400, "回链地址需以 http:// 或 https:// 开头")

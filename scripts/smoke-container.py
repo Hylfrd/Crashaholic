@@ -5,6 +5,7 @@ import secrets
 import socket
 import subprocess
 import time
+import urllib.error
 import urllib.request
 import uuid
 
@@ -14,7 +15,7 @@ def main():
     parser.add_argument("image")
     parser.add_argument("--host-network", action="store_true")
     args = parser.parse_args()
-    name = "prtseek-smoke-" + uuid.uuid4().hex[:12]
+    name = "ctfagent-smoke-" + uuid.uuid4().hex[:12]
     volume = name + "-data"
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -46,8 +47,14 @@ def main():
                     time.sleep(0.5)
             else:
                 raise RuntimeError("Container health check timed out")
-            assert b"<html" in request("/chat/").lower()
-            assert json.loads(request("/api/health"))["build_id"] == json.loads(request("/build-info.json"))["source_id"]
+            assert json.loads(request("/api/health"))["service"] == "ctfagent"
+            for path in ("/", "/chat/", "/build-info.json"):
+                try:
+                    request(path)
+                except urllib.error.HTTPError as err:
+                    assert err.code == 404, (path, err.code)
+                else:
+                    raise AssertionError(f"Unexpected public route: {path}")
             assert json.loads(request("/api/auth/status"))["initialized"] == bool(attempt)
             if not attempt:
                 request("/api/auth/init", {"password": password})
@@ -61,7 +68,7 @@ def main():
     finally:
         docker("rm", "-f", name, check=False)
         docker("volume", "rm", volume, check=False)
-    print("PASS: container health, embedded UI, login, volume persistence after replacement, graceful shutdown")
+    print("PASS: container health, API-only routing, login, volume persistence after replacement, graceful shutdown")
 
 
 if __name__ == "__main__":

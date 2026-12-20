@@ -1,4 +1,4 @@
-"""Start an isolated installation, check the embedded UI, and verify SQLite restart persistence."""
+"""Start an isolated installation, check the API-only routing, and verify SQLite restart persistence."""
 import argparse
 import json
 import os
@@ -8,6 +8,7 @@ import socket
 import subprocess
 import tempfile
 import time
+import urllib.error
 import urllib.request
 
 
@@ -23,7 +24,7 @@ def main():
     parser.add_argument("--launcher", type=Path, help="Optional Unix start.sh to exercise signal forwarding")
     args = parser.parse_args()
     binary = args.binary.resolve(strict=True)
-    with tempfile.TemporaryDirectory(prefix="prtseek-smoke-") as directory:
+    with tempfile.TemporaryDirectory(prefix="ctfagent-smoke-") as directory:
         root = Path(directory)
         env = dict(os.environ, prtseek_DB_PATH=str(root / "state.db"),
                    prtseek_CONFIG=str(root / "missing-config.json"), prtseek_SKILL_DIR=str(root / "skills"))
@@ -52,10 +53,14 @@ def main():
                             time.sleep(0.5)
                     else:
                         raise RuntimeError("Health check timed out")
-                    assert b"<html" in request("/chat/").lower(), "Embedded chat page is missing"
-                    health = json.loads(request("/api/health"))
-                    metadata = json.loads(request("/build-info.json"))
-                    assert len(health["build_id"]) == 64 and health["build_id"] == metadata["source_id"]
+                    assert json.loads(request("/api/health"))["service"] == "ctfagent"
+                    for path in ("/", "/chat/", "/build-info.json"):
+                        try:
+                            request(path)
+                        except urllib.error.HTTPError as err:
+                            assert err.code == 404, (path, err.code)
+                        else:
+                            raise AssertionError(f"Unexpected public route: {path}")
                     initialized = json.loads(request("/api/auth/status"))["initialized"]
                     assert initialized == bool(attempt), "SQLite state did not survive restart"
                     if not attempt:
@@ -73,7 +78,7 @@ def main():
                         process.kill()
                         process.wait()
                         raise RuntimeError("Launcher did not stop after termination")
-        print("PASS: health, embedded UI, SQLite initialization, restart persistence, process shutdown")
+        print("PASS: health, API-only routing, SQLite initialization, restart persistence, process shutdown")
 
 
 if __name__ == "__main__":

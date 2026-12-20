@@ -1,22 +1,19 @@
 #!/usr/bin/env bash
-# prtseek cross-platform release builder.
+# ctfagent cross-platform release builder.
 #
-# The default mode builds one target and embeds the already-exported frontend.
 # `./build.sh --release` builds and packages all supported desktop/server targets.
 #
 # Environment variables:
 #   prtseek_TARGET_OS=linux             One target OS in single-target mode.
 #   prtseek_TARGET_ARCH=amd64           One target arch in single-target mode.
 #   prtseek_TARGETS=linux/amd64,...     Comma-separated targets for multi-target mode.
-#   prtseek_BUILD_VERSION=prtseek-v1.3.0        Version embedded in the binary and archive name.
-#   prtseek_OUTPUT=/path/to/prtseek       Explicit binary path in single-target mode.
+#   prtseek_BUILD_VERSION=ctfagent-v1.3.0        Version embedded in the binary and archive name.
+#   prtseek_OUTPUT=/path/to/ctfagent       Explicit binary path in single-target mode.
 #   prtseek_OUTPUT_DIR=dist             Directory for default binary paths.
 #   prtseek_PACKAGE=1                   Create a zip archive for each target.
 #   prtseek_PACKAGE_DIR=dist            Directory for release archives.
 #   prtseek_COMPRESS=off                UPX mode: off, auto, or required.
 #   prtseek_UPX_ARGS="--best --lzma"    Arguments passed to UPX.
-#   prtseek_SKIP_FRONTEND=1             Reuse server/webui/dist (for CI artifact builds).
-#   prtseek_SKIP_NPM_CI=1               Skip npm ci while rebuilding the frontend.
 #   prtseek_GOSUMDB=sum.golang.org      Go checksum database.
 set -euo pipefail
 
@@ -58,8 +55,6 @@ prtseek_PACKAGE="${prtseek_PACKAGE-${ARTEX_PACKAGE-}}"
 prtseek_PACKAGE_DIR="${prtseek_PACKAGE_DIR-${ARTEX_PACKAGE_DIR-}}"
 prtseek_COMPRESS="${prtseek_COMPRESS-${ARTEX_COMPRESS-}}"
 prtseek_UPX_ARGS="${prtseek_UPX_ARGS-${ARTEX_UPX_ARGS-}}"
-prtseek_SKIP_FRONTEND="${prtseek_SKIP_FRONTEND-${ARTEX_SKIP_FRONTEND-}}"
-prtseek_SKIP_NPM_CI="${prtseek_SKIP_NPM_CI-${ARTEX_SKIP_NPM_CI-}}"
 prtseek_GOSUMDB="${prtseek_GOSUMDB-${ARTEX_GOSUMDB-}}"
 prtseek_RELEASE="${prtseek_RELEASE-${ARTEX_RELEASE-}}"
 prtseek_RELEASE="${prtseek_RELEASE:-0}"
@@ -109,12 +104,12 @@ if [ -z "${prtseek_BUILD_VERSION:-}" ]; then
   prtseek_BUILD_VERSION="$(tr -d '\r\n' < VERSION)"
 fi
 # Every local build keeps the fork marker so upstream self-update stays disabled.
-# Accept prtseek-v1.3.0, v1.3.0, 1.3.0, or a development revision.
-prtseek_PACKAGE_VERSION="${prtseek_BUILD_VERSION#prtseek-}"
+# Accept ctfagent-v1.3.0, v1.3.0, 1.3.0, or a development revision.
+prtseek_PACKAGE_VERSION="${prtseek_BUILD_VERSION#ctfagent-}"
 prtseek_PACKAGE_VERSION="${prtseek_PACKAGE_VERSION#v}"
 case "$prtseek_PACKAGE_VERSION" in
-  [0-9]*) prtseek_BUILD_VERSION="prtseek-v${prtseek_PACKAGE_VERSION}" ;;
-  *) prtseek_BUILD_VERSION="prtseek-${prtseek_PACKAGE_VERSION}" ;;
+  [0-9]*) prtseek_BUILD_VERSION="ctfagent-v${prtseek_PACKAGE_VERSION}" ;;
+  *) prtseek_BUILD_VERSION="ctfagent-${prtseek_PACKAGE_VERSION}" ;;
 esac
 prtseek_OUTPUT_DIR="${prtseek_OUTPUT_DIR:-dist}"
 prtseek_PACKAGE_DIR="${prtseek_PACKAGE_DIR:-$prtseek_OUTPUT_DIR}"
@@ -126,21 +121,6 @@ else
   prtseek_TARGET_OS="${prtseek_TARGET_OS:-$(GOSUMDB="$prtseek_GOSUMDB" go env GOOS)}"
   prtseek_TARGET_ARCH="${prtseek_TARGET_ARCH:-$(GOSUMDB="$prtseek_GOSUMDB" go env GOARCH)}"
   prtseek_TARGETS="${prtseek_TARGETS:-${prtseek_TARGET_OS}/${prtseek_TARGET_ARCH}}"
-fi
-
-if [ "${prtseek_SKIP_FRONTEND:-0}" = "1" ]; then
-  [ -d server/webui/dist ] || die "prtseek_SKIP_FRONTEND=1 但 server/webui/dist 不存在"
-else
-  command -v npm >/dev/null 2>&1 || die "未检测到 npm（前端静态构建需要 Node.js/npm）"
-  command -v rsync >/dev/null 2>&1 || die "未检测到 rsync"
-  info "构建前端静态资源"
-  if [ "${prtseek_SKIP_NPM_CI:-0}" != "1" ]; then
-    (cd web && npm ci)
-  fi
-  (cd web && npm run build:static)
-  info "同步前端资源到 server/webui/dist"
-  mkdir -p server/webui/dist
-  rsync -a --delete web/out/ server/webui/dist/
 fi
 
 compress_binary() {
@@ -182,7 +162,7 @@ package_binary() {
   binary="$1"
   goos="$2"
   goarch="$3"
-  package_name="prtseek-${prtseek_PACKAGE_VERSION}-${goos}-${goarch}"
+  package_name="ctfagent-${prtseek_PACKAGE_VERSION}-${goos}-${goarch}"
   package_root="${prtseek_PACKAGE_DIR}/${package_name}"
   archive="${prtseek_PACKAGE_DIR}/${package_name}.zip"
 
@@ -190,9 +170,9 @@ package_binary() {
   rm -rf "$package_root" "$archive"
   mkdir -p "$package_root"
   cp "$binary" "$package_root/"
-  # 按目标系统携带守护启动脚本；个人构建保留 prtseek 版本标记并禁用上游自更新。
+  # 按目标系统携带守护启动脚本；个人构建保留 ctfagent 版本标记并禁用上游自更新。
   if [ "$goos" = "windows" ]; then
-    cp start.bat start-prtseek.cmd start-prtseek.ps1 update-prtseek.cmd "$package_root/"
+    cp start.bat start.ps1 update.cmd "$package_root/"
   else
     cp start.sh "$package_root/"
     chmod +x "$package_root/start.sh"
@@ -201,7 +181,6 @@ package_binary() {
   cp "$binary.build.json" "$package_root/"
   cp VERSION "$package_root/"
   cp config.example.json "$package_root/"
-  if [ -f README.md ]; then cp README.md "$package_root/"; fi
   cp LICENSE "$package_root/"
   (cd "$prtseek_PACKAGE_DIR" && zip -q -r -9 "$(basename "$archive")" "$(basename "$package_root")")
   rm -rf "$package_root"
@@ -221,30 +200,30 @@ build_target() {
     *) die "不支持的系统：$goos（支持 linux、darwin、windows）" ;;
   esac
 
-  binary_name="prtseek"
-  [ "$goos" = "windows" ] && binary_name="prtseek.exe"
+  binary_name="ctfagent"
+  [ "$goos" = "windows" ] && binary_name="ctfagent.exe"
   if [ -n "${prtseek_OUTPUT:-}" ] && [ "$prtseek_RELEASE" != "1" ]; then
     output="$prtseek_OUTPUT"
   else
-    output="${prtseek_OUTPUT_DIR}/prtseek-${goos}-${goarch}/${binary_name}"
+    output="${prtseek_OUTPUT_DIR}/ctfagent-${goos}-${goarch}/${binary_name}"
   fi
   mkdir -p "$(dirname "$output")"
 
   info "编译 ${goos}/${goarch}，版本 ${prtseek_BUILD_VERSION}"
+  source_id="$(node scripts/build-state.mjs id)"
   GOSUMDB="$prtseek_GOSUMDB" \
   CGO_ENABLED=0 \
   GOOS="$goos" \
   GOARCH="$goarch" \
   go build \
     -buildvcs=false \
-    -tags embedui \
     -trimpath \
-    -ldflags "-s -w -buildid= -X main.version=${prtseek_BUILD_VERSION}" \
+    -ldflags "-s -w -buildid= -X main.version=${prtseek_BUILD_VERSION} -X main.buildID=$source_id" \
     -o "$output" \
-    ./cmd/prtseek
+    ./cmd/ctfagent
 
   compress_binary "$output" "$goos"
-  node scripts/build-state.mjs write "$output"
+  node scripts/build-state.mjs write "$output" "$source_id"
   if command -v file >/dev/null 2>&1; then file "$output"; fi
   if [ "$prtseek_PACKAGE" = "1" ]; then package_binary "$output" "$goos" "$goarch"; fi
   ok "编译完成：$output"

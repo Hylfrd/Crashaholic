@@ -693,7 +693,7 @@ func TestNotifyDeepLinkUsesPublicBaseURL(t *testing.T) {
 	if card == nil {
 		t.Fatalf("有回链时应用 ActionCard，得到 msgtype=%v", body["msgtype"])
 	}
-	want := fmt.Sprintf("https://artex.example.com/function/findings/detail?id=%d", finding)
+	want := fmt.Sprintf("https://artex.example.com/api/exploration/findings/%d", finding)
 	if card["singleURL"] != want {
 		t.Fatalf("回链不对\n期望 %s\n得到 %v", want, card["singleURL"])
 	}

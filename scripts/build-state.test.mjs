@@ -6,12 +6,12 @@ import path from "node:path";
 import { buildState, recordBuild, isCurrent } from "./build-state.mjs";
 
 test("source changes, missing manifests and replaced executables cannot reuse an old build", () => {
-  const root = mkdtempSync(path.join(tmpdir(), "prtseek-build-"));
+  const root = mkdtempSync(path.join(tmpdir(), "ctfagent-build-"));
   try {
     mkdirSync(path.join(root, "agent"));
     mkdirSync(path.join(root, "data"));
-    writeFileSync(path.join(root, "VERSION"), "prtseek-test\n");
-    const source = path.join(root, "agent/chat.go"), binary = path.join(root, "prtseek");
+    writeFileSync(path.join(root, "VERSION"), "ctfagent-test\n");
+    const source = path.join(root, "agent/chat.go"), binary = path.join(root, "ctfagent");
     writeFileSync(source, "source-v1"); writeFileSync(binary, "binary-v1");
     assert.equal(isCurrent(binary, root), false);
     recordBuild(binary, root);

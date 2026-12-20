@@ -11,22 +11,13 @@ __pycache__/
 *.pyc
 *.pyo
 
-# frontend
-web/node_modules/
-web/.next/
-web/.next-export/
-web/out/
-web/tsconfig.tsbuildinfo
-web/next-env.d.ts
-.vercel/
-web/public/demo-version.json
-web/public/build-info.json
 *.build.json
-/.prtseek-run/
+/.ctfagent-run/
 *.previous
 *.local
 
 # development tools
+/temp/
 .playwright-mcp/
 .playwright-cli/
 .idea/
@@ -41,22 +32,9 @@ Thumbs.db
 # claude code local state
 .claude/
 
-# 内嵌前端的单二进制产物
-/artex
-/prtseek
-/prtseek.exe
-# 一键更新在可执行文件旁留下的中间产物（暂存件 / 备份 / 失败版本 / 升级标记）
-/artex.new
-/artex.new.sha256
-/artex.old
-/artex.failed
-/artex.upgrade.json
-/prtseek.new
-/prtseek.new.sha256
-/prtseek.old
-/prtseek.failed
-/prtseek.upgrade.json
-/server/webui/dist/
+/ctfagent
+/ctfagent.exe
+/ctfagent-next
 /dist/
 
 # JWT 签名密钥（运行时生成，存项目根，绝不提交）
@@ -72,4 +50,3 @@ Thumbs.db
 /bench/
 /Dockerfile.bench
 /Dockerfile.bench.v2
-/web/.npm-cache/
