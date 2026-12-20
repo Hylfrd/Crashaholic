@@ -1,0 +1,103 @@
+# CTF Agent 逻辑分层。按主要职责为生产代码归类，路径相对仓库根目录。
+# 各层仍在同一进程中。测试沿用现有 Go 包，files 不包含 *_test.go。
+# flow 表示控制流，跨层依赖单列。分工由提示词引导，实际派发由运行时约束。
+
+[flow]
+request = ["intake", "turn", "workflow", "session"]
+research = ["session", "model", "tools", "memory", "session"]
+delegate = ["session", "workflow", "turn", "session"]
+finish = ["memory", "outcome", "turn"]
+unreadable_memory = ["turn", "text_reply", "model", "turn"]
+legacy_task = ["task_engine", "model", "tools", "task_engine"]
+
+[layer.intake]
+name = "01 接收请求"
+handoff = "鉴权，解析消息与附件，定位会话和工作目录。交给会话层的是用户输入及已保存材料的引用。"
+entry = "server/server.go → server/conversations.go · pgSendConversationMessage"
+files = ["server/auth.go", "server/basic_auth.go", "server/dto.go", "server/chat_mentions.go", "server/chatupload.go", "server/workspace.go"]
+
+[layer.turn]
+name = "02 管理会话和单轮运行"
+handoff = "同一会话串行处理消息，接收中断请求。登记轮次，记录调用量和结束原因。会话 ID 可复用，轮次 ID 每次新建。"
+entry = "reserveConversationTurn → runConversationTurn → runMeteredChat"
+files = ["server/conversations.go", "server/conversation_turns.go", "server/conversation_delete.go", "server/personal_settings.go"]
+
+[layer.workflow]
+name = "03 分配角色和共享预算"
+handoff = "根运行创建共享预算和取消信号。角色决定委派时新建子会话。父会话收取子结果，关闭时等待子任务退出。"
+entry = "beginCTFWorkflow → startCTFChild → waitCTFAgents → closeCTFWorkflow"
+files = ["server/agent_workflows.go", "server/ctf_execution.go", "agent/ctf.go", "agent/run_budget.go"]
+
+[layer.session]
+name = "04 执行单个 Agent"
+handoff = "为当前角色装配提示词、工具与历史记录。由 norma Session.Prompt 驱动模型与工具交互，把执行事件交给会话层。"
+entry = "ChatAgent.Chat → captureCTFResearch 或 captureRunSession"
+files = ["agent/chat.go", "agent/capture.go", "agent/session_resume.go", "agent/prompt*.go", "agent/noa.go", "agent/personal.go", "agent/runinfo.go", "agent/cancelcause.go", "agent/terminalreason.go", "agent/wrapup.go"]
+
+[layer.model]
+name = "05 调用模型"
+handoff = "将会话请求转成模型协议，处理流式响应、限流和计量，返回文本或工具调用。"
+files = ["agent/provider.go", "agent/flash*.go", "agent/request_limiter.go", "agent/model_meter.go", "server/llm*.go", "llmpool/*", "llmrec/*"]
+
+[layer.tools]
+name = "06 执行工具"
+handoff = "按权限和角色装配可用工具，经拦截检查执行请求，返回结果和错误。委派工具的生命周期由 workflow 管理。"
+files = [
+  "agent/assembly.go", "agent/deferred.go", "agent/host_tools.go", "agent/http_observation.go", "agent/toolcatalog.go", "agent/credentials.go",
+  "server/assembly.go", "server/customtool.go", "server/credentials.go", "server/mcpdiscover.go", "server/orchestration.go", "server/intercept.go",
+  "server/skill*.go", "server/tool*.go", "server/commands.go", "server/repeater.go", "guard/*", "intercept/*", "mcphttp/*", "skills/*", "traffic/*",
+]
+
+[layer.memory]
+name = "07 保存证据并决定是否继续"
+handoff = "观察工具结果，更新证据编号、进度和检查点。triage、command、solver 通过 research_status 结束分工。未结束则带最新摘要返回会话，writeup 不走强制续研。"
+entry = "researchRuntime.observe → researchContextProvider.prepare → captureCTFResearch"
+files = ["agent/research*.go", "agent/ctf_research.go", "server/personal_research.go"]
+
+[layer.outcome]
+name = "08 核对目标并交付"
+handoff = "report_outcome 可在执行中提交。核对证据引用和文件完整性，汇总进度并按条件归档。运行结束与题目验证各自记录，未报告的目标默认 unverified。"
+files = ["server/ctf_outcome.go", "server/ctf_overview.go", "server/conversation_archive.go"]
+
+[layer.text_reply]
+name = "旁路 · 仅文字回复"
+handoff = "人工消息无法读取研究记忆时，由 turn 直接进入文字问答，保留原目标报告。"
+files = ["agent/chat_text.go", "server/conversation_text.go"]
+
+[layer.task_engine]
+name = "独立流程 · 原有 Task 引擎"
+handoff = "以 Task、探索图和 Intent 为单位，由 Planner 和 Worker 调度。区别于 CTF 聊天中的 command 与 solver。"
+files = [
+  "server/engine*.go", "server/task*.go", "server/goals*.go", "server/constraints_api.go", "server/intent_intervention.go",
+  "server/schedul*.go", "server/calendar_schedule.go", "server/triggers.go", "server/personal_background.go",
+  "agent/mainagent.go", "agent/planner.go", "agent/worker.go", "agent/taskclock.go", "agent/constraints.go",
+  "agent/goals.go", "agent/coldgraph.go", "agent/compaction.go", "agent/tools*.go",
+]
+
+[layer.bootstrap]
+name = "基础设施 · 启动、配置、维护"
+handoff = "初始化服务和共享依赖，注册 API，管理构建与进程生命周期。"
+files = [
+  "cmd/ctfagent/*", "cmd/reset-password/*", "config/*", "selfupdate/*", "server/server*.go", "server/manager.go", "server/update*.go",
+  ".github/*", ".gitignore", ".gitattributes", ".dockerignore", ".env.example", "VERSION", "go.*", "config.example.json",
+  "Dockerfile", "docker-compose.yml", "*.sh", "*.ps1", "*.bat", "*.cmd", "scripts/build-state*.mjs",
+]
+
+[layer.storage]
+name = "基础设施 · 持久化与运行观测"
+handoff = "提供 SQLite 结构、读写接口、事件广播和日志。会话历史、研究状态文件与进程内任务表各自承担不同的恢复职责。"
+files = ["db/*", "server/broadcast.go", "server/logsink.go"]
+
+[layer.extensions]
+name = "配套服务 · 旁路提问、资产、报告和通知"
+handoff = "按需读取任务或会话上下文，提供独立查询、归档和通知。"
+files = [
+  "sidequestion/*", "agent/side_questions.go", "server/side_questions.go", "notify/*", "server/notif*.go",
+  "report/*", "evidence/*", "enrich/*", "server/asset*.go", "server/platform_tools.go", "server/remarks.go",
+  "server/sync_scopesentry.go", "server/finding*.go", "agent/finding*.go", "agent/retester.go", "agent/intelligence.go", "server/intelligence.go",
+]
+
+[layer.validation]
+name = "工程支持 · 评估与回归"
+handoff = "使用独立评估入口、启动测试与容器测试检查后端。"
+files = ["cmd/personal-eval/*", "scripts/*.py"]
