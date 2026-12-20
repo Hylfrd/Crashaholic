@@ -10,32 +10,18 @@ import (
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
-	"github.com/Autumn-27/artex/sidequestion"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/harness"
 	"github.com/Autumn-27/norma/llm"
 )
 
-// captureRun drives one agent turn-to-completion over Session.Prompt and emits a
-// coalesced ActivityRecord per execution step (tool_use / tool_result / text /
-// thinking / result). It is shared by every LLM agent in the system (worker,
-// planner, …) so their execution is visible instead of a black box — the old
-// agentcore.Run discarded every event. The emitted records carry only
-// Kind/Tool/ToolUseID/IsError/Summary/Detail; the caller's emit fills in
-// IntentID/Worker. Returns the final assistant text + terminal error.
-//
-// KindText/KindThinking arrive as streaming deltas (one event per fragment); a
-// contiguous run is coalesced into a single record so the trace shows whole
-// messages, not dozens of fragments.
 func captureRun(ctx context.Context, opts agentcore.Options, input string, emit func(db.Activity)) (string, harness.TerminalReason, error) {
 	s := agentcore.NewSession(opts)
 	defer s.Close() // release the session's background-task manager (temp dir + processes)
 	return captureRunSession(ctx, s, input, emit)
 }
 
-// captureRunSession is captureRun over an existing session, so a caller can run
-// multiple prompts on the SAME conversation (e.g. a settlement round that reuses
-// the worker's accumulated context after the main run hit max_turns).
+// captureRunSession records one prompt in a resumable session.
 func captureRunSession(ctx context.Context, s *agentcore.Session, input string, emit func(db.Activity)) (string, harness.TerminalReason, error) {
 	ctx, auditTrace := intercept.WithTrace(ctx, input, approvalHistory(s.Messages()))
 	defer auditTrace.Finish()
@@ -143,9 +129,6 @@ func captureEvents(ctx context.Context, events iter.Seq2[harness.Event, error], 
 		case harness.KindResult:
 			if ev.Terminal != nil {
 				terminalSeen = true
-				if ev.Terminal.Reason != harness.ReasonAbortedStreaming {
-					sidequestion.Finish(ctx, ev.Terminal.Messages)
-				}
 				finalText = ev.Terminal.Text
 				reason = ev.Terminal.Reason
 				if errors.Is(ev.Terminal.Err, ErrIncompleteRun) {

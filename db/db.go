@@ -196,9 +196,6 @@ ON CONFLICT (name) DO NOTHING`,
 	// NOTE: the placeholder ScopeSentry data-source MCP (empty URL + empty X-API-Key,
 	// disabled) is seeded directly in schema.sql §F so a raw SQLite schema init
 	// also gets it. schema.sql is Exec'd on every startup, so it stays idempotent.
-	if err := d.seedBuiltinSkillVisibility(); err != nil {
-		return fmt.Errorf("seed skill visibility: %w", err)
-	}
 	if err := d.seedDefaultInterceptRules(); err != nil {
 		return fmt.Errorf("seed intercept rules: %w", err)
 	}
@@ -241,34 +238,6 @@ ON CONFLICT DO NOTHING`, r.kind, r.pattern, r.note); err != nil {
 		}
 	}
 	return d.SetSetting("asset_intercept_default_rules_v1", "done")
-}
-
-// builtinSkillVisibility maps a shipped skill's directory name → the built-in
-// agent keys that should see it by default. The skill FILES themselves live on the
-// filesystem (SkillDir, loaded by norma at runtime); DB only carries this visibility
-// binding. Skills omitted here (e.g. playwright-cli, scopesentry) ship invisible by
-// default — the user turns them on per-agent when needed. scopesentry additionally
-// declares `mcps: ScopeSentry`, which only takes effect once it's made visible and
-// that MCP is enabled/configured.
-var builtinSkillVisibility = map[string][]string{
-	"api-recon": {"auto", "pentest"},
-}
-
-// seedBuiltinSkillVisibility binds the shipped built-in skills to their default
-// agents. Insert-if-absent (ON CONFLICT DO NOTHING) so a user's later toggle-off is
-// never resurrected on restart — matches the browser-MCP / intercept-rule seed policy.
-func (d *DB) seedBuiltinSkillVisibility() error {
-	for skillName, agentKeys := range builtinSkillVisibility {
-		for _, key := range agentKeys {
-			if _, err := d.Exec(`
-INSERT INTO agent_skill_visibility(agent_id, skill_name, enabled)
-SELECT id, $2, true FROM agents WHERE key=$1
-ON CONFLICT (agent_id, skill_name) DO NOTHING`, key, skillName); err != nil {
-				return fmt.Errorf("skill %s → agent %s: %w", skillName, key, err)
-			}
-		}
-	}
-	return nil
 }
 
 // seedDefaultInterceptRules inserts built-in safety intercept rules once on

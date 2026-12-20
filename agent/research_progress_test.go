@@ -10,7 +10,7 @@ import (
 	actool "github.com/Autumn-27/norma/tool"
 )
 
-func TestResearchProgressCrossParameterHTTPAndPolling(t *testing.T) {
+func TestResearchProgressCrossParameterResultsAndPolling(t *testing.T) {
 	memory, err := NewResearchMemory(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -18,8 +18,7 @@ func TestResearchProgressCrossParameterHTTPAndPolling(t *testing.T) {
 	r := &researchRuntime{memory: memory, attempts: map[string]*researchAttempt{}, researchTask: true}
 	var note string
 	for i := 0; i < 4; i++ {
-		out, _ := json.Marshal(httpObservation{Status: 200, SHA256: "same-body", BodyBytes: 0, ElapsedMS: int64(i + 1), Artifact: "changing-file", OriginalURL: "http://localhost/?v=" + string(rune('a'+i))})
-		_, note = r.observe(t.Context(), "WebFetch", []byte(`{"v":`+string(rune('0'+i))+`}`), string(out), false)
+		_, note = r.observe(t.Context(), "read_file", []byte(`{"v":`+string(rune('0'+i))+`}`), "same file contents", false)
 	}
 	if !strings.Contains(note, "跨参数") {
 		t.Fatalf("missed stagnation: %s", note)
@@ -29,7 +28,7 @@ func TestResearchProgressCrossParameterHTTPAndPolling(t *testing.T) {
 		t.Fatalf("no persisted checkpoint: %+v %v", state, err)
 	}
 	for i := 0; i < 10; i++ {
-		_, note = r.observe(t.Context(), "wait_agents", []byte(`{}`), "pending", false)
+		_, note = r.observe(t.Context(), "team_status", []byte(`{}`), "pending", false)
 		if strings.Contains(note, "阶段复核") {
 			t.Fatal("polling counted as stagnation")
 		}
@@ -45,7 +44,7 @@ func TestResearchProgressNovelResultsPeriodicCheckpoint(t *testing.T) {
 	}
 	r := &researchRuntime{memory: memory, attempts: map[string]*researchAttempt{}, researchTask: true}
 	for i := 0; i < 8; i++ {
-		_, note := r.observe(t.Context(), "Bash", []byte(`{}`), string(rune('a'+i)), false)
+		_, note := r.observe(t.Context(), "read_file", []byte(`{}`), string(rune('a'+i)), false)
 		if strings.Contains(note, "跨参数") {
 			t.Fatal("novel results misclassified")
 		}

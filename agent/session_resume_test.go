@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/norma/llm"
 	actool "github.com/Autumn-27/norma/tool"
 	"github.com/Autumn-27/norma/transcript"
@@ -53,13 +52,14 @@ func (p *resumeFixtureProvider) Stream(ctx context.Context, req llm.CompletionRe
 	}
 }
 
-func TestSessionResumeProductionChat(t *testing.T) {
+func TestLocalResumeFailurePreventsToolSideEffects(t *testing.T) {
 	for _, mode := range []string{"streaming", "non_streaming"} {
 		for _, history := range []string{"corrupt_jsonl", "unreadable_path", "new_session"} {
 			t.Run(mode+"/"+history, func(t *testing.T) {
 				root := t.TempDir()
-				store := transcript.NewStore(filepath.Join(root, "transcripts"))
-				const sessionID = "resume-fixture"
+				dir := filepath.Join(root, "session")
+				store := transcript.NewStore(dir)
+				const sessionID = "main-resume-fixture"
 				path := store.MainPath(sessionID)
 				var before []byte
 				switch history {
@@ -85,7 +85,8 @@ func TestSessionResumeProductionChat(t *testing.T) {
 				}
 
 				var toolCalls atomic.Int32
-				marker := filepath.Join(root, "side-effect.txt")
+				workDir := filepath.Join(root, "work")
+				marker := filepath.Join(workDir, "side-effect.txt")
 				probe := actool.Build(actool.Spec{
 					Name: "resume_probe", Schema: map[string]any{"type": "object"}, RawInput: true,
 					Run: func(context.Context, json.RawMessage, *actool.ToolContext) (actool.Result, error) {
@@ -96,17 +97,16 @@ func TestSessionResumeProductionChat(t *testing.T) {
 						return actool.Text("local side effect recorded"), nil
 					},
 				})
-				oldAugment, oldResolve := ToolAugment, ToolResolve
-				t.Cleanup(func() { ToolAugment, ToolResolve = oldAugment, oldResolve })
-				ToolResolve = nil
-				ToolAugment = func(context.Context, string) ([]actool.CoreTool, DeferredInfo, func()) {
-					return []actool.CoreTool{probe}, DeferredInfo{}, nil
-				}
 				provider := &resumeFixtureProvider{}
-				chat := NewChatAgent(provider, "resume-fixture", root, store, 128000)
-				chat.SetNonStreaming(func() bool { return mode == "non_streaming" })
 				activities := 0
-				answer, err := chat.Chat(t.Context(), "personal", sessionID, "继续先前任务", 3, 10*time.Second, false, func(db.Activity) { activities++ })
+				cfg := Config{Model: "resume-fixture", Stream: mode == "streaming"}
+				turn := LocalTurn{
+					ID: sessionID, Role: "main", Message: "继续先前任务",
+					WorkDir: workDir, TranscriptDir: dir, Tools: []actool.CoreTool{probe},
+					MaxTurns: 3, MaxDuration: 10 * time.Second,
+					Emit: func(string, string) { activities++ },
+				}
+				answer, err := runLocal(t.Context(), cfg, turn, provider)
 				if history == "new_session" {
 					if err != nil || answer != "resume fixture complete" || provider.calls.Load() != 2 || toolCalls.Load() != 1 {
 						t.Fatalf("fresh session answer=%q model=%d tool=%d err=%v", answer, provider.calls.Load(), toolCalls.Load(), err)

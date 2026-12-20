@@ -6,7 +6,6 @@ import (
 	"iter"
 	"sync/atomic"
 
-	"github.com/Autumn-27/norma/harness"
 	"github.com/Autumn-27/norma/llm"
 )
 
@@ -76,51 +75,5 @@ func (p *runBudgetProvider) Stream(ctx context.Context, r llm.CompletionRequest)
 				return
 			}
 		}
-	}
-}
-
-type completionCheckHooks struct {
-	harness.HookRunner
-	check func() string
-}
-
-func (h *completionCheckHooks) Stop(ctx context.Context, messages []llm.Message) (bool, []string, string) {
-	if ctx.Err() == nil {
-		if pending := h.check(); pending != "" {
-			return false, []string{pending}, ""
-		}
-	}
-	if h.HookRunner != nil {
-		return h.HookRunner.Stop(ctx, messages)
-	}
-	return false, nil, ""
-}
-func (h *completionCheckHooks) PreToolUse(ctx context.Context, name string, input []byte) (bool, string, []byte) {
-	if h.HookRunner != nil {
-		return h.HookRunner.PreToolUse(ctx, name, input)
-	}
-	return false, "", nil
-}
-func (h *completionCheckHooks) PostToolUse(ctx context.Context, name string, input, output []byte, failed bool) {
-	if h.HookRunner != nil {
-		h.HookRunner.PostToolUse(ctx, name, input, output, failed)
-	}
-}
-func (h *completionCheckHooks) FireUserPromptSubmit(ctx context.Context, prompt string) string {
-	if hook, ok := h.HookRunner.(interface {
-		FireUserPromptSubmit(context.Context, string) string
-	}); ok {
-		return hook.FireUserPromptSubmit(ctx, prompt)
-	}
-	return ""
-}
-func (h *completionCheckHooks) FireSessionStart(ctx context.Context) {
-	if hook, ok := h.HookRunner.(interface{ FireSessionStart(context.Context) }); ok {
-		hook.FireSessionStart(ctx)
-	}
-}
-func (h *completionCheckHooks) FireSessionEnd(ctx context.Context) {
-	if hook, ok := h.HookRunner.(interface{ FireSessionEnd(context.Context) }); ok {
-		hook.FireSessionEnd(ctx)
 	}
 }

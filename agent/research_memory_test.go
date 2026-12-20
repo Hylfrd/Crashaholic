@@ -262,11 +262,7 @@ func TestResearchMemoryIdempotentRetryAndReadOnly(t *testing.T) {
 			write = tool
 		}
 	}
-	res, err := write.Call(WithPersonalReadOnly(ctx), json.RawMessage(`{"objective":"mutate while paused"}`), nil)
-	if err != nil || !res.IsError {
-		t.Fatalf("paused write not rejected: %+v %v", res, err)
-	}
-	res, err = write.Call(ctx, json.RawMessage(`{"objective":"new", "unknown":"ignored?"}`), nil)
+	res, err := write.Call(ctx, json.RawMessage(`{"objective":"new", "unknown":"ignored?"}`), nil)
 	if err != nil || !res.IsError {
 		t.Fatalf("unknown field accepted: %+v %v", res, err)
 	}

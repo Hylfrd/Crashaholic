@@ -79,7 +79,6 @@ type ctfResearchRun struct {
 	startEvidence               uint64
 	novel, lastNovel, idleStops int
 	now                         func() time.Time
-	completionCheck             func() string
 }
 
 func RequiresResearchMemory(role string) bool {
@@ -281,11 +280,6 @@ func (r *ctfResearchRun) statusTool() actool.CoreTool {
 			}
 			if strings.TrimSpace(in.Summary) == "" || len(in.Summary) > 2400 || len(in.EvidenceIDs) > 8 || len(in.ResumeWhen) > 1200 {
 				return actool.Errorf("provide a bounded, concrete summary"), nil
-			}
-			if in.Status != "active" && r.completionCheck != nil {
-				if pending := r.completionCheck(); pending != "" {
-					return actool.Errorf(pending), nil
-				}
 			}
 			state, err := r.memory.Snapshot()
 			if err != nil {

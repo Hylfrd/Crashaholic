@@ -40,7 +40,7 @@ func TestAbortCausePropagatesThroughRunContextChain(t *testing.T) {
 	if !ok || code != "paused_by_user" {
 		t.Fatalf("code=%q ok=%v, want paused_by_user", code, ok)
 	}
-	if !strings.Contains(text, "frontier") {
+	if text != AbortPausedByUser.Text {
 		t.Fatalf("cause detail did not propagate: %q", text)
 	}
 }
@@ -64,9 +64,9 @@ func TestAbortReasonFallbacks(t *testing.T) {
 
 func TestTerminalTextAbortedNamesCauseAndHangingTool(t *testing.T) {
 	ctx, cancel := context.WithCancelCause(context.Background())
-	cancel(AbortKilledByPlanner)
+	cancel(AbortChatStoppedByUser)
 	trace := &runTrace{startedAt: time.Now().Add(-90 * time.Second)}
-	trace.start("tu_1", "Bash", `{"command":"nmap -p- 10.0.0.1"}`)
+	trace.start("tu_1", "read_file", `{"area":"source","path":"description.md"}`)
 	term := &harness.Terminal{
 		Reason: harness.ReasonAbortedTools,
 		Err:    context.Canceled,
@@ -74,10 +74,10 @@ func TestTerminalTextAbortedNamesCauseAndHangingTool(t *testing.T) {
 		Usage:  llm.Usage{InputTokens: 1200, OutputTokens: 340},
 	}
 	summary, detail := terminalText(ctx, term, trace)
-	if !strings.Contains(summary, "规划者") || strings.Contains(summary, "\n") {
+	if !strings.Contains(summary, "用户停止") || strings.Contains(summary, "\n") {
 		t.Fatalf("unexpected summary: %q", summary)
 	}
-	for _, want := range []string{"killed_by_planner", "aborted_tools", "7 轮", "Bash", "未返回结果", "1200"} {
+	for _, want := range []string{"chat_stopped_by_user", "aborted_tools", "7 轮", "read_file", "未返回结果", "1200"} {
 		if !strings.Contains(detail, want) {
 			t.Errorf("detail missing %q:\n%s", want, detail)
 		}
@@ -139,11 +139,7 @@ func TestTerminalTextNonAbortReasons(t *testing.T) {
 
 func TestAbortCausesAreWellFormed(t *testing.T) {
 	all := []*AbortCause{
-		AbortPausedByUser, AbortPausedByOrchestrator, AbortTaskDeleted, AbortPausedOnReload,
-		AbortGoalMet, AbortSettleDrainTimeout, AbortKilledByPlanner, AbortWorkPausedByUser,
-		AbortWorkCancelledByUser, AbortWorkFinished, AbortPausedRaceGuard,
-		AbortChatStoppedByUser, AbortChatPausedWithTask, AbortChatTurnFinished,
-		AbortShutdown, AbortRunHardTimeout,
+		AbortPausedByUser, AbortChatStoppedByUser, AbortShutdown, AbortRunHardTimeout,
 	}
 	seen := map[string]bool{}
 	for _, abort := range all {

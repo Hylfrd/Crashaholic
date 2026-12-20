@@ -7,7 +7,7 @@ import (
 )
 
 // SessionResumeError stops a run before its first model or tool call when its
-// persisted conversation cannot be read. Retrying the whole intent must not
+// persisted conversation cannot be read. Retrying the session must not
 // silently turn that conversation into a fresh run and repeat prior effects.
 type SessionResumeError struct {
 	SessionID string

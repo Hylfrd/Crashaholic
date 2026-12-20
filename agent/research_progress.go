@@ -20,13 +20,7 @@ type researchProgressObservation struct {
 	failed              bool
 }
 
-// Normalize only tool-owned HTTP metadata. Arbitrary output is hashed exactly;
-// fuzzy text matching would confuse different successful observations.
 func progressSignature(name, result string) string {
-	var response httpObservation
-	if name == "WebFetch" && json.Unmarshal([]byte(result), &response) == nil && response.SHA256 != "" {
-		result = fmt.Sprintf("%d/%d/%s/%t", response.Status, response.BodyBytes, response.SHA256, response.BodyTruncated)
-	}
 	h := sha256.Sum256([]byte(name + "\x00" + result))
 	return hex.EncodeToString(h[:])
 }

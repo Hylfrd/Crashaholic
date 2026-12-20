@@ -23,10 +23,10 @@ type Runtime struct {
 	Config settings.Config
 	run    Runner
 	ctx    context.Context
-	cancel context.CancelFunc
+	cancel context.CancelCauseFunc
 	mu     sync.Mutex
 	// One writer per Session, even if new messages arrive during a tool call.
-	active  map[string]context.CancelFunc
+	active  map[string]context.CancelCauseFunc
 	budgets map[string]*agent.RunBudget
 	wake    chan struct{}
 	network chan struct{}
@@ -57,10 +57,10 @@ func Open(parent context.Context, p *project.Project, c settings.Config, run Run
 	if run == nil {
 		run = agent.RunLocal
 	}
-	ctx, cancel := context.WithCancel(parent)
-	r := &Runtime{P: p, Config: c, run: run, ctx: ctx, cancel: cancel, paused: paused, active: map[string]context.CancelFunc{}, budgets: map[string]*agent.RunBudget{}, wake: make(chan struct{}, 1), network: make(chan struct{}, 1)}
+	ctx, cancel := context.WithCancelCause(parent)
+	r := &Runtime{P: p, Config: c, run: run, ctx: ctx, cancel: cancel, paused: paused, active: map[string]context.CancelCauseFunc{}, budgets: map[string]*agent.RunBudget{}, wake: make(chan struct{}, 1), network: make(chan struct{}, 1)}
 	if err := r.recoverInputs(); err != nil {
-		cancel()
+		cancel(err)
 		return nil, err
 	}
 	r.wg.Add(2)
@@ -69,7 +69,7 @@ func Open(parent context.Context, p *project.Project, c settings.Config, run Run
 	r.signal()
 	return r, nil
 }
-func (r *Runtime) Close() { r.cancel(); r.wg.Wait() }
+func (r *Runtime) Close() { r.cancel(agent.AbortShutdown); r.wg.Wait() }
 func pulse(c chan struct{}) {
 	select {
 	case c <- struct{}{}:
@@ -187,7 +187,7 @@ func (r *Runtime) Pause(pause bool) error {
 	if pause {
 		for id, c := range r.active {
 			if id != r.P.Info.MainID {
-				c()
+				c(agent.AbortPausedByUser)
 			}
 		}
 	}
@@ -201,7 +201,7 @@ func (r *Runtime) Stop(id string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if f := r.active[id]; f != nil {
-		f()
+		f(agent.AbortChatStoppedByUser)
 	}
 	_, err := r.P.DB.Exec("UPDATE turns SET status='cancelled',finished_ms=? WHERE session_id=? AND status='queued'", time.Now().UnixMilli(), id)
 	return err
@@ -299,7 +299,7 @@ func (r *Runtime) dispatch() error {
 		if _, err = r.P.DB.Exec("UPDATE turns SET status='running', started_ms=? WHERE id=?", time.Now().UnixMilli(), q.id); err != nil {
 			return err
 		}
-		ctx, cancel := context.WithCancel(ctx)
+		ctx, cancel := context.WithCancelCause(ctx)
 		r.active[s.ID] = cancel
 		r.wg.Add(1)
 		go r.execute(ctx, s, cfg, q)
@@ -325,13 +325,13 @@ func (r *Runtime) execute(ctx context.Context, s project.Session, cfg agent.Conf
 	defer r.wg.Done()
 	defer func() {
 		r.mu.Lock()
-		r.active[s.ID]()
+		r.active[s.ID](nil)
 		delete(r.active, s.ID)
 		r.mu.Unlock()
 		pulse(r.wake)
 	}()
 	role := r.Config.Agents[s.Role]
-	ctx, cancel := context.WithTimeout(ctx, time.Duration(role.Timeout)*time.Second)
+	ctx, cancel := context.WithTimeoutCause(ctx, time.Duration(role.Timeout)*time.Second, agent.AbortRunHardTimeout)
 	defer cancel()
 	r.mainEvent("started", s, s.Role)
 	result, err := r.run(ctx, cfg, agent.LocalTurn{ID: s.ID, Role: s.Role, WorkDir: s.WorkDir, TranscriptDir: s.TranscriptDir, Message: q.msg, Prompt: r.prompt(s) + "\n" + role.Instructions, MaxTurns: role.Turns, MaxDuration: time.Duration(role.Timeout) * time.Second, Noa: r.Config.Limits.Noa, Tools: r.tools(s), Emit: func(kind, detail string) {

@@ -115,7 +115,7 @@ func TestResearchRuntimeActivation(t *testing.T) {
 func TestResearchRuntimeEvidenceAndRecovery(t *testing.T) {
 	root := t.TempDir()
 	calls := 0
-	opts := agentcore.Options{WorkingDir: root, Tools: []actool.CoreTool{guardPanic(researchFixtureTool("read_fixture", false, &calls))}}
+	opts := agentcore.Options{WorkingDir: root, Tools: []actool.CoreTool{researchFixtureTool("read_fixture", false, &calls)}}
 	if err := AttachResearchRuntime(t.Context(), &opts, "deepseek-flash", root, "检查 API 响应证据"); err != nil {
 		t.Fatal(err)
 	}
@@ -288,80 +288,37 @@ func TestResearchRuntimeUnreadableMemoryDoesNotBlockChat(t *testing.T) {
 	}
 }
 
-func TestResearchRuntimePausedReadsWithoutWriting(t *testing.T) {
+func TestLocalResearchToolEvidenceReachesNextRequest(t *testing.T) {
 	root := t.TempDir()
-	ctx := WithPersonalReadOnly(t.Context())
-	calls := 0
-	opts := agentcore.Options{EnableWebFetch: true, Tools: []actool.CoreTool{researchFixtureTool("Bash", false, &calls), researchFixtureTool("Read", false, &calls)}}
-	if err := AttachResearchRuntime(ctx, &opts, "deepseek-flash", root, "查看已有证据"); err != nil {
-		t.Fatal(err)
+	calls, reads := 0, 0
+	turn := LocalTurn{
+		ID: "writeup-fixture", Role: "writeup", Message: "Inspect the local evidence.",
+		WorkDir: filepath.Join(root, "work", "writeup-fixture"), TranscriptDir: filepath.Join(root, "session"),
+		Tools:    []actool.CoreTool{researchFixtureTool("read_file", false, &reads)},
+		MaxTurns: 3, MaxDuration: 15 * time.Second,
 	}
-	personalSessionOptions(ctx, &opts)
-	for _, tool := range opts.Tools {
-		if !personalReadOnlyTool(tool.Name()) {
-			t.Fatalf("paused tool %s", tool.Name())
-		}
-	}
-	res := researchInvoke(t, &opts, "research_recall", `{}`)
-	if res.IsError {
-		t.Fatal(res.Flatten())
-	}
-	researchInvoke(t, &opts, "Read", `{}`)
-	if b, _, _ := opts.Hooks.PreToolUse(ctx, "research_record", nil); !b {
-		t.Fatal("paused record permitted")
-	}
-	if _, err := os.Stat(filepath.Join(root, ".research")); !os.IsNotExist(err) {
-		t.Fatal("paused query wrote research state")
-	}
-	if strings.Contains(strings.Join(opts.SystemPrompt, "\n"), "research_guide，") {
-		t.Fatal("paused prompt recommends hidden tools")
-	}
-}
-
-func TestResearchRuntimeProductionChat(t *testing.T) {
-	root := t.TempDir()
-	fixture := filepath.Join(root, "fixture.txt")
-	if err := os.WriteFile(fixture, []byte("local-response-fixture"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	calls := 0
-	p := &researchRuntimeProvider{model: "deepseek-flash"}
+	p := &researchRuntimeProvider{}
 	p.complete = func(req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
 		calls++
-		found := false
-		for _, tool := range req.Tools {
-			if tool.Name == "research_record" {
-				found = true
-			}
-		}
-		if !found {
-			t.Error("production chat missing research tools")
-		}
 		if calls == 1 {
-			in, _ := json.Marshal(map[string]any{"file_path": fixture})
-			return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{{Type: llm.BlockToolUse, ID: "read1", Name: "Read", Input: in}}}, "tool_use", llm.Usage{}, nil
+			return ctfToolReply("read_file", "{}", calls)
 		}
 		wire, _ := json.Marshal(req.Messages)
-		if !strings.Contains(string(wire), "evidence_id=t000001") {
-			t.Error("observed evidence did not reach next model turn")
+		if !strings.Contains(string(wire), "fixture observed") || !strings.Contains(string(wire), "evidence_id=t000001") {
+			t.Error("tool result or evidence ID did not reach the next model request")
 		}
-		return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock("fixture inspected")}}, "end_turn", llm.Usage{}, nil
+		return ctfTextReply("fixture inspected")
 	}
-	ca := NewChatAgent(p, "task-router", root, nil, 128000)
-	ca.SetNonStreaming(func() bool { return true })
-	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
-	defer cancel()
-	ctx = WithModelObserver(ctx, &ModelObserver{Started: func() {}, Usage: func(llm.Usage) {}})
-	if _, err := ca.Chat(ctx, "personal", "fixture-research", "核对本地 API 响应证据", 3, 15*time.Second, false, nil); err != nil {
+	if _, err := runLocal(t.Context(), Config{Model: "fixture"}, turn, p); err != nil {
 		t.Fatal(err)
 	}
-	memory, err := NewResearchMemory(filepath.Join(root, "sessions", "fixture-research"))
+	memory, err := NewResearchMemory(turn.WorkDir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	state, err := memory.Snapshot()
-	if err != nil || len(state.Observations) != 1 || calls != 2 {
-		t.Fatalf("production evidence=%+v calls=%d err=%v", state.Observations, calls, err)
+	if err != nil || len(state.Observations) != 1 || state.Observations[0].ID != "t000001" || calls != 2 || reads != 1 {
+		t.Fatalf("observations=%+v model calls=%d reads=%d err=%v", state.Observations, calls, reads, err)
 	}
 }
 

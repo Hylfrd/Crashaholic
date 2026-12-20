@@ -1064,9 +1064,6 @@ func (m *ResearchMemory) Tools(readOnly bool) []actool.CoreTool {
 		return []actool.CoreTool{recall}
 	}
 	record := actool.Build(actool.Spec{Name: "research_record", Description: "Persist an objective, completion criteria, next_steps and an evidence-linked entry. " + researchRecordShapeHint + " " + researchEvidenceIDHint + " Evidence file paths must be relative to the actual research root: " + m.root + ". Do not assume the worker's current directory is the research root. For a file outside this root, read it using an available tool, then cite the returned t... observation ID in entry.evidence_ids. Evidence existence does not prove a claim. Never store credentials; use cred:label. Reuse request_id only for an identical retry.", Schema: researchRecordSchema(), Concurrent: concurrent, Permissions: allow, Run: func(ctx context.Context, in json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
-		if personalReadOnly(ctx) {
-			return actool.Errorf("研究任务已暂停，不能写入记忆。"), nil
-		}
 		var req ResearchRecordInput
 		if len(in) > researchMaxInputBytes {
 			return actool.Errorf("record input exceeds 32 KiB"), nil

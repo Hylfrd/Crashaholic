@@ -12,6 +12,7 @@ import (
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/norma/agentcore"
+	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 	"github.com/Autumn-27/norma/transcript"
@@ -37,6 +38,15 @@ func RunLocal(ctx context.Context, cfg Config, req LocalTurn) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
+	provider, err := cfg.NewProvider()
+	if err != nil {
+		return "", err
+	}
+	return runLocal(ctx, cfg, req, provider)
+}
+
+// runLocal also accepts an in-process provider for deterministic session tests.
+func runLocal(ctx context.Context, cfg Config, req LocalTurn, provider llm.Provider) (string, error) {
 	if req.Role != "main" && req.Role != "writeup" && !RequiresResearchMemory(req.Role) {
 		return "", errors.New("unknown project session role")
 	}
@@ -51,10 +61,6 @@ func RunLocal(ctx context.Context, cfg Config, req LocalTurn) (string, error) {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, req.MaxDuration)
 		defer cancel()
-	}
-	provider, err := cfg.NewProvider()
-	if err != nil {
-		return "", err
 	}
 	for _, dir := range []string{req.TranscriptDir, req.WorkDir} {
 		if err := os.MkdirAll(dir, 0700); err != nil {
@@ -75,8 +81,6 @@ func RunLocal(ctx context.Context, cfg Config, req LocalTurn) (string, error) {
 	if err := f.Close(); err != nil {
 		return "", err
 	}
-	ctx = WithRunInfo(ctx, RunInfo{SessionID: req.ID})
-	chat := NewChatAgent(provider, cfg.Model, req.WorkDir, store, cfg.CompactionWindow())
 	opts := agentcore.Options{
 		Provider:     budgetProvider(ctx, meterProvider(ctx, provider)),
 		SystemPrompt: []string{req.Prompt},
@@ -90,7 +94,7 @@ func RunLocal(ctx context.Context, cfg Config, req LocalTurn) (string, error) {
 		ToolOutputDir:          filepath.Join(req.WorkDir, "cmd-output"),
 		Transcript:             store,
 		SessionID:              req.ID,
-		Compaction:             compactionConfig(chat.window),
+		Compaction:             compactionConfig(cfg.CompactionWindow()),
 		MaxTurns:               req.MaxTurns,
 		MaxDuration:            req.MaxDuration,
 		MaxTokens:              cfg.MaxTokens,
@@ -107,7 +111,7 @@ func RunLocal(ctx context.Context, cfg Config, req LocalTurn) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return chat.runSession(ctx, opts, req.Role, req.Message, DeferredInfo{}, research, req.progress)
+	return runSession(ctx, opts, req.Role, req.Message, research, req.progress)
 }
 
 // Keep raw tool arguments, file contents and hidden reasoning out of the

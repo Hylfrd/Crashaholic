@@ -18,7 +18,6 @@ import (
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
-	"github.com/Autumn-27/norma/transcript"
 )
 
 type ctfStreamingFixture struct{ *researchRuntimeProvider }
@@ -94,26 +93,6 @@ func ctfToolReply(name, input string, n int) (llm.Message, string, llm.Usage, er
 	return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{{Type: llm.BlockToolUse, ID: fmt.Sprint("call-", n), Name: name, Input: json.RawMessage(input)}}}, "tool_use", llm.Usage{}, nil
 }
 
-func TestCTFResearchCannotSealWithUncollectedChildren(t *testing.T) {
-	opts, run := ctfTestOptions(t, &researchRuntimeProvider{}, 0)
-	pending := true
-	run.completionCheck = func() string {
-		if pending {
-			return "collect pending child first"
-		}
-		return ""
-	}
-	status := `{"status":"blocked","summary":"Missing fixture","blocker":"missing_input","resume_when":"Supply fixture"}`
-	researchInvoke(t, &opts, "research_status", status)
-	if run.snapshot().Status != "active" {
-		t.Fatal("sealed before collecting children")
-	}
-	pending = false
-	researchInvoke(t, &opts, "research_status", status)
-	if run.snapshot().Status != "blocked" {
-		t.Fatal("failed to seal after collection")
-	}
-}
 func ctfTextReply(text string) (llm.Message, string, llm.Usage, error) {
 	return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock(text)}}, "end_turn", llm.Usage{}, nil
 }
@@ -284,7 +263,7 @@ func TestCTFResearchManualCancelNeverContinues(t *testing.T) {
 	}
 }
 
-func TestCTFResearchProductionChatAndResume(t *testing.T) {
+func TestLocalSolverResumesStalledResearch(t *testing.T) {
 	root := t.TempDir()
 	calls := 0
 	p := &researchRuntimeProvider{}
@@ -292,10 +271,13 @@ func TestCTFResearchProductionChatAndResume(t *testing.T) {
 		calls++
 		return ctfTextReply("No flag yet")
 	}
-	tx := transcript.NewStore(filepath.Join(root, "transcripts"))
-	chat := NewChatAgent(p, "fixture", root, tx, 32000)
-	chat.SetNonStreaming(func() bool { return true })
-	_, err := chat.Chat(t.Context(), "solver", "resume-local", "Analyze local attachment", 0, time.Minute, false, nil)
+	cfg := Config{Model: "fixture", ContextWindowK: 32}
+	turn := LocalTurn{
+		ID: "solver-resume", Role: "solver", Message: "Analyze local attachment",
+		WorkDir: filepath.Join(root, "work", "solver-resume"), TranscriptDir: filepath.Join(root, "session"),
+		MaxDuration: time.Minute,
+	}
+	_, err := runLocal(t.Context(), cfg, turn, p)
 	var incomplete *ResearchIncompleteError
 	if !errors.As(err, &incomplete) || incomplete.Status != "stalled" {
 		t.Fatal(err)
@@ -314,7 +296,8 @@ func TestCTFResearchProductionChatAndResume(t *testing.T) {
 		}
 		return ctfToolReply("research_status", `{"status":"blocked","summary":"attachment not supplied","blocker":"missing_input","resume_when":"supply attachment"}`, calls)
 	}
-	_, err = chat.Chat(t.Context(), "solver", "resume-local", "Continue", 0, time.Minute, false, nil)
+	turn.Message = "Continue"
+	_, err = runLocal(t.Context(), cfg, turn, p)
 	if !errors.As(err, &incomplete) || incomplete.Status != "blocked" {
 		t.Fatal(err)
 	}

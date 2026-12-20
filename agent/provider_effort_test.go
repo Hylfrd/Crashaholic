@@ -6,12 +6,11 @@ import (
 	"net/http/httptest"
 
 	"testing"
-	"time"
 
 	"github.com/Autumn-27/norma/llm"
 )
 
-func TestPersonalReasoningEffortWireFormats(t *testing.T) {
+func TestReasoningEffortWireFormats(t *testing.T) {
 	for _, model := range []string{"fixture-model", "deepseek-flash"} {
 		for _, format := range []llm.Format{llm.FormatOpenAI, llm.FormatOpenAIResponses, llm.FormatAnthropic} {
 			for _, effort := range []string{"", "low", "high", "max"} {
@@ -82,38 +81,4 @@ func TestPersonalReasoningEffortWireFormats(t *testing.T) {
 			}
 		}
 	}
-}
-
-func TestPersonalForegroundAndGoalRuntimeContract(t *testing.T) {
-	var request map[string]any
-	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-			t.Error(err)
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"id":"fixture","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"OK"},"finish_reason":"stop"}]}`))
-	}))
-	defer remote.Close()
-	cfg := ConfigFrom("openai", "fixture-model", remote.URL+"/v1", "local-key", "")
-	provider, err := cfg.NewProvider()
-	if err != nil {
-		t.Fatal(err)
-	}
-	chat := NewChatAgent(provider, cfg.Model, t.TempDir(), nil, 10000)
-	chat.SetNonStreaming(func() bool { return true })
-	if _, err := chat.Chat(t.Context(), "personal", "foreground-fixture", "Inspect existing local results", 1, 10*time.Second, true, nil); err != nil {
-		t.Fatal(err)
-	}
-	tools, _ := request["tools"].([]any)
-	if len(tools) == 0 {
-		t.Fatal("foreground lost its normal tools")
-	}
-	for _, v := range tools {
-		name := v.(map[string]any)["function"].(map[string]any)["name"]
-		switch name {
-		case "spawn_task", "TaskOutput", "TaskStop", "TaskList", "Monitor":
-			t.Errorf("foreground exposed implicit background tool %v", name)
-		}
-	}
-
 }

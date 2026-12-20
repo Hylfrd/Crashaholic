@@ -31,14 +31,14 @@ func (t *runTrace) done(id string) {
 }
 
 var reasonHint = map[harness.TerminalReason]string{
-	harness.ReasonCompleted:         "模型正常结束了本轮，但没有留下文字总结；事实和资产以本轮工具调用记录为准",
-	harness.ReasonMaxTurns:          "达到步数上限(MaxTurns)：SDK 已执行收尾并写回事实和资产，意图会标记为 exhausted，供规划者换方向继续，而不是作为失败处理",
-	harness.ReasonTimeout:           "达到单次运行的墙钟预算(MaxDuration)：到点会打断在跑的工具并就地进收尾，把已识别的事实和资产写回，意图会标记为 exhausted",
+	harness.ReasonCompleted:         "模型结束本轮时没有留下文字总结。",
+	harness.ReasonMaxTurns:          "本轮已达到模型调用轮次上限。",
+	harness.ReasonTimeout:           "本轮已达到运行时限。",
 	harness.ReasonModelError:        "模型或 API 调用失败（网络、鉴权、限流、供应商 5xx 等）",
-	harness.ReasonBlockingLimit:     "上下文长度达到硬上限，请求在发出前被拦截；应收窄意图粒度或压缩工具返回",
+	harness.ReasonBlockingLimit:     "上下文达到上限，请缩短消息或工具返回内容。",
 	harness.ReasonPromptTooLong:     "提示词过长且上下文压缩重试已经用尽，无法继续执行",
 	harness.ReasonImageError:        "当前模型不支持本轮多模态内容；请切换支持视觉的模型或避免工具返回图片",
-	harness.ReasonStopHookPrevented: "Stop 钩子阻止本轮结束，随后未能继续；请检查任务 Guard 规则是否过严",
+	harness.ReasonStopHookPrevented: "会话结束检查未通过，无法继续运行。",
 	harness.ReasonHookStopped:       "工具或钩子主动停止继续执行，例如越界目标或禁用命令；请检查最后一条 tool_result 的拦截说明",
 	harness.ReasonAbortedStreaming:  "运行在模型输出流式生成阶段被取消",
 	harness.ReasonAbortedTools:      "运行在工具执行阶段被取消",
@@ -70,7 +70,7 @@ func terminalText(ctx context.Context, term *harness.Terminal, tr *runTrace) (st
 		}
 		sum = "（运行被中断：" + short + "；停在" + stage + progressSuffix(term, tr) + "，未完成）"
 	} else if reason == harness.ReasonMaxTurns || reason == harness.ReasonTimeout {
-		sum = "（达到运行预算上限(" + string(reason) + ")，已收尾写回事实" + progressSuffix(term, tr) + "；本次无文字总结）"
+		sum = "（达到运行预算上限(" + string(reason) + ")" + progressSuffix(term, tr) + "；本次无文字总结）"
 	} else {
 		hint := terminalReasonHint(reason)
 		sum = "（无文字总结，终态 " + terminalReasonLabel(reason) + "：" + firstLine(hint, 80) + "）"
@@ -86,7 +86,7 @@ func terminalText(ctx context.Context, term *harness.Terminal, tr *runTrace) (st
 		if ok {
 			fmt.Fprintf(&b, "- **中断原因** (`%s`): %s\n", code, why)
 		} else {
-			b.WriteString("- **中断原因**: 无法取得；取消方可能没有通过 context.WithCancelCause 附加具名原因\n")
+			b.WriteString("- **中断原因**: 未提供\n")
 		}
 	}
 	if term.Err != nil {
