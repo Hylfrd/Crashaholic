@@ -1,4 +1,6 @@
 # backend
+/runtime/
+/project/
 /.dev/
 /work/
 /data/
@@ -37,7 +39,7 @@ Thumbs.db
 /ctfagent-next
 /dist/
 
-# JWT 签名密钥（运行时生成，存项目根，绝不提交）
+# Legacy credential files must never be tracked.
 /jwt.key
 
 # Docker 部署生成的本地环境（含密码/密钥，不提交）

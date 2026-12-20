@@ -266,12 +266,18 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 	if c.completionCheck != nil {
 		opts.Hooks = &completionCheckHooks{HookRunner: opts.Hooks, check: c.completionCheck}
 	}
+	return c.runSession(ctx, opts, agentKey, message, def, research, emit)
+}
+
+// runSession owns the SDK lifetime for a turn. The local project and older
+// chat paths supply different tool sets and directories but resume identically.
+func (c *ChatAgent) runSession(ctx context.Context, opts agentcore.Options, agentKey, message string, def DeferredInfo, research *ctfResearchRun, emit func(db.Activity)) (string, error) {
 	s := agentcore.NewSession(opts)
 	defer s.Close()
 	// reload prior conversation so the agent has context across turns (each Chat is
 	// a fresh session). First turn: no file yet → Resume loads nothing and proceeds.
-	if c.tx != nil {
-		if err := resumeSession(s, sessionID); err != nil {
+	if opts.Transcript != nil {
+		if err := resumeSession(s, opts.SessionID); err != nil {
 			return "", err
 		}
 	}

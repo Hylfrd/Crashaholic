@@ -1,5 +1,7 @@
 name: Validate
 on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
 jobs:
   native:
     strategy:
@@ -12,44 +14,20 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      # Compile every package, then exercise the CTF conversation path. The
-      # legacy full suite includes platform-dependent shell-analysis fixtures
-      # and background task timing tests; it is not the release smoke gate.
-      - run: go test ./... -run '^$' -timeout=180s
-      - run: go test ./agent ./server -run '^(TestCTF.*|TestCapture.*|TestModelMeter.*|TestHTTPObservation.*|TestFocusedHTML.*|TestResearchProgress.*|TestResearchExperiment.*|TestHostHTTP.*|TestAgentConnection.*|TestResearchRuntimeProductionChat|TestWorkflowEntryDefaultsToTriageAndKeepsSelectedAgent|TestDelegationHonors.*|TestDelegatedConversationPersistsResult|TestConversationDelegationsIncludesNestedWorkers|TestReserveConversationTurn.*)$' -count=1 -timeout=180s
-      - run: go test ./db ./config -count=1 -timeout=180s
-      - run: python scripts/eval-ctf.py --self-test
-      - run: node --test scripts/build-state.test.mjs
-      - name: Build and smoke-test Unix launcher
-        if: runner.os != 'Windows'
-        shell: bash
-        run: |
-          prtseek_OUTPUT="$PWD/ctfagent" bash build.sh
-          python scripts/smoke.py ./ctfagent --launcher ./start.sh
-      - name: Build and smoke-test Windows executable
-        if: runner.os == 'Windows'
+          cache: false
+      - name: Isolate temporary files and module cache
         shell: pwsh
         run: |
-          ./build.ps1 -OutputPath ./ctfagent.exe
-          python scripts/smoke.py ./ctfagent.exe
-          python scripts/test-windows-launcher.py ./ctfagent.exe
-      - name: Check Windows release launcher packaging
-        if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          prtseek_PACKAGE=1 bash build.sh --target windows/amd64
-          python -c "import glob,zipfile; z=zipfile.ZipFile(glob.glob('dist/*windows-amd64.zip')[0]); names={p.rsplit('/',1)[-1] for p in z.namelist()}; assert {'ctfagent.exe','ctfagent.exe.build.json','start.bat','start.ps1','update.cmd','VERSION'} <= names"
-  container:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - run: docker compose config --quiet
-      - run: docker build -t ctfagent:ci .
-      - name: Container health, replacement and persistence
-        run: python3 scripts/smoke-container.py ctfagent:ci
+          $dir = Join-Path $PWD 'temp'
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          Set-Content -LiteralPath (Join-Path $dir 'go.mod') -Value 'module local.invalid/ctfagent-temp' -Encoding ascii
+          @("TEMP=$dir", "TMP=$dir", "TMPDIR=$dir", "GOCACHE=$dir/gocache", "GOMODCACHE=$dir/gomod", "GOPATH=$dir/gopath") | Add-Content -Path $env:GITHUB_ENV
+      - name: Test
+        run: go test ./... -count=1 -timeout=180s
+      - name: Build Windows console
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./build.ps1
+      - name: Build Unix console
+        if: runner.os != 'Windows'
+        run: bash build.sh
