@@ -102,9 +102,9 @@ func TestConfigStores(t *testing.T) {
 	}
 
 	// agents seeded; prompt versioning
-	ag, err := d.GetAgentByKey("planner")
+	ag, err := d.GetAgentByKey("auto")
 	if err != nil || ag == nil {
-		t.Fatalf("planner agent: %v", err)
+		t.Fatalf("auto agent: %v", err)
 	}
 	v1, err := d.SavePrompt(ag.ID, "你是规划者 {{.Goal}}", "init", "test")
 	if err != nil {
@@ -122,10 +122,10 @@ func TestConfigStores(t *testing.T) {
 	if len(vers) < 2 {
 		t.Fatalf("want >=2 versions, got %d", len(vers))
 	}
-	pv, _ := d.PromptVars(ag.ID)
-	// planner must have at least the seeded catalog vars (Goal, AssetSummary)
-	if len(pv) < 2 {
-		t.Fatalf("planner catalog want >=2 vars, got %d", len(pv))
+	for _, key := range []string{"planner", "worker", "mainagent", "goals"} {
+		if a, err := d.GetAgentByKey(key); err != nil || a != nil {
+			t.Fatalf("retired role %s found on fresh install: %v", key, err)
+		}
 	}
 	d.Exec(`DELETE FROM agent_prompts WHERE agent_id=$1`, ag.ID)
 	d.Exec(`UPDATE agents SET current_prompt_id=NULL WHERE id=$1`, ag.ID)

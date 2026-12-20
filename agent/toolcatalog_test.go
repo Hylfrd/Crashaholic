@@ -22,20 +22,13 @@ func TestBuiltinToolSeeds(t *testing.T) {
 		}
 		byKey[s.Key] = s
 	}
-	// record_fact is bound to worker (also mainagent, which can log confirmed facts).
-	rf, ok := byKey["record_fact"]
-	hasWorker := false
-	for _, a := range rf.Agents {
-		if a == "worker" {
-			hasWorker = true
+	if got, ok := byKey["list_assets"]; !ok || len(got.Agents) < 2 {
+		t.Fatalf("missing shared list_assets bindings: %v", got)
+	}
+	for _, key := range []string{"add_intent", "kill_work", "steer_work", "add_task_scope", "set_goals"} {
+		if _, ok := byKey[key]; ok {
+			t.Errorf("retired tool %s was seeded", key)
 		}
-	}
-	if !ok || !hasWorker {
-		t.Errorf("record_fact agents = %v, want to include worker", rf.Agents)
-	}
-	// add_task_scope is bound to the planner (deliberate scope widening).
-	if ts, ok := byKey["add_task_scope"]; !ok || len(ts.Agents) == 0 {
-		t.Errorf("add_task_scope not seeded / has no agent binding: %v", ts.Agents)
 	}
 	// SDK generic tools (incl. sleep, now part of DefaultTools) are deliberately NOT
 	// seeded — every agent owns them; they flow through ToolResolve untouched.

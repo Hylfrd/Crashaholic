@@ -40,7 +40,7 @@ func TestDomainToolsSurviveNilStores(t *testing.T) {
 // usable refusal rather than dying.
 func TestExplorationToolRefusesWithoutTask(t *testing.T) {
 	ts := NewToolSet(nil, "")
-	res, err := ts.NodeDetailTool().Call(context.Background(), json.RawMessage(`{"id":379}`), nil)
+	res, err := ts.nodeDetail().Call(context.Background(), json.RawMessage(`{"id":379}`), nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

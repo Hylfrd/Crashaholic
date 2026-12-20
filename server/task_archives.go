@@ -15,7 +15,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Autumn-27/artex/agent"
 	pgdb "github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/traffic"
 )
@@ -121,18 +120,10 @@ func (s *Server) archiveTask(job *pgdb.TaskArchive) (runErr error) {
 	if !s.beginTaskDelete(taskID) {
 		return errors.New("任务正在进行其他归档或删除操作")
 	}
+	defer s.historyBusy.Delete(taskID)
 	committed := false
-	defer func() {
-		if !committed {
-			s.abortTaskDelete(taskID)
-		}
-	}()
-	s.cancelTaskChat(taskID, agent.AbortTaskDeleted)
 	drainCtx, cancel := context.WithTimeout(s.ctx, taskDeleteDrainTimeout)
 	defer cancel()
-	if err := s.waitTaskQuiescent(drainCtx, taskID); err != nil {
-		return errors.New("任务仍有运行中的 Agent，请先暂停后重试归档")
-	}
 	if err := s.drainTaskSideQuestions(drainCtx, taskID); err != nil {
 		return err
 	}
@@ -232,10 +223,6 @@ func (s *Server) archiveTask(job *pgdb.TaskArchive) (runErr error) {
 		log.Printf("[task-archive] task %s: %s", taskID, warning)
 		_ = s.m.pg.AppendTaskArchiveWarning(job.ID, warning)
 	}
-	s.engine.StopTask(taskID)
-	s.taskAgentMu.Lock()
-	delete(s.taskAgents, taskID)
-	s.taskAgentMu.Unlock()
 	s.m.forgetTask(taskID, job.TaskID)
 	return nil
 }
@@ -367,32 +354,7 @@ func (s *Server) restoreTaskArchivePayload(job *pgdb.TaskArchive, snapshot *pgdb
 	return nil
 }
 
-func (s *Server) loadRestoredTask(taskID int64) {
-	id := strconv.FormatInt(taskID, 10)
-	var restored *Task
-	for _, task := range s.m.LoadExisting() {
-		if task.ID == id {
-			restored = task
-			break
-		}
-	}
-	if restored == nil {
-		if task, ok := s.m.Task(id); ok {
-			restored = task
-		}
-	}
-	if restored == nil {
-		return
-	}
-	lifecycle := restored.lifecycleSnapshot()
-	if lifecycle.Paused {
-		s.engine.Pause(id, agent.AbortPausedOnReload)
-	}
-	if !isTerminalStatus(lifecycle.Status) {
-		s.engine.startDeadlineCoordinator(s.ctx, restored)
-	}
-}
-
+func (s *Server) loadRestoredTask(taskID int64) { s.m.LoadExisting() }
 func (s *Server) deleteTaskArchive(job *pgdb.TaskArchive) error {
 	if err := validateArchivePath(s.m.dir, job.ArchivePath); err != nil {
 		return err

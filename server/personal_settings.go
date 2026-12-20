@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"path/filepath"
@@ -16,7 +15,6 @@ import (
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/llmrec"
-	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/transcript"
 )
 
@@ -28,7 +26,7 @@ func (s *Server) initPersonalSettings() error {
 		return err
 	}
 	_, err := s.m.pg.Exec(`INSERT INTO agents(key,name,description,role,builtin,enabled,max_turns,run_seconds)
-	 VALUES('personal','个人助手','在当前会话直接处理工作，需要持续执行时使用转后台按钮','assistant',true,true,40,900)
+	 VALUES('personal','个人助手','在当前会话直接处理工作','assistant',true,true,40,900)
 	 ON CONFLICT(key) DO NOTHING`)
 	if err != nil {
 		return err
@@ -39,25 +37,6 @@ func (s *Server) initPersonalSettings() error {
 	}
 	if err := s.m.pg.SeedPromptIfEmpty(a.ID, agent.PersonalDefaultPrompt); err != nil {
 		return err
-	}
-	agent.TaskResponseLanguage = func(taskID int64) string {
-		if taskID <= 0 {
-			return ""
-		}
-		var raw []byte
-		if s.m.pg.QueryRow(`SELECT config_snapshot FROM conversation_task_runs WHERE task_id=$1`, taskID).Scan(&raw) != nil {
-			return ""
-		}
-		var snap personalRunSnapshot
-		_ = json.Unmarshal(raw, &snap)
-		return snap.ResponseLanguage
-	}
-	agent.TaskResearchRoot = func(taskID int64) string {
-		var conversationID int64
-		if s.m.pg.QueryRow(`SELECT conversation_id FROM conversation_task_runs WHERE task_id=$1`, taskID).Scan(&conversationID) != nil {
-			return ""
-		}
-		return filepath.Join(s.m.dir, "sessions", s.convBusyKey(conversationID))
 	}
 	return nil
 }
@@ -339,112 +318,22 @@ func inferPersonalLanguage(message, previous string) string {
 
 // The snapshot deliberately contains no API key. Credentials stay referenced by
 // profile ID; model, endpoint and inference settings are frozen for this run.
-type personalRunSnapshot struct {
-	ProfileID         int64             `json:"profile_id"`
-	Model             string            `json:"model"`
-	BaseURL           string            `json:"base_url"`
-	Format            string            `json:"format"`
-	ReasoningEffort   string            `json:"reasoning_effort"`
-	ThinkingType      string            `json:"thinking_type,omitempty"`
-	ResponseLanguage  string            `json:"response_language"`
-	Streaming         bool              `json:"streaming"`
-	ContextWindowK    int               `json:"context_window_k"`
-	MaxTokens         int               `json:"max_tokens"`
-	MaxTokensField    string            `json:"max_tokens_field"`
-	CredentialBinding string            `json:"credential_binding"`
-	ConnectionBinding string            `json:"connection_binding,omitempty"`
-	RatePerSecond     float64           `json:"rate_per_second"`
-	RatePerMinute     float64           `json:"rate_per_minute"`
-	Retry             agent.RetryConfig `json:"retry"`
-	Version           int               `json:"version"`
-}
 
-func personalCredentialBinding(cfg agent.Config) string {
-	h := sha256.Sum256([]byte(string(cfg.Format) + "\x00" + cfg.BaseURL + "\x00" + cfg.APIKey))
-	return hex.EncodeToString(h[:])
-}
-
-func makePersonalRunSnapshot(cfg agent.Config, id int64, effort, language string) personalRunSnapshot {
-	if effort == "" {
-		effort = cfg.ReasoningEffort
-	}
-	return personalRunSnapshot{ProfileID: id, Model: cfg.Model, BaseURL: cfg.BaseURL, Format: string(cfg.Format), ReasoningEffort: effort, ThinkingType: cfg.ThinkingType, ResponseLanguage: language, Streaming: cfg.Stream, ContextWindowK: cfg.ContextWindowK, MaxTokens: cfg.MaxTokens, MaxTokensField: cfg.MaxTokensField, CredentialBinding: personalCredentialBinding(cfg), ConnectionBinding: personalConnectionBinding(cfg), RatePerSecond: cfg.RatePerSecond, RatePerMinute: cfg.RatePerMinute, Retry: cfg.Retry, Version: 4}
-}
-
-func personalConnectionBinding(cfg agent.Config) string {
-	h := sha256.Sum256([]byte(cfg.Proxy + "\x00" + cfg.SessionHeaderKey))
-	return hex.EncodeToString(h[:])
-}
-
-func (s *Server) personalBackgroundSnapshot(c *db.Conversation) (json.RawMessage, error) {
-	cfg, id, ok := s.personalProfileConfig(c)
-	if !ok || id == 0 {
-		return nil, fmt.Errorf("请先保存并选择可用的模型配置")
-	}
-	p := s.personalConversationSettings(c.ID)
-	if err := s.validatePersonalEffort(c, p.ReasoningEffort); err != nil {
-		return nil, err
-	}
-	return json.Marshal(makePersonalRunSnapshot(cfg, id, p.ReasoningEffort, p.ResponseLanguage))
-}
-
-func (s *Server) personalApplyBackgroundSettings(t *Task, run *db.PersonalBackgroundRun) error {
-	var snap personalRunSnapshot
-	if err := json.Unmarshal(run.ConfigSnapshot, &snap); err != nil {
+func (s *Server) updatePersonalProfile(c *db.Conversation, profile *int64, effort, language string) error {
+	tx, err := s.m.pg.Begin()
+	if err != nil {
 		return err
 	}
-	if snap.ProfileID <= 0 {
-		return fmt.Errorf("后台任务缺少模型快照")
-	}
-	if _, ok := s.loadProfileConfig(snap.ProfileID); !ok {
-		return fmt.Errorf("后台任务的模型配置不可用")
-	}
-	return nil
-}
-
-func (s *Server) personalTaskConfig(taskID string) (agent.Config, bool, error) {
-	if s.m.pg == nil {
-		return agent.Config{}, false, nil
-	}
-	var raw []byte
-	err := s.m.pg.QueryRow(`SELECT config_snapshot FROM conversation_task_runs WHERE task_id=$1`, taskID).Scan(&raw)
-	if errors.Is(err, sql.ErrNoRows) {
-		return agent.Config{}, false, nil
-	}
+	defer tx.Rollback()
+	result, err := tx.Exec(`UPDATE conversations SET llm_profile_id=$2,updated_at=(strftime('%Y-%m-%d %H:%M:%f','now')) WHERE id=$1`, c.ID, profile)
 	if err != nil {
-		return agent.Config{}, true, err
+		return err
 	}
-	var snap personalRunSnapshot
-	if err = json.Unmarshal(raw, &snap); err != nil {
-		return agent.Config{}, true, err
+	if n, _ := result.RowsAffected(); n != 1 {
+		return sql.ErrNoRows
 	}
-	cfg, ok := s.loadProfileConfig(snap.ProfileID)
-	if !ok {
-		return cfg, true, fmt.Errorf("后台任务模型已删除或不可用，请暂停后重新配置")
+	if _, err = tx.Exec(`INSERT INTO personal_conversation_settings(conversation_id,reasoning_effort,response_language) VALUES($1,$2,$3) ON CONFLICT(conversation_id) DO UPDATE SET reasoning_effort=EXCLUDED.reasoning_effort,response_language=EXCLUDED.response_language,updated_at=(strftime('%Y-%m-%d %H:%M:%f','now'))`, c.ID, effort, language); err != nil {
+		return err
 	}
-	if snap.CredentialBinding == "" || snap.CredentialBinding != personalCredentialBinding(cfg) {
-		return agent.Config{}, true, fmt.Errorf("后台任务的模型凭据或服务地址已改变，请暂停并重新选择模型后继续")
-	}
-	if snap.Version >= 4 && snap.ConnectionBinding != personalConnectionBinding(cfg) {
-		return agent.Config{}, true, fmt.Errorf("后台任务连接参数已改变，请暂停并重新选择模型后继续")
-	}
-	if snap.Version < 4 {
-		cfg.Proxy, cfg.SessionHeaderKey = "", ""
-	}
-	cfg.Model = snap.Model
-	cfg.BaseURL = snap.BaseURL
-	cfg.Format = llm.Format(snap.Format)
-	cfg.ReasoningEffort = snap.ReasoningEffort
-	if snap.Version >= 3 {
-		cfg.ThinkingType = snap.ThinkingType
-	} else {
-		cfg.ThinkingType = ""
-	}
-	cfg.Stream = snap.Streaming
-	cfg.ContextWindowK = snap.ContextWindowK
-	cfg.MaxTokens = snap.MaxTokens
-	cfg.MaxTokensField = snap.MaxTokensField
-	cfg.RatePerSecond, cfg.RatePerMinute = snap.RatePerSecond, snap.RatePerMinute
-	cfg.Retry = snap.Retry
-	return cfg, true, nil
+	return tx.Commit()
 }

@@ -8,7 +8,6 @@ research = ["session", "model", "tools", "memory", "session"]
 delegate = ["session", "workflow", "turn", "session"]
 finish = ["memory", "outcome", "turn"]
 unreadable_memory = ["turn", "text_reply", "model", "turn"]
-legacy_task = ["task_engine", "model", "tools", "task_engine"]
 
 [layer.intake]
 name = "01 接收请求"
@@ -32,12 +31,12 @@ files = ["server/agent_workflows.go", "server/ctf_execution.go", "agent/ctf.go",
 name = "04 执行单个 Agent"
 handoff = "为当前角色装配提示词、工具与历史记录。由 norma Session.Prompt 驱动模型与工具交互，把执行事件交给会话层。"
 entry = "ChatAgent.Chat → captureCTFResearch 或 captureRunSession"
-files = ["agent/chat.go", "agent/capture.go", "agent/session_resume.go", "agent/prompt*.go", "agent/noa.go", "agent/personal.go", "agent/runinfo.go", "agent/cancelcause.go", "agent/terminalreason.go", "agent/wrapup.go"]
+files = ["agent/chat.go", "agent/chat_helpers.go", "agent/capture.go", "agent/session_resume.go", "agent/prompt*.go", "agent/noa.go", "agent/personal.go", "agent/runinfo.go", "agent/cancelcause.go", "agent/terminalreason.go", "agent/wrapup.go"]
 
 [layer.model]
 name = "05 调用模型"
 handoff = "将会话请求转成模型协议，处理流式响应、限流和计量，返回文本或工具调用。"
-files = ["agent/provider.go", "agent/flash*.go", "agent/request_limiter.go", "agent/model_meter.go", "server/llm*.go", "llmpool/*", "llmrec/*"]
+files = ["agent/provider.go", "server/global_provider.go", "agent/flash*.go", "agent/request_limiter.go", "agent/model_meter.go", "server/llm*.go", "llmpool/*", "llmrec/*"]
 
 [layer.tools]
 name = "06 执行工具"
@@ -64,15 +63,10 @@ name = "旁路 · 仅文字回复"
 handoff = "人工消息无法读取研究记忆时，由 turn 直接进入文字问答，保留原目标报告。"
 files = ["agent/chat_text.go", "server/conversation_text.go"]
 
-[layer.task_engine]
-name = "独立流程 · 原有 Task 引擎"
-handoff = "以 Task、探索图和 Intent 为单位，由 Planner 和 Worker 调度。区别于 CTF 聊天中的 command 与 solver。"
-files = [
-  "server/engine*.go", "server/task*.go", "server/goals*.go", "server/constraints_api.go", "server/intent_intervention.go",
-  "server/schedul*.go", "server/calendar_schedule.go", "server/triggers.go", "server/personal_background.go",
-  "agent/mainagent.go", "agent/planner.go", "agent/worker.go", "agent/taskclock.go", "agent/constraints.go",
-  "agent/goals.go", "agent/coldgraph.go", "agent/compaction.go", "agent/tools*.go",
-]
+[layer.history]
+name = "历史数据与归档"
+handoff = "保留历史任务、探索图、关联资产与归档接口。服务启动时只加载历史记录，不启动任务执行循环。"
+files = ["server/task*.go", "agent/coldgraph.go", "agent/tools*.go"]
 
 [layer.bootstrap]
 name = "基础设施 · 启动、配置、维护"
@@ -86,13 +80,13 @@ files = [
 [layer.storage]
 name = "基础设施 · 持久化与运行观测"
 handoff = "提供 SQLite 结构、读写接口、事件广播和日志。会话历史、研究状态文件与进程内任务表各自承担不同的恢复职责。"
-files = ["db/*", "server/broadcast.go", "server/logsink.go"]
+files = ["db/*", "server/logsink.go"]
 
 [layer.extensions]
 name = "配套服务 · 旁路提问、资产、报告和通知"
 handoff = "按需读取任务或会话上下文，提供独立查询、归档和通知。"
 files = [
-  "sidequestion/*", "agent/side_questions.go", "server/side_questions.go", "notify/*", "server/notif*.go",
+  "sidequestion/*", "agent/side_questions.go", "server/side_questions.go", "server/scheduler.go", "server/triggers.go", "notify/*", "server/notif*.go",
   "report/*", "evidence/*", "enrich/*", "server/asset*.go", "server/platform_tools.go", "server/remarks.go",
   "server/sync_scopesentry.go", "server/finding*.go", "agent/finding*.go", "agent/retester.go", "agent/intelligence.go", "server/intelligence.go",
 ]

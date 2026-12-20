@@ -169,9 +169,7 @@ const researchRecordShapeHint = "Use nested entry.kind and entry.summary; next_s
 const researchEvidenceIDHint = "Put host-created t... tool observation IDs only in entry.evidence_ids. Put existing r... research entry IDs only in entry.depends_on or entry.supersedes. Use research_recall to find existing IDs; never invent IDs."
 
 // NewResearchMemory does not create files. Read-only views of a fresh workspace
-// therefore have no filesystem side effects. The caller owns the root selection;
-// a background handoff may retain its original conversation's research root.
-// Evidence paths are relative to that actual root, not to a worker's directory.
+// therefore have no filesystem side effects. Evidence paths are relative to workDir.
 func NewResearchMemory(workDir string) (*ResearchMemory, error) {
 	if strings.TrimSpace(workDir) == "" {
 		return nil, errors.New("research memory requires an explicit working directory")

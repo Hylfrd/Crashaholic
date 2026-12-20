@@ -16,7 +16,7 @@ import (
 )
 
 func TestDelegationHonorsHourBudgetsAndParentDeadline(t *testing.T) {
-	s, parent := newPersonalBackgroundTestServer(t)
+	s, parent := newConversationTestServer(t)
 	if err := s.initAgentWorkflows(); err != nil {
 		t.Fatal(err)
 	}
@@ -111,7 +111,7 @@ func TestCTFDelegationToolsAreExposed(t *testing.T) {
 }
 
 func TestDelegatedConversationPersistsResult(t *testing.T) {
-	s, parent := newPersonalBackgroundTestServer(t)
+	s, parent := newConversationTestServer(t)
 	if err := s.initAgentWorkflows(); err != nil {
 		t.Fatal(err)
 	}

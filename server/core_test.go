@@ -66,48 +66,20 @@ func TestCoreTaskLifecycleSQLite(t *testing.T) {
 		return code, out
 	}
 
-	// create a task → 201, returns SQLite task (string id + exploration_id)
-	code, out := doRetry("POST", "/api/tasks", map[string]string{"description": "smoke", "goal": "测试 SQLi/XSS"})
-	if code != 201 {
-		t.Fatalf("create task: %d (%v)", code, out)
-	}
-	id, _ := out["id"].(string)
-	expID := int64(out["exploration_id"].(float64))
-	if id == "" || expID == 0 {
-		t.Fatalf("bad task payload: %v", out)
-	}
-
-	// the exploration owns goal node(s) — goal seeding is async, poll briefly
-	var goals []*db.Node
-	for i := 0; i < 30; i++ {
-		goals, err = m.pg.Exploration(expID).ListByKind("goal", 10)
-		if err != nil || len(goals) > 0 {
-			break
+	for _, path := range []string{"/api/tasks", "/api/tasks/1/control", "/api/tasks/1/intents/1/rerun", "/api/conversations/1/background", "/api/schedules", "/api/chat"} {
+		if code, _ := do("POST", path, map[string]string{"goal": "fixture"}); code != 404 && code != 405 {
+			t.Fatalf("retired route %s returned %d", path, code)
 		}
-		time.Sleep(100 * time.Millisecond)
 	}
+	task, err := m.CreateTask("history", "fixture", nil, 0, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(goals) < 1 {
-		t.Fatalf("expected goal nodes seeded, got %d", len(goals))
-	}
-
+	id, expID := task.ID, task.ExpID
 	// it shows in the task list
-	code, out = doRetry("GET", "/api/tasks", nil)
+	code, out := doRetry("GET", "/api/tasks", nil)
 	if code != 200 {
 		t.Fatalf("list tasks: %d", code)
-	}
-
-	// The task detail header consumes the top-level engine mode while some clients
-	// read the active-task snapshot. Keep both representations in sync.
-	code, out = doRetry("GET", "/api/stats?task="+id, nil)
-	if code != 200 {
-		t.Fatalf("task stats: %d (%v)", code, out)
-	}
-	activeTask, ok := out["active_task"].(map[string]any)
-	if !ok || activeTask["engine_mode"] != out["engine_mode"] {
-		t.Fatalf("engine mode mismatch: top=%v active_task=%v", out["engine_mode"], activeTask)
 	}
 
 	// delete → cascade removes the exploration subgraph and selected related data
@@ -182,5 +154,26 @@ func TestCoreTaskLifecycleSQLite(t *testing.T) {
 	m.pg.QueryRow(`SELECT count(*) FROM exploration_nodes WHERE exploration_id=$1`, expID).Scan(&n)
 	if n != 0 {
 		t.Fatalf("exploration nodes should be cascade-deleted, got %d", n)
+	}
+}
+
+func TestTokenStatsWithoutTaskReturnsStableShape(t *testing.T) {
+	s := &Server{m: &Manager{tasks: map[string]*Task{}}}
+	req := httptest.NewRequest(http.MethodGet, "/api/exploration/tokens?task=missing", nil)
+	rec := httptest.NewRecorder()
+	s.tokenStats(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var payload struct {
+		Workers  []db.TokenUsage        `json:"workers"`
+		Sessions []db.SessionTokenUsage `json:"sessions"`
+		Total    TokenTotalDTO          `json:"total"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload.Workers == nil || payload.Sessions == nil {
+		t.Fatalf("empty collections must serialize as arrays: %s", rec.Body.String())
 	}
 }

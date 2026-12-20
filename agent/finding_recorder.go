@@ -12,7 +12,4 @@ type FindingRecorder interface {
 	Record(context.Context, db.RecordFindingInput, []db.TrafficRef) (*db.RecordedFinding, error)
 }
 
-func (t *ToolSet) SetFindingRecorder(r FindingRecorder)   { t.findingRecorder = r }
-func (w *Worker) SetFindingRecorder(r FindingRecorder)    { w.findingRecorder = r }
-func (p *Planner) SetFindingRecorder(r FindingRecorder)   { p.findingRecorder = r }
-func (m *MainAgent) SetFindingRecorder(r FindingRecorder) { m.findingRecorder = r }
+func (t *ToolSet) SetFindingRecorder(r FindingRecorder) { t.findingRecorder = r }

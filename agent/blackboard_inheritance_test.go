@@ -108,19 +108,6 @@ func TestGraphOverviewSummarizesAssociatedCompanyAssets(t *testing.T) {
 	if !strings.Contains(fmt.Sprint(byCompany), domain) {
 		t.Fatalf("company asset missing from company-scoped agent query: %#v", byCompany)
 	}
-	assetJSON, _ := json.Marshal(assetID)
-	intentID, err := tools.addOneIntent(intentItem{
-		Summary:  "test associated company asset",
-		AssetIDs: []json.RawMessage{assetJSON},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	workerAssets, err := assets.IntentAssets(task.ID)
-	if err != nil || len(workerAssets) != 1 || workerAssets[0].IntentID != intentID || workerAssets[0].AssetID != assetID {
-		t.Fatalf("worker target did not retain company asset: assets=%+v err=%v", workerAssets, err)
-	}
-
 	coverageDisabled := false
 	disabledTask, err := d.CreateTaskWithOptions("company context without coverage", "still expose company assets", db.TaskCreateOptions{
 		CompanyIDs: []int64{companyID}, CoverageEnabled: &coverageDisabled,
@@ -146,17 +133,6 @@ func TestGraphOverviewSummarizesAssociatedCompanyAssets(t *testing.T) {
 	}
 	if linked, err := assets.QueryByTask(disabledTask.ID, "root_domain", 10, 0); err != nil || len(linked) != 1 || linked[0].ID != assetID {
 		t.Fatalf("coverage-disabled task asset link=%+v err=%v", linked, err)
-	}
-	disabledIntentID, err := disabledTools.addOneIntent(intentItem{
-		Summary:  "test associated company asset without coverage metrics",
-		AssetIDs: []json.RawMessage{assetJSON},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	disabledWorkerAssets, err := assets.IntentAssets(disabledTask.ID)
-	if err != nil || len(disabledWorkerAssets) != 1 || disabledWorkerAssets[0].IntentID != disabledIntentID || disabledWorkerAssets[0].AssetID != assetID {
-		t.Fatalf("coverage-disabled worker target=%+v err=%v", disabledWorkerAssets, err)
 	}
 }
 
@@ -218,7 +194,7 @@ func TestBlackboardToolsReadDirectSources(t *testing.T) {
 	if err := sourceStore.Link(sourceIntent, db.RelYields, sourceFinding); err != nil {
 		t.Fatal(err)
 	}
-	stepID, err := sourceStore.AppendActivity(db.Activity{
+	_, err = sourceStore.AppendActivity(db.Activity{
 		NodeID: &sourceIntent, Worker: "source-worker", Kind: "result", Tool: "HTTP",
 		Summary: "shared trace marker", Detail: "shared trace full detail",
 	})
@@ -244,16 +220,6 @@ func TestBlackboardToolsReadDirectSources(t *testing.T) {
 	tools := NewToolSet(currentStore, "worker")
 	tools.SetTaskID(current.ID)
 	tools.SetAssetStore(assets, assets.Companies())
-	parentID, _ := json.Marshal(sourceFact)
-	derivedID, err := tools.addOneIntent(intentItem{
-		Summary: "derive locally from shared fact", ParentIDs: []json.RawMessage{parentID},
-	})
-	if err != nil {
-		t.Fatalf("derive from inherited fact: %v", err)
-	}
-	if derived, err := currentStore.GetNode(derivedID); err != nil || derived == nil {
-		t.Fatalf("derived intent must be local: node=%+v err=%v", derived, err)
-	}
 	beforeFacts, _ := currentStore.ListByKind(db.KindFact, 100)
 	sourceIntentID, _ := json.Marshal(sourceIntent)
 	if _, err := tools.recordOneFact(factItem{Summary: "must not attach to inherited intent", IntentID: json.RawMessage(sourceIntentID)}, sourceIntent); err == nil {
@@ -329,95 +295,4 @@ func TestBlackboardToolsReadDirectSources(t *testing.T) {
 		t.Fatalf("inherited node detail: %#v", detail)
 	}
 
-	traceInput, _ := json.Marshal(map[string]any{"intent_id": sourceIntent})
-	trace := callReadJSON(t, tools.getWorkerTrace(), string(traceInput)).(map[string]any)
-	if trace["inherited"] != true || int64(trace["source_task_id"].(float64)) != source.ID {
-		t.Fatalf("inherited trace: %#v", trace)
-	}
-	steps := trace["steps"].([]any)
-	if len(steps) != 1 || int64(steps[0].(map[string]any)["step_id"].(float64)) != stepID {
-		t.Fatalf("inherited trace steps: %#v", steps)
-	}
-	output := callReadJSON(t, tools.getWorkerOutput(), string(traceInput)).(map[string]any)
-	if output["inherited"] != true || output["final_text"] != "shared trace full detail" {
-		t.Fatalf("inherited worker output: %#v", output)
-	}
-
-	search := callReadJSON(t, tools.searchAllWorkerTraces(), `{"q":"shared trace marker"}`).(map[string]any)
-	hits := search["hits"].([]any)
-	if len(hits) != 1 || hits[0].(map[string]any)["inherited"] != true {
-		t.Fatalf("inherited trace search: %#v", hits)
-	}
-}
-
-// TestGetWorkerTraceStepIDsDegradeGracefully pins the over-cap behaviour: instead
-// of erroring, get_worker_trace returns the first 5 requested steps and tells the
-// model which ids it deferred, after de-duplicating and dropping invalid ids.
-func TestGetWorkerTraceStepIDsDegradeGracefully(t *testing.T) {
-	d := testDB(t)
-	defer d.Close()
-
-	task, err := d.CreateTask("trace-cap", "goal", nil, 0, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
-	store := d.Exploration(task.ExplorationID)
-	intent, err := store.AddIntent(map[string]any{"summary": "cap work"}, 1, nil, "planner")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	var stepIDs []int64
-	for i := range 6 {
-		sid, err := store.AppendActivity(db.Activity{
-			NodeID: &intent, Worker: "w", Kind: "result", Tool: "HTTP",
-			Summary: fmt.Sprintf("step %d", i), Detail: fmt.Sprintf("detail %d", i),
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		stepIDs = append(stepIDs, sid)
-	}
-
-	tools := NewToolSet(store, "worker")
-	tools.SetAssetStore(d.Assets(), d.Companies())
-
-	// Request 7 ids: a duplicate of the first, an invalid 0, then all 6 real ids.
-	// After dedup/cleanup that is 6 valid ids — one over the cap.
-	requested := []int64{stepIDs[0], stepIDs[0], 0, stepIDs[1], stepIDs[2], stepIDs[3], stepIDs[4], stepIDs[5]}
-	input, _ := json.Marshal(map[string]any{"intent_id": intent, "step_ids": requested})
-	res := callReadJSON(t, tools.getWorkerTrace(), string(input)).(map[string]any)
-
-	returned, _ := res["returned_step_ids"].([]any)
-	if len(returned) != 5 {
-		t.Fatalf("returned_step_ids=%v, want the first 5", res["returned_step_ids"])
-	}
-	// First 5 distinct valid ids, in request order.
-	wantReturned := []int64{stepIDs[0], stepIDs[1], stepIDs[2], stepIDs[3], stepIDs[4]}
-	for i, raw := range returned {
-		if int64(raw.(float64)) != wantReturned[i] {
-			t.Fatalf("returned[%d]=%v, want %d", i, raw, wantReturned[i])
-		}
-	}
-	omitted, _ := res["omitted_step_ids"].([]any)
-	if len(omitted) != 1 || int64(omitted[0].(float64)) != stepIDs[5] {
-		t.Fatalf("omitted_step_ids=%v, want [%d]", res["omitted_step_ids"], stepIDs[5])
-	}
-	if notice, _ := res["notice"].(string); notice == "" {
-		t.Fatalf("notice missing — model would not know a step was deferred")
-	}
-	if steps, _ := res["steps"].([]any); len(steps) != 5 {
-		t.Fatalf("steps=%d, want 5 detail rows", len(steps))
-	}
-
-	// At or under the cap: no notice, no omitted list.
-	okInput, _ := json.Marshal(map[string]any{"intent_id": intent, "step_ids": stepIDs[:3]})
-	okRes := callReadJSON(t, tools.getWorkerTrace(), string(okInput)).(map[string]any)
-	if _, hasNotice := okRes["notice"]; hasNotice {
-		t.Fatalf("notice present for an in-cap request: %#v", okRes["notice"])
-	}
-	if _, hasOmitted := okRes["omitted_step_ids"]; hasOmitted {
-		t.Fatalf("omitted_step_ids present for an in-cap request: %#v", okRes["omitted_step_ids"])
-	}
 }

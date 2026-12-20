@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -21,7 +20,6 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/llmpool"
 	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/artex/report"
@@ -37,35 +35,25 @@ var BuildID string
 
 // Server exposes the JSON HTTP API.
 type Server struct {
-	scheduleMu sync.Mutex
-	m          *Manager
-	engine     *Engine
-	ctx        context.Context
+	m           *Manager
+	historyBusy sync.Map // Task IDs currently being archived or deleted.
+	ctx         context.Context
 
 	skillDir  string // root directory for skill subdirectories
 	jwtKey    []byte // HS256 signing key loaded from / generated into dataDir/jwt.key
 	basicAuth basicAuthGate
 
-	// concMu serializes concurrency-cap decisions (admission + reconcile) so a
-	// scheduler tick and an HTTP settings change / task creation can't both count
-	// free slots off the same snapshot and over-promote past the limit.
-	concMu sync.Mutex
-
 	cfgMu     sync.Mutex
 	chatAgent *agent.ChatAgent // conversational runner for the chat page; nil w/o LLM
 	// llmProv is the fully-decorated global provider (recorder + failover chain)
-	// installed by applyLLM. Task routers use it after an explicit chain is cleared.
+	// installed by applyLLM.
 	llmProv   llm.Provider
 	llmDirect llm.Provider // concrete global provider, before any failover pool
 	llmCfg    agent.Config // current LLM config (key not exposed)
 	llmOn     bool
 	llmProf   string // active LLM profile name (for llmrec tagging)
 
-	// chatBusy guards the per-task main-agent run: the chat handler launches the
-	// agent on the server's background ctx (not the request ctx) and returns
-	// immediately, so a page reload / proxy timeout can't abort a live run. This
-	// map serializes turns per task — one main-agent run at a time per task, so
-	// concurrent messages don't corrupt the shared exp<id>-main transcript.
+	// chatBusy serializes writes to each conversation transcript.
 	chatMu               sync.Mutex
 	chatBusy             map[string]bool
 	conversationFileOps  map[int64]int
@@ -100,7 +88,7 @@ type Server struct {
 	// provByProfile caches ONE provider per LLM profile id so every agent bound or
 	// pinned to the same profile shares a single provider instance — hence one rate
 	// limiter. applyLLM also resolves the persisted global-active profile through this
-	// cache, so global fallback and task chains do not accidentally double the
+	// cache, so the global fallback and bound profiles share the
 	// configured request rate. Cleared on profile edits, then repopulated by active reapply.
 	provCacheMu   sync.Mutex
 	provByProfile map[int64]*provEntry
@@ -114,12 +102,6 @@ type Server struct {
 	// (saving an unrelated profile, flipping a setting) must not erase what we
 	// learned about which backends are out of credit / rate-limited.
 	llmHealth *llmpool.Registry
-
-	// Explicit task chains use one task-scoped dynamic provider shared by goals,
-	// planner, workers, and the main agent. Bundles are stable; their runtime reads
-	// the persisted current profile at every new LLM call.
-	taskAgentMu sync.Mutex
-	taskAgents  map[string]*taskAgentBundle
 
 	// Cold task archives run through one persistent FIFO worker. The buffered wake
 	// channel coalesces enqueue bursts; the database remains the source of truth.
@@ -154,12 +136,12 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	if err != nil {
 		log.Fatalf("[auth] JWT key: %v", err)
 	}
-	s := &Server{m: m, engine: NewEngine(m), ctx: ctx, skillDir: skillDir, jwtKey: key, chatBusy: map[string]bool{},
+	s := &Server{m: m, ctx: ctx, skillDir: skillDir, jwtKey: key, chatBusy: map[string]bool{},
 		chatCancel: map[string]context.CancelCauseFunc{}, triggerQ: map[string][]triggeredRun{},
 		triggerActive: map[string]int{}, triggerCfg: map[string]triggerBehavior{},
 		profChatAgents: map[int64]*agent.ChatAgent{},
 		provByProfile:  map[int64]*provEntry{}, llmHealth: newLLMHealthRegistry(m.pg),
-		taskAgents: map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1)}
+		archiveWake: make(chan struct{}, 1)}
 	s.initSideQuestions()
 	if m.pg != nil {
 		if err := s.basicAuth.load(m.pg); err != nil {
@@ -169,26 +151,6 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	// 熔断阈值/冷却是失败路径上的热参数，启动时把全局重试策略推给 Registry 一次；
 	// 之后每次保存策略再推一次（saveLLMRetryPolicy）。
 	s.applyRetryPolicy()
-	// Every task uses a stable task router. An empty explicit chain is resolved by
-	// that router through Agent bindings and then the global provider, so adding a
-	// first chain to a running task takes effect on its very next LLM call.
-	s.engine.SetAuthoritativeAgentResolver(func(t *Task) (*agent.Planner, *agent.Worker) {
-		if !s.taskRuntimeAvailable(t, "planner", "worker") {
-			return nil, nil
-		}
-		b := s.agentsForTask(t)
-		return b.pl, b.wk
-	})
-	s.engine.SetWorkerResolver(func(t *Task, slot WorkerSlot) (*agent.Worker, error) {
-		return s.workerForTaskSlot(t, slot)
-	})
-	// Global readiness (Ready()/llm_configured): a global active LLM provider is
-	// installed. Task-level runnability is separate (ReadyFor → the resolver above).
-	s.engine.SetReadiness(func() bool {
-		s.cfgMu.Lock()
-		defer s.cfgMu.Unlock()
-		return s.llmOn
-	})
 	// Wire DB-stored prompt templates into the agents (新版方案 §3.3 / §5a). With no
 	// override row, agents keep their built-in defaults — behavior is unchanged.
 	if m.pg != nil {
@@ -219,32 +181,15 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 			}
 			return a.WrapupMaxTurns, true
 		}
-		// Wire DB-stored TASK-TIMEOUT wrap-up prompt/turns (worker/planner). Empty/0 → default.
-		agent.WrapupTaskTimeoutOverride = func(key string) (string, bool) {
-			a, err := m.pg.GetAgentByKey(key)
-			if err != nil || a == nil || a.TaskTimeoutWrapupPrompt == "" {
-				return "", false
-			}
-			return a.TaskTimeoutWrapupPrompt, true
-		}
-		agent.WrapupTaskTimeoutTurnsOverride = func(key string) (int, bool) {
-			a, err := m.pg.GetAgentByKey(key)
-			if err != nil || a == nil || a.TaskTimeoutWrapupMaxTurns <= 0 {
-				return 0, false
-			}
-			return a.TaskTimeoutWrapupMaxTurns, true
-		}
 		wireAgentAugment(m.pg, s.skillDir, s.hostTools) // 可见 skills/MCP + 流量/编排 host 工具装配进 agent 工具集
 		domainReg := buildDomainReg(m.Assets())
 		wireTools(m.pg, domainReg) // 内置工具表：按 agent 过滤 + 覆盖描述/schema + 注入默认值
 		seedPrompts(m.pg)          // 内置 agent 默认提示词正文播种进 agent_prompts(仅空时)
-		s.seedOrchestrationTools() // P2 跨任务编排工具 seed 进 tools 表(可按 agent 绑定)
+		s.seedReportTools()
 		if err := s.seedFindingRetester(); err != nil {
 			log.Printf("[retester] seed: %v", err)
 		}
-		go s.evidenceStore().RunGC(s.ctx)
 		s.seedPythonInterpreter() // 自定义脚本工具:开机检测 python 解释器入库(仅空时)
-		// Calendar scheduler starts after persisted tasks are restored.
 		// 漏洞 IM 推送投递引擎。与 Scheduler 并列但独立：推送的实时性要求(3s)
 		// 与触发器的业务节奏不同，且两者失败互不牵连——推送卡住不该影响 agent 触发。
 		go newNotifier(s).Run(s.ctx)
@@ -275,11 +220,8 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	if err := s.initAgentWorkflows(); err != nil {
 		log.Fatalf("[agents] workflows: %v", err)
 	}
-	if err := s.initPersonalBackground(); err != nil {
-		log.Fatalf("[personal] background: %v", err)
-	}
-	s.restoreTaskRuntimes()
-	go s.reconcileConcurrency()
+	m.LoadExisting() // Historical data only. No execution is resumed.
+	go newScheduler(s).Run(s.ctx)
 	s.startTaskArchiveWorker()
 	if m.pg != nil {
 		s.seedCredentialProcessor()
@@ -287,41 +229,6 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	}
 	s.wireInterceptReviewer() // LLM 兜底审批:未命中拦截规则的命令交给模型判定
 	return s
-}
-
-// Restored deadline and worker loops must inherit the same context as new tasks,
-// including the side-question checkpoint publisher installed during startup.
-func (s *Server) restoreTaskRuntimes() {
-	m := s.m
-	// reload tasks persisted on disk so the task list survives a restart, and
-	// restore persisted paused state (so a task paused before restart stays paused).
-	for _, t := range m.LoadExisting() {
-		lifecycle := t.lifecycleSnapshot()
-		// clear stale 'running' intents from a prior crash/restart (no live worker
-		// owns them) so they re-claim instead of spinning forever in the UI.
-		if n, _ := t.Store.ResetRunningIntents(); n > 0 {
-			log.Printf("[engine] task %s 重置 %d 个残留 running 意图为 open", t.ID, n)
-		}
-		if lifecycle.Paused {
-			s.engine.Pause(t.ID, agent.AbortPausedOnReload)
-		}
-		// 任务级超时:为每个未终态、带 timeout 的任务起 deadline 协调器,独立于 planner/worker
-		// loop——非活跃任务重启后也能在到点后被收尾(deadline 已过则立即走收尾时序)。
-		if !isTerminalStatus(lifecycle.Status) {
-			s.engine.startDeadlineCoordinator(s.ctx, t)
-		}
-	}
-	go newScheduler(s).Run(s.ctx)
-	// Restore every task that had already been admitted before shutdown. Starting
-	// only the active UI task left other non-queued tasks counted as concurrency
-	// occupants without live loops, which could permanently block the persistent
-	// FIFO. Paused loops remain idle; queued tasks are admitted below as slots allow.
-	for _, t := range m.List() {
-		lifecycle := t.lifecycleSnapshot()
-		if !lifecycle.Queued && !isTerminalStatus(lifecycle.Status) {
-			s.engine.Run(s.ctx, t)
-		}
-	}
 }
 
 // agentMaxTurns returns the configured max_turns for an agent key (0 = unlimited,
@@ -454,12 +361,9 @@ func maxTokensResolver(cfg agent.Config) func() int {
 	return func() int { return maxTokens }
 }
 
-// applyLLM (re)builds the planner/worker/main-agent from cfg and installs them on
-// the running engine as the GLOBAL active pair. Safe to call at runtime (UI configures LLM).
 func (s *Server) applyLLM(cfg agent.Config) error {
 	var prov llm.Provider
-	// A persisted active profile must use the same cached provider as task chains
-	// and Agent bindings, otherwise each path owns a separate rate limiter.
+	// Reuse the active profile provider and its rate limiter.
 	if active, _ := s.m.pg.ActiveProfile(); active != nil {
 		if activeCfg, ok := s.loadProfileConfig(active.ID); ok && activeCfg == cfg {
 			prov, _, _ = s.providerForProfile(active.ID)
@@ -487,16 +391,8 @@ func (s *Server) applyLLM(cfg agent.Config) error {
 	if act, err := s.m.pg.ActiveProfile(); err == nil && act != nil {
 		prov = s.poolForActive(act.ID, prov, cfg)
 	}
-	// No global planner/worker pair: every task runs on its own task-routed pair
-	// (agentsForTask), resolved through the engine's authoritative resolver. Global
-	// readiness (Ready()/llm_configured) is reported from s.llmOn, set below.
-
 	tx := transcript.NewStore(filepath.Join(s.m.dir, "transcripts"))
 	win := cfg.CompactionWindow()
-	// chat stays the GLOBAL fallback since one ChatAgent serves many agent keys — its
-	// per-agent binding is resolved at Chat time (runConversationSync →
-	// chatAgentForProfile). The main-agent has no global instance: each task builds its
-	// own via agentsForTask (task-routed), so nothing is constructed for it here.
 	s.cfgMu.Lock()
 	// chat agent serves MANY custom agents by key → it holds the GLOBAL opts
 	// (backend/key) and gates Enabled per-conversation-agent at Chat time. 对话始终用激活配置。
@@ -511,12 +407,6 @@ func (s *Server) applyLLM(cfg agent.Config) error {
 	s.llmCfg = cfg
 	s.llmOn = true
 	s.cfgMu.Unlock()
-	s.invalidateTaskAgents()
-
-	// wake the active task so a task created while idle starts exploring.
-	if t := s.m.ActiveTask(); t != nil {
-		t.Notify()
-	}
 	return nil
 }
 
@@ -683,8 +573,7 @@ func (s *Server) chatAgentForProfile(id int64) *agent.ChatAgent {
 }
 
 // invalidateProfileAgents drops the per-profile ChatAgent + provider caches so a profile
-// save/activate/delete — or an agent's binding change — rebuilds pinned tasks' agents
-// (and re-resolves each agent's bound model) on their next round.
+// edit takes effect on the next turn.
 func (s *Server) invalidateProfileAgents() {
 	s.profMu.Lock()
 	s.profChatAgents = map[int64]*agent.ChatAgent{}
@@ -693,7 +582,6 @@ func (s *Server) invalidateProfileAgents() {
 	s.provCacheGen++
 	s.provByProfile = map[int64]*provEntry{}
 	s.provCacheMu.Unlock()
-	s.invalidateTaskAgents()
 }
 
 func (s *Server) chatAgentRef() *agent.ChatAgent {
@@ -710,7 +598,6 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/conversations/{id}/overview", s.conversationOverview)
 	mux.HandleFunc("GET /api/conversations/{id}/files", s.conversationFiles)
 	mux.HandleFunc("GET /api/conversations/{id}/file", s.conversationFile)
-	s.registerPersonalBackgroundRoutes(mux)
 	s.registerToolpackRoutes(mux)
 
 	// Auth routes — exempt from JWT check (handled in requireAuth)
@@ -741,17 +628,6 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/update/stream", s.updateStream)
 
 	mux.HandleFunc("GET /api/tasks", s.listTasks)
-	mux.HandleFunc("POST /api/tasks", s.createTask)
-	mux.HandleFunc("GET /api/schedules", s.listSchedules)
-	mux.HandleFunc("POST /api/schedules", s.createSchedule)
-	mux.HandleFunc("GET /api/schedules/{id}", s.getSchedule)
-	mux.HandleFunc("PATCH /api/schedules/{id}", s.updateSchedule)
-	mux.HandleFunc("PATCH /api/schedules/{id}/remark", s.updateScheduleMetadata)
-	mux.HandleFunc("PATCH /api/schedules/{id}/metadata", s.updateScheduleMetadata)
-	mux.HandleFunc("DELETE /api/schedules/{id}", s.deleteSchedule)
-	mux.HandleFunc("POST /api/schedules/{id}/pause", s.pauseSchedule)
-	mux.HandleFunc("POST /api/schedules/{id}/resume", s.resumeSchedule)
-	mux.HandleFunc("POST /api/schedules/{id}/run-now", s.runScheduleNow)
 	mux.HandleFunc("GET /api/task-categories", s.pgListTaskCategories)
 	mux.HandleFunc("POST /api/task-categories", s.pgCreateTaskCategory)
 	mux.HandleFunc("PATCH /api/task-categories/{id}", s.pgRenameTaskCategory)
@@ -770,7 +646,6 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/tasks/{id}/intercept-rules/{rid}", s.taskInterceptUpdateRule)
 	mux.HandleFunc("DELETE /api/tasks/{id}/intercept-rules/{rid}", s.taskInterceptDeleteRule)
 	mux.HandleFunc("POST /api/tasks/{id}/intercept-rules/{rid}/toggle", s.taskInterceptToggleRule)
-	mux.HandleFunc("POST /api/tasks/control/batch", s.controlTasksBatch)
 	mux.HandleFunc("GET /api/task-archives", s.listTaskArchives)
 	mux.HandleFunc("GET /api/task-archives/{id}", s.getTaskArchive)
 	mux.HandleFunc("POST /api/tasks/{id}/archive", s.queueTaskArchive)
@@ -797,22 +672,6 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/tasks/{id}/scope", s.taskScopeList)
 	mux.HandleFunc("POST /api/tasks/{id}/scope", s.taskScopeAdd)
 	mux.HandleFunc("DELETE /api/tasks/{id}/scope/{sid}", s.taskScopeDelete)
-	mux.HandleFunc("GET /api/tasks/{id}/goals", s.listGoals)                       // 目标管理:列出本任务全部目标
-	mux.HandleFunc("POST /api/tasks/{id}/goals", s.addGoal)                        // 目标管理:人工新增目标(复活任务)
-	mux.HandleFunc("PATCH /api/tasks/{id}/goals/{gid}", s.editGoal)                // 目标管理:修改目标(复活任务)
-	mux.HandleFunc("DELETE /api/tasks/{id}/goals/{gid}", s.deleteGoal)             // 目标管理:硬删除目标(不复活)
-	mux.HandleFunc("GET /api/tasks/{id}/constraints", s.listConstraints)           // 约束管理:列出本任务操作约束
-	mux.HandleFunc("POST /api/tasks/{id}/constraints", s.addConstraint)            // 约束管理:新增约束(不通知 planner)
-	mux.HandleFunc("PATCH /api/tasks/{id}/constraints/{cid}", s.editConstraint)    // 约束管理:修改约束
-	mux.HandleFunc("DELETE /api/tasks/{id}/constraints/{cid}", s.deleteConstraint) // 约束管理:删除约束
-	mux.HandleFunc("POST /api/tasks/{id}/control", s.control)
-	mux.HandleFunc("PUT /api/tasks/{id}/llm", s.updateTaskLLMProfiles)
-	mux.HandleFunc("GET /api/tasks/{id}/llm/resolution", s.taskLLMResolutionHandler)
-	mux.HandleFunc("POST /api/tasks/{id}/intents/{iid}/control", s.controlIntent)
-	mux.HandleFunc("POST /api/tasks/{id}/intents/{iid}/messages", s.sendWorkerMessage)
-	mux.HandleFunc("POST /api/tasks/{id}/intents/{iid}/rerun", s.rerunIntent)    // 重跑单条 blocked/exhausted/stopped 意图
-	mux.HandleFunc("POST /api/tasks/{id}/intents/rerun-blocked", s.rerunBlocked) // 批量重跑本任务全部 blocked 意图
-	mux.HandleFunc("POST /api/active", s.setActive)
 
 	mux.HandleFunc("GET /api/llm", s.getLLM)
 	mux.HandleFunc("POST /api/llm", s.setLLM)
@@ -852,7 +711,6 @@ func (s *Server) Handler() http.Handler {
 	s.registerRepeater(mux)
 	mux.HandleFunc("GET /api/exploration/findings/{id}", s.getFinding)
 	mux.HandleFunc("GET /api/exploration/findings/{id}/lineage", s.findingLineage)
-	mux.HandleFunc("POST /api/exploration/findings/{id}/deepen", s.deepenFinding)
 	mux.HandleFunc("GET /api/exploration/findings/{id}/retests", s.listFindingRetests)
 	mux.HandleFunc("GET /api/exploration/findings/retests/active", s.listActiveFindingRetests)
 	mux.HandleFunc("POST /api/exploration/findings/{id}/retests", s.startFindingRetest)
@@ -863,9 +721,6 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/exploration/nodes", s.explorationNodes)
 	mux.HandleFunc("GET /api/exploration/activity", s.activity)
 	mux.HandleFunc("GET /api/exploration/activity/history", s.activityHistory)
-	mux.HandleFunc("GET /api/exploration/main-sessions", s.mainSessions)
-	mux.HandleFunc("POST /api/exploration/main-session/new", s.newMainSession)
-	mux.HandleFunc("GET /api/exploration/activity/stream", s.streamActivity)
 	mux.HandleFunc("GET /api/exploration/activity/{seq}", s.activityDetail)
 	mux.HandleFunc("GET /api/exploration/tokens", s.tokenStats)
 	mux.HandleFunc("GET /api/tokens/daily", s.tokenDailyStats)
@@ -920,10 +775,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/settings/web-search/test", s.testWebSearch)
 	mux.HandleFunc("GET /api/report", s.getReport)
 	mux.HandleFunc("GET /api/chat/mentions", s.searchChatMentions)
-	mux.HandleFunc("POST /api/chat", s.chat)
 	mux.HandleFunc("POST /api/chat/upload", s.chatUpload) // 方式1 文件上传:落到会话/任务工作目录 uploads/
-	mux.HandleFunc("GET /api/tasks/{id}/chat/status", s.taskChatStatus)
-	mux.HandleFunc("POST /api/tasks/{id}/chat/stop", s.stopChat)
 
 	// --- 管理后台 API (SQLite 数据源; 新版数据库与管理后台方案) ---
 	mux.HandleFunc("DELETE /api/tasks/{id}", s.pgDeleteTask)
@@ -950,8 +802,6 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/agents/{key}/prompt/reset", s.pgResetPrompt)
 	mux.HandleFunc("PUT /api/agents/{key}/wrapup", s.pgSaveWrapup)
 	mux.HandleFunc("POST /api/agents/{key}/wrapup/reset", s.pgResetWrapup)
-	mux.HandleFunc("PUT /api/agents/{key}/wrapup/task-timeout", s.pgSaveTaskTimeoutWrapup)
-	mux.HandleFunc("POST /api/agents/{key}/wrapup/task-timeout/reset", s.pgResetTaskTimeoutWrapup)
 	mux.HandleFunc("GET /api/agents/{key}/triggers", s.pgListTriggers)
 	mux.HandleFunc("POST /api/agents/{key}/triggers", s.pgCreateTrigger)
 	mux.HandleFunc("PATCH /api/triggers/{id}", s.pgUpdateTrigger)
@@ -1055,8 +905,9 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{}
-	out["engine_mode"] = "idle"              // spec enum; overridden below when a task is active
-	out["llm_configured"] = s.engine.Ready() // is an LLM provider installed at all
+	s.cfgMu.Lock()
+	out["llm_configured"] = s.llmOn
+	s.cfgMu.Unlock()
 	if tr := s.m.Traffic(); tr != nil {
 		c, _ := tr.Count()
 		out["traffic"] = c
@@ -1071,70 +922,6 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 		out["asset_counts"] = counts
 	}
 
-	// resolve the task: explicit ?task=<id> binds to that task (so a detail view
-	// never silently follows a globally-changed active task); empty = active.
-	taskParam := r.URL.Query().Get("task")
-	t := s.m.ResolveTask(taskParam)
-	if t == nil {
-		if taskParam != "" && taskParam != "active" {
-			writeErr(w, 404, "task not found")
-			return
-		}
-		writeJSON(w, 200, out) // no task selected: only global fields
-		return
-	}
-	out["llm_configured"] = s.engine.ReadyFor(t)
-
-	st, _ := t.Store.Stats()
-	out["exploration"] = st
-
-	// per-task running state + heartbeat (distinct from "LLM configured").
-	intents, _ := t.Store.ListByKind(db.KindIntent, 100000)
-	inFlight := 0
-	for _, in := range intents {
-		if in.State == "running" {
-			inFlight++
-		}
-	}
-	goals, _ := t.Store.ListByKind(db.KindGoal, 10000)
-	goalsMet := 0
-	for _, g := range goals {
-		if g.State == "met" {
-			goalsMet++
-		}
-	}
-	last := s.engine.LastActivity(t.ID)
-	paused := s.engine.IsPaused(t.ID)
-	activeCalls := s.engine.ActiveLLMCalls(t.ID)
-	running := s.engine.ReadyFor(t) && s.engine.Started(t.ID) && !paused
-	// A live event-driven engine with no work is healthy idle. Only a persisted
-	// running intent without any corresponding LLM call can be considered stalled.
-	stalled := running && activeCalls == 0 && inFlight > 0 && last > 0 && time.Now().Unix()-last > 120
-
-	// engine_mode follows the spec enum (exploring|paused|stalled|idle).
-	engineMode := "idle"
-	switch {
-	case paused:
-		engineMode = "paused"
-	case stalled:
-		engineMode = "stalled"
-	case running && activeCalls > 0:
-		engineMode = "exploring"
-	}
-	out["engine_mode"] = engineMode
-
-	out["active_task"] = map[string]any{
-		"id": t.ID, "description": t.Description, "goal": t.Goal,
-		"running":       running,
-		"paused":        paused,
-		"engine_mode":   engineMode,
-		"in_flight":     inFlight,
-		"llm_in_flight": activeCalls,
-		"last_activity": last,
-		"stalled":       stalled,
-		"goals_total":   len(goals),
-		"goals_met":     goalsMet,
-	}
 	writeJSON(w, 200, out)
 }
 
@@ -1153,12 +940,7 @@ func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
 		applyTaskArchiveBlocker(&dto, archiveBlockers)
 		metric := metrics[t.ExpID]
 		dto.Tokens = tokenTotalDTO(metric.Tokens)
-		// prefer the live in-memory heartbeat (fresher) and fall back to the
-		// persisted max activity time (survives restarts) for run-duration display.
 		dto.LastActivity = metric.LastActivity
-		if live := s.engine.LastActivity(t.ID); live > dto.LastActivity {
-			dto.LastActivity = live
-		}
 		dto.GoalsTotal = metric.Goals.Total
 		dto.GoalsMet = metric.Goals.Met
 		dto.InFlight = metric.RunningIntents
@@ -1176,222 +958,11 @@ func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) resolvedTaskStatus(t *Task) string {
 	if t == nil {
-		return "created"
+		return ""
 	}
-	lifecycle := t.lifecycleSnapshot()
-	switch {
-	case isTerminalStatus(lifecycle.Status):
-		return lifecycle.Status
-	case lifecycle.Queued:
-		return "queued"
-	case lifecycle.Paused || s.engine.IsPaused(t.ID):
-		return "paused"
-	case t.llmStateSnapshot().FailoverState == "chain_exhausted" && s.engine.Started(t.ID):
-		// LLM readiness is an execution dependency, not lifecycle state. Keeping
-		// an exhausted task running lets the user edit/reset its chain directly.
-		return "running"
-	case s.engine.ReadyFor(t) && s.engine.Started(t.ID):
-		return "running"
-	default:
-		return "created"
-	}
+	return t.lifecycleSnapshot().Status
 }
 
-func (s *Server) setActive(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		ID string `json:"id"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErr(w, 400, err.Error())
-		return
-	}
-	if !s.m.SetActive(req.ID) {
-		writeErr(w, 404, "task not found")
-		return
-	}
-	// resume the engine for the opened task (idempotent — no-op if already running).
-	// 排队中的任务:仅设为活跃可查看,不启动引擎(维持并发上限,由 reconcile 补位)。
-	if t, ok := s.m.Task(req.ID); ok && !t.lifecycleSnapshot().Queued {
-		s.engine.Run(s.ctx, t)
-	}
-	writeJSON(w, 200, map[string]any{"active": req.ID})
-}
-
-// control pauses/resumes a task's autonomous execution (planner + workers).
-func (s *Server) control(w http.ResponseWriter, r *http.Request) {
-	t, ok := s.m.Task(r.PathValue("id"))
-	if !ok {
-		writeErr(w, 404, "task not found")
-		return
-	}
-	var req struct {
-		Action string `json:"action"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErr(w, 400, err.Error())
-		return
-	}
-	if req.Action != "pause" && req.Action != "resume" {
-		writeErr(w, 400, "action must be pause|resume")
-		return
-	}
-	result, err := s.applyTaskControl(t, req.Action)
-	if err != nil {
-		writeErr(w, 409, err.Error())
-		return
-	}
-	writeJSON(w, 200, result)
-}
-
-// controlIntent pauses, resumes, or cancels one local worker intent. A running
-// worker is always stopped before state mutation/cleanup, preventing tool output
-// that arrives after the user action from recreating deleted blackboard records.
-func (s *Server) controlIntent(w http.ResponseWriter, r *http.Request) {
-	t, ok := s.m.Task(r.PathValue("id"))
-	if !ok {
-		writeErr(w, 404, "task not found")
-		return
-	}
-	if !s.engine.beginTaskOperation(t.ID) {
-		writeErr(w, 409, "任务正在删除，无法控制意图")
-		return
-	}
-	defer s.engine.decInflight(t.ID)
-
-	iid, err := strconv.ParseInt(r.PathValue("iid"), 10, 64)
-	if err != nil || iid <= 0 {
-		writeErr(w, 400, "bad intent id")
-		return
-	}
-	var req struct {
-		Action string `json:"action"`
-		Reason string `json:"reason"` // cancel(删除)时必填:删除原因
-		Mode   string `json:"mode"`   // cancel 专用:soft(默认,假删除)| hard(真删除,级联移除独占子孙)
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErr(w, 400, "bad json: "+err.Error())
-		return
-	}
-	if req.Action != "pause" && req.Action != "resume" && req.Action != "cancel" {
-		writeErr(w, 400, "action must be pause|resume|cancel")
-		return
-	}
-
-	result, err := s.applyIntentControl(r.Context(), t, iid, req.Action, req.Reason, req.Mode)
-	if err != nil {
-		writeErr(w, 409, err.Error())
-		return
-	}
-	writeJSON(w, 200, result)
-}
-
-// rerunIntent 重跑一条没跑成功的意图(blocked/exhausted/stopped):把它置回 open,worker
-// 会重新认领、从头再跑(已写回图谱的 fact/finding/asset 保留);若任务已终态/暂停则顺带复活。
-// 用于「出错的 work 点击继续运行」——网络/LLM 抖动导致 blocked 后可一键重试。
-func restoreRerunIntent(t *Task, before *db.Node) error {
-	if t == nil || before == nil {
-		return fmt.Errorf("missing intent rollback snapshot")
-	}
-	if before.State == "blocked" && before.BlockedReason != "" {
-		return t.Store.SetIntentBlockedReason(before.ID, before.BlockedReason)
-	}
-	return t.Store.SetIntentState(before.ID, before.State)
-}
-
-func (s *Server) rerunIntent(w http.ResponseWriter, r *http.Request) {
-	t, ok := s.m.Task(r.PathValue("id"))
-	if !ok {
-		writeErr(w, 404, "task not found")
-		return
-	}
-	iid, err := strconv.ParseInt(r.PathValue("iid"), 10, 64)
-	if err != nil {
-		writeErr(w, 400, "bad intent id")
-		return
-	}
-	if !s.engine.beginTaskOperation(t.ID) {
-		writeErr(w, 409, "任务正在删除，无法重跑意图")
-		return
-	}
-	defer s.engine.decInflight(t.ID)
-	before, err := t.Store.GetNode(iid)
-	if err != nil {
-		writeErr(w, 500, err.Error())
-		return
-	}
-	reopened, err := t.Store.ReopenIntent(iid)
-	if err != nil {
-		writeErr(w, 500, err.Error())
-		return
-	}
-	if !reopened {
-		writeErr(w, 409, "该意图不是可重跑状态(仅 blocked/exhausted/stopped 可重跑)")
-		return
-	}
-	queued, err := s.admitTask(t, "resume")
-	if err != nil {
-		if rollbackErr := restoreRerunIntent(t, before); rollbackErr != nil {
-			err = fmt.Errorf("%w; restore intent %d after admission failure: %v", err, iid, rollbackErr)
-		}
-		writeErr(w, 500, err.Error())
-		return
-	}
-	log.Printf("[task] #%s 意图 #%d 已重开(重跑)", t.ID, iid)
-	writeJSON(w, 200, map[string]any{"id": t.ID, "reopened": iid, "queued": queued})
-}
-
-// rerunBlocked 批量重跑本任务全部 blocked 意图(适合一次网络/LLM 断连导致多条 blocked 后
-// 一键全部重试),置回 open 并复活任务;返回重开的条数。
-func (s *Server) rerunBlocked(w http.ResponseWriter, r *http.Request) {
-	t, ok := s.m.Task(r.PathValue("id"))
-	if !ok {
-		writeErr(w, 404, "task not found")
-		return
-	}
-	if !s.engine.beginTaskOperation(t.ID) {
-		writeErr(w, 409, "任务正在删除，无法重跑意图")
-		return
-	}
-	defer s.engine.decInflight(t.ID)
-	intents, err := t.Store.ListByKind(db.KindIntent, 1000000)
-	if err != nil {
-		writeErr(w, 500, err.Error())
-		return
-	}
-	before := make([]*db.Node, 0)
-	for _, intent := range intents {
-		if intent.State == "blocked" {
-			copy := *intent
-			before = append(before, &copy)
-		}
-	}
-	n, err := t.Store.ReopenBlockedIntents()
-	if err != nil {
-		writeErr(w, 500, err.Error())
-		return
-	}
-	queued := false
-	if n > 0 {
-		queued, err = s.admitTask(t, "resume")
-		if err != nil {
-			rollbackErrors := make([]string, 0)
-			for _, intent := range before {
-				if rollbackErr := restoreRerunIntent(t, intent); rollbackErr != nil {
-					rollbackErrors = append(rollbackErrors, fmt.Sprintf("intent %d: %v", intent.ID, rollbackErr))
-				}
-			}
-			if len(rollbackErrors) > 0 {
-				err = fmt.Errorf("%w; restore blocked intents after admission failure: %s", err, strings.Join(rollbackErrors, "; "))
-			}
-			writeErr(w, 500, err.Error())
-			return
-		}
-		log.Printf("[task] #%s 批量重开 %d 条 blocked 意图", t.ID, n)
-	}
-	writeJSON(w, 200, map[string]any{"id": t.ID, "reopened": n, "queued": queued})
-}
-
-// getLLM returns the current LLM config (key never exposed).
 func (s *Server) getLLM(w http.ResponseWriter, r *http.Request) {
 	s.cfgMu.Lock()
 	defer s.cfgMu.Unlock()
@@ -1559,194 +1130,6 @@ func truncateReply(s string) string {
 	return string(r[:max]) + "…"
 }
 
-type createTaskReq struct {
-	Schedule             *scheduleRequest `json:"schedule,omitempty"`
-	Name                 string           `json:"name,omitempty"` // 可选任务名称;省略/空=未命名
-	CategoryID           *int64           `json:"category_id,omitempty"`
-	Description          string           `json:"description"`
-	Goal                 string           `json:"goal"`
-	LLMProfileID         *int64           `json:"llm_profile_id,omitempty"`    // 指定运行本任务的 LLM 配置;省略/null=用激活配置
-	LLMProfileIDs        []int64          `json:"llm_profile_ids,omitempty"`   // 有序任务级配置链;第一项初始生效
-	SourceTaskIDs        []string         `json:"source_task_ids,omitempty"`   // 仅直接、只读继承的来源任务
-	CompanyIDs           []int64          `json:"company_ids,omitempty"`       // 关联企业范围并快照关联当前企业资产;不复制资产或强制生成意图
-	TimeoutSeconds       int              `json:"timeout_seconds"`             // 任务级超时(秒);0/省略=不限时
-	PlanHeartbeatSeconds int              `json:"plan_heartbeat_seconds"`      // planner 心跳触发间隔(秒);0/省略=默认600(10min);下限=默认=600,低于自动抬到600
-	SeedFirstIntent      *bool            `json:"seed_first_intent,omitempty"` // 创建时直接下发一条种子意图(内容=描述+目标),让 worker 免等首轮 planner 直接开跑;省略/null=默认关闭,走标准先规划再执行。显式传 true 才开(CTF 常一 work 解决时可省掉开跑前的 planner 轮)。
-	CoverageEnabled      *bool            `json:"coverage_enabled,omitempty"`  // 资产覆盖度功能;省略/null=默认开(true)。false=关闭覆盖度计算/展示/自动累积范围+隐藏 add_task_scope/list_untested_assets。company 关联不受影响。
-	Remark               string           `json:"remark,omitempty"`            // 任务备注(最多2000字);空=无
-	WorkerCount          int              `json:"worker_count,omitempty"`      // 本任务 Worker 数;0/省略=用全局默认;上限50
-	// InterceptRules 任务级资产拦截/允许规则(创建时录入,存 task_intercept_rules,不进全局表)。
-	InterceptRules []taskInterceptRuleReq `json:"intercept_rules,omitempty"`
-}
-
-func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
-	var req createTaskReq
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErr(w, 400, "bad json: "+err.Error())
-		return
-	}
-	if strings.TrimSpace(req.Description) == "" {
-		req.Description = "未命名任务"
-	}
-	if len(req.LLMProfileIDs) == 0 && req.LLMProfileID != nil {
-		req.LLMProfileIDs = []int64{*req.LLMProfileID}
-	}
-	if err := s.validateTaskProfileIDs(req.LLMProfileIDs); err != nil {
-		writeErr(w, 400, err.Error())
-		return
-	}
-	if req.TimeoutSeconds < 0 {
-		req.TimeoutSeconds = 0
-	}
-	if len(req.SourceTaskIDs) > db.MaxTaskSourceCount {
-		writeErr(w, 400, fmt.Sprintf("关联任务最多选择 %d 个", db.MaxTaskSourceCount))
-		return
-	}
-	sourceIDs := make([]int64, 0, len(req.SourceTaskIDs))
-	seenSources := map[int64]bool{}
-	for _, raw := range req.SourceTaskIDs {
-		id, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
-		if err != nil || id <= 0 || seenSources[id] {
-			writeErr(w, 400, "关联任务 id 无效或重复")
-			return
-		}
-		if _, ok := s.m.Task(strconv.FormatInt(id, 10)); !ok {
-			writeErr(w, 400, fmt.Sprintf("关联任务 #%d 不存在", id))
-			return
-		}
-		seenSources[id] = true
-		sourceIDs = append(sourceIDs, id)
-	}
-	companyIDs, err := db.NormalizeTaskCompanyIDs(req.CompanyIDs)
-	if err != nil {
-		writeErr(w, 400, fmt.Sprintf("关联企业无效：最多选择 %d 个有效企业", db.MaxTaskCompanyCount))
-		return
-	}
-	req.CompanyIDs = companyIDs
-	interceptRules, err := buildTaskInterceptRules(req.InterceptRules)
-	if err != nil {
-		writeErr(w, 400, "任务级拦截规则无效："+err.Error())
-		return
-	}
-	var schedule *db.TaskScheduleInput
-	if req.Schedule != nil {
-		input := s.scheduleInput(*req.Schedule, nil)
-		input.TaskIDs = nil
-		if err := db.ValidateTaskScheduleInput(input); err != nil {
-			writeErr(w, 400, err.Error())
-			return
-		}
-		schedule = &input
-	}
-	remark, err := normalizeRemark(req.Remark)
-	if err != nil {
-		writeErr(w, 400, err.Error())
-		return
-	}
-	if req.WorkerCount < 0 {
-		writeErr(w, 400, "Worker 运行数量不能为负数")
-		return
-	}
-	if req.WorkerCount > db.MaxTaskWorkerCount {
-		writeErr(w, 400, fmt.Sprintf("Worker 运行数量最多 %d", db.MaxTaskWorkerCount))
-		return
-	}
-	t, err := s.m.CreateTaskWithOptions(req.Description, req.Goal, db.TaskCreateOptions{
-		Schedule: schedule,
-		Name:     strings.TrimSpace(req.Name), CategoryID: req.CategoryID,
-		SourceTaskIDs: sourceIDs, CompanyIDs: req.CompanyIDs, LLMProfileIDs: req.LLMProfileIDs,
-		TimeoutSeconds: req.TimeoutSeconds, PlanHeartbeatSeconds: req.PlanHeartbeatSeconds,
-		CoverageEnabled: req.CoverageEnabled,
-		Remark:          remark,
-		WorkerCount:     req.WorkerCount,
-		InterceptRules:  interceptRules,
-	})
-	if err != nil {
-		if errors.Is(err, db.ErrTaskCategoryInvalid) || errors.Is(err, db.ErrTaskCategoryNotFound) {
-			writeErr(w, 400, "任务分类不存在或无效")
-			return
-		}
-		if errors.Is(err, db.ErrTaskCompanyIDsInvalid) || errors.Is(err, db.ErrTaskCompanyNotFound) {
-			writeErr(w, 400, "关联企业不存在或无效")
-			return
-		}
-		writeErr(w, 500, err.Error())
-		return
-	}
-	log.Printf("[task] 新建任务 #%s «%s» 目标: %s", t.ID, req.Description, req.Goal)
-	// 共享的建后流程(seed + 种子意图 + 后台目标分解 + engine.Run),与 spawn_task 复用同一段。
-	// launchTask 内部异步,不阻塞 UI —— 目标分解在后台可见地进行。
-	if schedule == nil || schedule.StartImmediately {
-		s.launchTask(t, req.Description+" "+req.Goal, req.SeedFirstIntent != nil && *req.SeedFirstIntent)
-	} else {
-		s.engine.Pause(t.ID, agent.AbortPausedBySchedule)
-	}
-	writeJSON(w, 201, taskDTO(t, s.resolvedTaskStatus(t)))
-}
-
-func (s *Server) validateTaskProfileIDs(ids []int64) error {
-	seen := map[int64]bool{}
-	for _, id := range ids {
-		if id <= 0 || seen[id] {
-			return fmt.Errorf("LLM 配置 id 无效或重复")
-		}
-		seen[id] = true
-		if _, ok := s.loadProfileConfig(id); !ok {
-			return fmt.Errorf("LLM 配置 #%d 不存在或未设置 API Key", id)
-		}
-	}
-	return nil
-}
-
-func (s *Server) updateTaskLLMProfiles(w http.ResponseWriter, r *http.Request) {
-	t, ok := s.m.Task(r.PathValue("id"))
-	if !ok {
-		writeErr(w, 404, "task not found")
-		return
-	}
-	// 任何生命周期状态(含终态)都可以改链:任务结束后主 Agent 对话仍走这条链,
-	// 模型不可用时不换链就等于把已完成任务的交互一起锁死。
-	before := t.llmStateSnapshot()
-	var req struct {
-		LLMProfileIDs      []int64 `json:"llm_profile_ids"`
-		ActiveLLMProfileID *int64  `json:"active_llm_profile_id"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErr(w, 400, "bad json: "+err.Error())
-		return
-	}
-	if err := s.validateTaskProfileIDs(req.LLMProfileIDs); err != nil {
-		writeErr(w, 400, err.Error())
-		return
-	}
-	active := int64(0)
-	if req.ActiveLLMProfileID != nil {
-		active = *req.ActiveLLMProfileID
-	}
-	reopened, err := s.m.ReplaceTaskLLMProfiles(t.ID, req.LLMProfileIDs, active)
-	if err != nil {
-		writeErr(w, 400, err.Error())
-		return
-	}
-	// Profile edits affect only subsequent LLM calls. Existing in-flight calls
-	// retain their provider. Concurrency reconciliation treats ActiveLLMCalls as a
-	// live slot and postpones an unavailable task's pause/queue transition until
-	// the call returns; a nudge lets an idle running task resume promptly.
-	t.Notify()
-	go s.reconcileConcurrency()
-	llmState := t.llmStateSnapshot()
-	result := map[string]any{
-		"id": t.ID, "llm_profile_ids": llmState.ProfileIDs,
-		"active_llm_profile_id": llmState.ActiveID,
-		"llm_failover_state":    llmState.FailoverState, "reopened_intents": reopened,
-	}
-	if !sameOptionalID(before.ActiveID, llmState.ActiveID) {
-		event := s.emitManualTaskLLMSwitch(t, before.ActiveID, llmState.ActiveID)
-		result["switch_event"] = activityDTO(event)
-	}
-	writeJSON(w, 200, result)
-}
-
 var (
 	reURL    = regexp.MustCompile(`https?://[^\s'"]+`)
 	reIPPort = regexp.MustCompile(`\b((?:\d{1,3}\.){3}\d{1,3})(?::(\d{1,5}))?`)
@@ -1812,67 +1195,6 @@ func (s *Server) llmHost() string {
 		return strings.ToLower(u.Hostname())
 	}
 	return ""
-}
-
-func (s *Server) seed(t *Task, text string) {
-	scheme, host, port, ok := parseTarget(text)
-	if !ok {
-		log.Printf("[seed] task %s: 未能从 %q 解析出目标 host/IP，不创建站点（请手动配置 scope）", t.ID, text)
-		return
-	}
-	// P0-1 guard: never treat the configured LLM gateway as a target.
-	if gw := s.llmHost(); gw != "" && host == gw {
-		log.Printf("[seed] task %s: 目标 %q 是 LLM 网关，拒绝作为渗透目标", t.ID, host)
-		return
-	}
-
-	u := scheme + "://" + host
-	if !(scheme == "https" && port == 443) && !(scheme == "http" && port == 80) {
-		u += ":" + strconv.Itoa(port)
-	}
-	var rootID int64
-	if as := s.m.Assets(); as != nil {
-		taskID, _ := strconv.ParseInt(t.ID, 10, 64)
-		if net.ParseIP(host) != nil {
-			rootID, _ = as.UpsertIP(db.UpsertIPReq{IP: host, TaskID: taskID})
-		} else if scheme == "https" || scheme == "http" {
-			rootID, _ = as.UpsertHTTPService(db.UpsertHTTPServiceReq{URL: u, TaskID: taskID})
-		} else {
-			rootID, _ = as.UpsertRootDomain(db.UpsertRootDomainReq{Domain: host, TaskID: taskID})
-		}
-		if rootID > 0 {
-			_ = as.SetTaskAssetSource(taskID, rootID, "task", "由任务描述或目标初始化", nil)
-		}
-	}
-	// anchor the seeded assets to this task's begin root as lineage/provenance
-	// (the asset graph is global and shared; anchoring no longer gates reads).
-	if rootID > 0 {
-		if begin, _ := t.Store.OriginFactID(); begin > 0 {
-			_ = t.Store.Anchor(begin, rootID)
-		}
-	}
-	log.Printf("[seed] task %s: 目标站点 %s", t.ID, u)
-	// 不在这里 Notify:首轮是否触发统一由 engine.Run 的 HasActiveIntent 决定(种子意图任务
-	// 跳过首轮)。seed 早于 Run 执行,若在此 Notify 会 buffered 到通道、被 plannerLoop 启动时
-	// 消费掉而绕过 Run 的门控 → 种子任务仍误触发首轮。
-}
-
-// seedFirstIntent writes ONE open intent (summary = 描述+目标) into the task's
-// frontier at creation, so a worker can claim and run it immediately without first
-// waiting a planner round. Mirrors a planner top-level intent: it links from the
-// origin fact (RelDerivedFrom) so it still traces back to a fact node. Best-effort —
-// a failure just falls back to the normal planner-driven flow.
-func (s *Server) seedFirstIntent(t *Task) {
-	summary := fmt.Sprintf("完成任务目标：%s（任务：%s）", t.Goal, t.Description)
-	id, err := t.Store.AddIntent(map[string]any{"summary": summary}, 8, nil, "seed")
-	if err != nil {
-		log.Printf("[seed] task %s: 下发种子意图失败: %v", t.ID, err)
-		return
-	}
-	if origin, _ := t.Store.OriginFactID(); origin > 0 {
-		_ = t.Store.Link(origin, db.RelDerivedFrom, id)
-	}
-	log.Printf("[seed] task %s: 已下发种子意图 #%d", t.ID, id)
 }
 
 func (s *Server) getTask(w http.ResponseWriter, r *http.Request) {
@@ -3154,105 +2476,6 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
-	t := s.m.ResolveTask(r.URL.Query().Get("task"))
-	if t == nil {
-		writeErr(w, 404, "task not found")
-		return
-	}
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		writeErr(w, 500, "streaming unsupported")
-		return
-	}
-	var intentPtr *int64
-	if iv := r.URL.Query().Get("intent"); iv != "" {
-		if n, err := strconv.ParseInt(iv, 10, 64); err == nil {
-			intentPtr = &n
-		}
-	}
-	// Cursor precedence: the browser's automatic reconnect sends Last-Event-ID (the
-	// last id it received) — trust it over the query so an auto-reconnect resumes
-	// exactly where it dropped. A fresh/manual connect has no header and passes
-	// since=<snapshot_cursor> from the history page instead.
-	since := int64(atoiDefault(r.URL.Query().Get("since"), 0))
-	if le := r.Header.Get("Last-Event-ID"); le != "" {
-		if n, err := strconv.ParseInt(le, 10, 64); err == nil {
-			since = n
-		}
-	}
-
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
-	w.Header().Set("X-Accel-Buffering", "no") // disable proxy buffering
-
-	// Subscribe BEFORE replaying history so events in between aren't lost; dedup the
-	// overlap by skipping channel events whose id was already replayed.
-	ch, unsub := s.engine.Broadcaster().Subscribe(t.ID)
-	defer unsub()
-
-	// Emit a standard SSE id: line so the browser echoes it as Last-Event-ID on
-	// auto-reconnect (see cursor precedence above).
-	sendSSE := func(a db.Activity) {
-		b, _ := json.Marshal(activityDTO(a))
-		fmt.Fprintf(w, "id: %d\ndata: %s\n\n", a.ID, b)
-		flusher.Flush()
-	}
-
-	// Compensate the DB backlog after `since` in batches until caught up. This is the
-	// gap between the history snapshot and the live tail — NOT the first-page history
-	// (that's the /activity/history endpoint). A long task can have far more than one
-	// batch, so loop instead of a single fixed read; on a query error log it and close
-	// so the client reconnects and retries from its last id (broadcast is lossy — the
-	// DB is the source of truth). The Broadcaster keeps buffering live events meanwhile;
-	// the id<=since skip below drops any that this replay already covered.
-	const replayBatch = 500
-	for {
-		items, cursor, err := t.Store.ActivityList(intentPtr, since, replayBatch)
-		if err != nil {
-			log.Printf("[activity/stream] task=%s replay since=%d: %v", t.ID, since, err)
-			return
-		}
-		for _, a := range items {
-			sendSSE(a)
-		}
-		if cursor > since {
-			since = cursor
-		}
-		if len(items) < replayBatch {
-			break
-		}
-	}
-	flusher.Flush()
-
-	ctx := r.Context()
-	ping := time.NewTicker(20 * time.Second)
-	defer ping.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case a, ok := <-ch:
-			if !ok {
-				return
-			}
-			if a.ID <= since {
-				continue // already replayed
-			}
-			if intentPtr != nil && (a.NodeID == nil || *a.NodeID != *intentPtr) {
-				continue // scoped session: only this intent's steps
-			}
-			since = a.ID
-			sendSSE(a)
-		case <-ping.C:
-			fmt.Fprint(w, ": ping\n\n")
-			flusher.Flush()
-		}
-	}
-}
-
-// activityDetail lazily returns the full detail blob for one step.
 func (s *Server) activityDetail(w http.ResponseWriter, r *http.Request) {
 	t := s.m.ResolveTask(r.URL.Query().Get("task"))
 	if t == nil {
@@ -3463,10 +2686,6 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 func (s *Server) settingsPayload() map[string]any {
 	on, backend, braveKey, tavilyKey, proxy := s.m.WebSearch()
 	pyStored, _, _ := s.m.pg.GetSetting(settingPythonInterp)
-	concOn, concLimit := s.m.ConcurrencyLimit()
-	if concLimit == 0 {
-		concLimit = defaultConcurrencyLimit // 关闭时也回显一个合理默认值给 UI
-	}
 	return map[string]any{
 		"traffic_capture":           s.m.TrafficEnabled(),
 		"agent_traffic_binding":     s.m.pg.GetBool(settingAgentTrafficBinding, false),
@@ -3481,17 +2700,11 @@ func (s *Server) settingsPayload() map[string]any {
 		"web_search_proxy":          proxy,                       // 独立出口代理(http/https/socks5)，空=直连
 		"global_proxy":              s.m.GlobalProxy(),           // 全局出口代理(http/https/socks5)，所有目标流量走它，空=直连
 		"python_interpreter":        strings.TrimSpace(pyStored), // 用户/自动设的值(空=用运行时检测)
-		"workers":                   s.m.Workers(),               // 并发工作 agent 数(默认3)；对之后启动的任务生效
-		"worker_pools":              s.m.WorkerPools(),           // 非空时按池顺序绑定 worker 会话
-		"task_concurrency_enabled":  concOn,                      // 任务并发上限开关(默认关)
-		"task_concurrency_limit":    concLimit,                   // 同时运行任务上限(开启后默认5)
 		// LLM 轮询(故障转移)。默认关；开启后走全局激活配置的 agent 在当前配置不可用时
 		// 自动切到下一个配置。bind_fallback 仅在轮询开启时有意义(默认关)。
 		"llm_pool_enabled":       s.m.LLMPoolEnabled(),
 		"llm_pool_bind_fallback": s.m.LLMPoolBindFallback(),
 		// 操作约束注入范围(默认都开):把本任务的 allow/deny 约束拼进对应 agent 的系统提示。
-		"constraints_inject_planner": s.constraintInjectPlanner(),
-		"constraints_inject_worker":  s.constraintInjectWorker(),
 		// 实验功能:noa 模型驱动上下文压缩(默认关)。开启后平台接入的四类 agent 由 noa
 		// 接管上下文压缩,取代内置 compaction;每 run 读一次,对之后启动的 run 生效。
 		"noa_compaction": s.m.NoaCompactionEnabled(),
@@ -3550,25 +2763,17 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		LLMRecord           *bool `json:"llm_record"` // LLM 录制开关（默认关）；即时生效，无需重建 agent
 		// Web search. WebSearchEnabled/Backend toggle the tool + backend; BraveKey/TavilyKey
 		// are optional — omit (null) to leave a stored key untouched, send "" to clear.
-		WebSearchEnabled *bool         `json:"web_search_enabled"`
-		WebSearchBackend *string       `json:"web_search_backend"`
-		BraveKey         *string       `json:"brave_search_api_key"`
-		TavilyKey        *string       `json:"tavily_search_api_key"`
-		WebSearchProxy   *string       `json:"web_search_proxy"`   // 独立出口代理(http/https/socks5)；null=不改，""=清空
-		GlobalProxy      *string       `json:"global_proxy"`       // 全局出口代理(http/https/socks5)；null=不改，""=清空(直连)
-		PythonInterp     *string       `json:"python_interpreter"` // 自定义脚本工具的 python 解释器路径
-		Workers          *int          `json:"workers"`            // 并发工作 agent 数(>0)；对之后启动的任务生效
-		WorkerPools      *[]WorkerPool `json:"worker_pools"`
-		// 任务并发上限:同时「运行中」的任务数上限。关闭=不限;开启后新建任务超限则排队,有空位自动启动。
-		ConcurrencyEnabled *bool `json:"task_concurrency_enabled"`
-		ConcurrencyLimit   *int  `json:"task_concurrency_limit"`
+		WebSearchEnabled *bool   `json:"web_search_enabled"`
+		WebSearchBackend *string `json:"web_search_backend"`
+		BraveKey         *string `json:"brave_search_api_key"`
+		TavilyKey        *string `json:"tavily_search_api_key"`
+		WebSearchProxy   *string `json:"web_search_proxy"`   // 独立出口代理(http/https/socks5)；null=不改，""=清空
+		GlobalProxy      *string `json:"global_proxy"`       // 全局出口代理(http/https/socks5)；null=不改，""=清空(直连)
+		PythonInterp     *string `json:"python_interpreter"` // 自定义脚本工具的 python 解释器路径
 		// LLM 轮询(故障转移)开关 + 「绑定配置失败也兜底回轮询链」开关。两者都需要
 		// 重建 provider 链才生效，走下面的 changed → applyLLM 路径。
 		LLMPoolEnabled      *bool `json:"llm_pool_enabled"`
 		LLMPoolBindFallback *bool `json:"llm_pool_bind_fallback"`
-		// 操作约束注入范围开关(默认都开);即时生效(planner/worker 每轮读),无需重建 agent。
-		ConstraintsInjectPlanner *bool `json:"constraints_inject_planner"`
-		ConstraintsInjectWorker  *bool `json:"constraints_inject_worker"`
 		// 实验功能:noa 上下文压缩开关(默认关);每 run 读,对之后启动的 run 生效,无需重建 agent。
 		NoaCompaction *bool `json:"noa_compaction"`
 		// 漏洞 IM 推送的全局项。三者都由投递引擎每轮读一次，改完即时生效，
@@ -3580,18 +2785,6 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, 400, err.Error())
 		return
-	}
-	if req.ConstraintsInjectPlanner != nil {
-		if err := s.m.pg.SetBool(settingConstraintsInjectPlanner, *req.ConstraintsInjectPlanner); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-	}
-	if req.ConstraintsInjectWorker != nil {
-		if err := s.m.pg.SetBool(settingConstraintsInjectWorker, *req.ConstraintsInjectWorker); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
 	}
 	if req.NoaCompaction != nil {
 		// 每 run 读的解析器,切换即时对之后启动的 run 生效,无需 applyLLM 重建。
@@ -3630,53 +2823,6 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// A non-empty pool list takes precedence when both fields are present and
-	// synchronizes workers to its total. An empty list clears pools; when workers
-	// is also present it sets the legacy count for the newly restored legacy mode.
-	if req.WorkerPools != nil {
-		if len(*req.WorkerPools) == 0 && req.Workers != nil && *req.Workers <= 0 {
-			writeErr(w, 400, "workers 必须 >0")
-			return
-		}
-		legacyWorkers := []int(nil)
-		if req.Workers != nil {
-			legacyWorkers = []int{*req.Workers}
-		}
-		if err := s.m.SetWorkerPools(*req.WorkerPools, legacyWorkers...); err != nil {
-			writeErr(w, 400, err.Error())
-			return
-		}
-	} else if req.Workers != nil {
-		// An omitted worker_pools field leaves the saved mode unchanged. If a
-		// non-empty pool configuration is already saved, its total remains the
-		// authoritative concurrency and workers is deliberately ignored.
-		if len(s.m.WorkerPools()) == 0 {
-			if err := s.m.SetWorkers(*req.Workers); err != nil {
-				writeErr(w, 400, err.Error())
-				return
-			}
-		}
-	}
-	if req.ConcurrencyEnabled != nil || req.ConcurrencyLimit != nil {
-		// 部分 PUT:未给的字段用当前值兜底,避免只改一个把另一个重置。
-		curOn, curLimit := s.m.ConcurrencyLimit()
-		if curLimit == 0 {
-			curLimit = defaultConcurrencyLimit
-		}
-		on, limit := curOn, curLimit
-		if req.ConcurrencyEnabled != nil {
-			on = *req.ConcurrencyEnabled
-		}
-		if req.ConcurrencyLimit != nil {
-			limit = *req.ConcurrencyLimit
-		}
-		if err := s.m.SetConcurrency(on, limit); err != nil {
-			writeErr(w, 400, err.Error())
-			return
-		}
-		// 立即协调一次:关闭时放行全部排队,调高上限时补位启动,不必等下一个 tick。
-		go s.reconcileConcurrency()
-	}
 	if req.PythonInterp != nil {
 		if err := s.m.pg.SetSetting(settingPythonInterp, strings.TrimSpace(*req.PythonInterp)); err != nil {
 			writeErr(w, 500, err.Error())
@@ -3706,8 +2852,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		changed = true
 	}
 	if req.LLMPoolEnabled != nil || req.LLMPoolBindFallback != nil {
-		// Pinned tasks' planner/worker and per-profile chat agents hold providers
-		// built under the OLD switch state — drop them so they pick up the new one.
+		// Rebuild providers after the switch.
 		s.invalidateProfileAgents()
 	}
 	if req.TaskIntelligence != nil || req.CredentialAgent != nil || req.CredentialTraffic != nil {
@@ -3829,227 +2974,6 @@ func (s *Server) testWebSearch(w http.ResponseWriter, r *http.Request) {
 
 // mainSessions lists the task's main-agent conversation segments (newest-first) and
 // the current one. The frontend renders these as switchable sessions under 主 Agent.
-func (s *Server) mainSessions(w http.ResponseWriter, r *http.Request) {
-	t := s.m.ResolveTask(r.URL.Query().Get("task"))
-	if t == nil {
-		writeErr(w, 404, "task not found")
-		return
-	}
-	list, err := t.Store.ListMainSessions()
-	if err != nil {
-		writeErr(w, 500, err.Error())
-		return
-	}
-	current := 0
-	if len(list) > 0 {
-		current = list[0].Seq // newest-first
-	}
-	writeJSON(w, 200, map[string]any{"sessions": list, "current": current})
-}
-
-// newMainSession starts a fresh main-agent conversation segment. Only the segment
-// counter advances — the task's exploration graph, assets and goal are untouched, so
-// the main agent continues over the same task with a clean transcript/context.
-func (s *Server) newMainSession(w http.ResponseWriter, r *http.Request) {
-	t := s.m.ResolveTask(r.URL.Query().Get("task"))
-	if t == nil {
-		writeErr(w, 404, "task not found")
-		return
-	}
-	if s.engine.IsDeleting(t.ID) {
-		writeErr(w, 409, "任务正在删除，无法新建会话")
-		return
-	}
-	m, err := t.Store.NewMainSession()
-	if err != nil {
-		writeErr(w, 500, err.Error())
-		return
-	}
-	writeJSON(w, 200, map[string]any{"seq": m.Seq, "created_at": rfc3339(m.CreatedAt), "current": m.Seq})
-}
-
-func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
-	t := s.m.ResolveTask(r.URL.Query().Get("task"))
-	if t == nil {
-		writeErr(w, 404, "no active task")
-		return
-	}
-	if s.engine.IsDeleting(t.ID) {
-		writeErr(w, 409, "任务正在删除，无法发送新消息")
-		return
-	}
-	// 注意:任务暂停(paused)不拦截主 Agent 对话。主 Agent 编排会话独立于 planner/
-	// worker 的暂停,暂停中仍可继续对话(暂停只终止其正在进行的那一轮,见 control())。
-	var req struct {
-		Message     string           `json:"message"`
-		Attachments []chatAttachment `json:"attachments,omitempty"` // 方式1 上传的文件(路径相对任务工作目录)
-		Seg         *int             `json:"seg,omitempty"`         // 目标主会话分段;缺省=最新段
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErr(w, 400, err.Error())
-		return
-	}
-	agentMessage, ok := s.prepareChatMentionMessage(w, req.Message)
-	if !ok {
-		return
-	}
-	// Admission is serialized with deletion's chat cancellation. Mark every chat
-	// turn busy before its first activity/file write, including rule-mode turns.
-	// If deletion wins the race, the second barrier check rejects this request.
-	s.chatMu.Lock()
-	if s.engine.IsDeleting(t.ID) {
-		s.chatMu.Unlock()
-		writeErr(w, 409, "任务正在删除，无法发送新消息")
-		return
-	}
-	if s.chatBusy[t.ID] {
-		s.chatMu.Unlock()
-		writeErr(w, 409, "主 Agent 正在处理上一条消息，请稍候")
-		return
-	}
-	ctx, cancel := context.WithCancelCause(s.ctx)
-	ctx = intercept.WithReviewContext(ctx, "", intercept.ReviewBackground{Source: intercept.BackgroundUserMessage, Text: req.Message})
-	s.chatBusy[t.ID] = true
-	s.chatCancel[t.ID] = cancel
-	s.chatMu.Unlock()
-
-	// The turn belongs to whichever main-agent segment the user is chatting in (any
-	// segment is interactive, like the top-level chat conversations). Stamp every
-	// mainagent row with it so this turn's transcript + activity land in that segment.
-	// Missing seg (older clients) falls back to the newest segment.
-	mainSeg := 0
-	if req.Seg != nil && *req.Seg >= 0 {
-		mainSeg = *req.Seg
-	} else {
-		mainSeg, _ = t.Store.CurrentMainSeg()
-	}
-	segPtr := &mainSeg
-
-	// Persist + broadcast the human turn so the 主 Agent 编排会话 survives page
-	// reloads and updates live: the conversation lives in the activity stream as
-	// worker="mainagent" (the per-task activity table, replayed via SSE). With
-	// attachments, the activity's Detail carries {text, attachments} so the transcript
-	// renders attachment cards.
-	humanTurn := userActivityWithAttachments("mainagent", req.Message, req.Attachments)
-	humanTurn.MainSeg = segPtr
-	s.engine.emitActivity(t, humanTurn)
-	var ma *agent.MainAgent
-	if s.taskRuntimeAvailable(t, "mainagent") {
-		ma = s.agentsForTask(t).main
-	}
-	if ma != nil {
-		// Run the agent on a per-turn cancellable ctx (NOT r.Context()): the turn can
-		// take minutes (multi-tool loop), and binding it to the request lifecycle meant
-		// a page reload / proxy timeout cancelled it mid-run ("context canceled"). The
-		// steps + final answer stream back live via SSE (worker="mainagent"), so the
-		// handler returns immediately and the browser never needs to hold the request.
-		go func() {
-			defer func() {
-				s.finishTaskChat(t.ID, cancel)
-			}()
-			// emit every step (thinking/tool_use/tool_result/text/result) so the main
-			// agent session shows its work live, like worker/planner. The final answer
-			// is the captured "result" step — no separate reply emit (would duplicate).
-			emit := func(rec db.Activity) {
-				rec.MainSeg = segPtr
-				s.engine.emitActivity(t, rec)
-			}
-			maTaskID, _ := strconv.ParseInt(t.ID, 10, 64)
-			resume := func() { s.reviveTask(t) } // set_goals 新增目标 → 把任务拉回 running
-			// 把上传附件的【绝对路径】清单拼进发给 agent 的消息,它据此用 Read/Bash 打开文件。
-			// taskDir = agent 的工作目录(CWD),与 chatUpload 落盘、ensureRunDir 一致。
-			taskDir := filepath.Join(s.m.dir, "tasks", t.ID)
-			agentMsg := composeAgentMessage(agentMessage, req.Attachments, taskDir)
-			s.engine.BeginLLMCall(t.ID)
-			_, err := ma.Chat(ctx, maTaskID, mainSeg, s.m.Assets(), t.Store, t.Goal, agentMsg, emit, t.Notify, resume, t.NotifyGoal, t.NotifyHint)
-			s.engine.EndLLMCall(t.ID)
-			if err != nil && ctx.Err() == nil {
-				s.engine.emitActivity(t, db.Activity{Worker: "mainagent", Kind: "text", IsError: true, Summary: "（主 Agent 出错：" + err.Error() + "）", MainSeg: segPtr})
-			}
-		}()
-		writeJSON(w, 202, map[string]any{"status": "accepted", "mode": "llm"})
-		return
-	}
-	reply := s.fallbackChat(t, req.Message)
-	s.engine.emitActivity(t, db.Activity{Worker: "mainagent", Kind: "text", Summary: reply, MainSeg: segPtr})
-	s.finishTaskChat(t.ID, cancel)
-	writeJSON(w, 200, map[string]any{"reply": reply, "mode": "rule"})
-}
-
-func (s *Server) cancelTaskChat(taskID string, cause error) bool {
-	s.chatMu.Lock()
-	cancel := s.chatCancel[taskID]
-	if cancel != nil {
-		cancel(cause)
-	}
-	s.chatMu.Unlock()
-	return cancel != nil
-}
-
-func (s *Server) finishTaskChat(taskID string, cancel context.CancelCauseFunc) {
-	cancel(agent.AbortChatTurnFinished)
-	s.chatMu.Lock()
-	delete(s.chatBusy, taskID)
-	delete(s.chatCancel, taskID)
-	s.chatMu.Unlock()
-}
-
-// taskChatStatus reports the authoritative state of the task's main-agent turn.
-// Activity timestamps are not a reliable proxy because a tool or LLM call may run
-// for minutes without emitting an intermediate frame.
-func (s *Server) taskChatStatus(w http.ResponseWriter, r *http.Request) {
-	t := s.m.ResolveTask(r.PathValue("id"))
-	if t == nil {
-		writeErr(w, http.StatusNotFound, "task not found")
-		return
-	}
-	s.chatMu.Lock()
-	running := s.chatBusy[t.ID]
-	s.chatMu.Unlock()
-	writeJSON(w, http.StatusOK, map[string]bool{"running": running})
-}
-
-// stopChat aborts the in-flight main-agent turn for a task (manual stop button).
-// Mirrors pgStopConversation: cancels only the current turn; planner/workers are
-// unaffected and continue running. The user can send a new message immediately.
-func (s *Server) stopChat(w http.ResponseWriter, r *http.Request) {
-	t := s.m.ResolveTask(r.PathValue("id"))
-	if t == nil {
-		writeErr(w, 404, "task not found")
-		return
-	}
-	if !s.cancelTaskChat(t.ID, agent.AbortChatStoppedByUser) {
-		writeJSON(w, 200, map[string]any{"status": "idle"})
-		return
-	}
-	writeJSON(w, 200, map[string]any{"status": "stopping"})
-}
-
-// fallbackChat is the no-LLM human-steering handler: simple命令 + 态势摘要.
-func (s *Server) fallbackChat(t *Task, msg string) string {
-	m := strings.TrimSpace(msg)
-	lower := strings.ToLower(m)
-	switch {
-	case strings.HasPrefix(m, "意图") || strings.HasPrefix(lower, "intent"):
-		text := strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(m, "意图"), "intent"))
-		_, _ = t.Store.AddIntent(map[string]any{"summary": text}, 9, nil, "human")
-		return "已注入一条高优先级意图：" + text
-	case strings.HasPrefix(m, "提示") || strings.HasPrefix(lower, "hint"):
-		text := strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(m, "提示"), "hint"))
-		_, _ = t.Store.AddNode(db.KindHint, map[string]any{"text": text}, 0, "active", "human", nil)
-		return "已记录提示，规划者下次会读到：" + text
-	default:
-		assetCounts, _ := s.m.Assets().CountsByType()
-		assets := 0
-		for _, c := range assetCounts {
-			assets += c
-		}
-		fnd, _ := t.Store.ListByKind(db.KindFinding, 1000)
-		fr, _ := t.Store.Frontier(1000)
-		return fmt.Sprintf("（规则模式，未配置 LLM）当前态势：资产 %d，待领意图 %d，确认发现 %d。\n可用指令：以\"意图 ...\"注入意图，\"提示 ...\"给规划者提示。", assets, len(fr), len(fnd))
-	}
-}
-
 func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
 	t := s.m.ResolveTask(r.URL.Query().Get("task"))
 	if t == nil {

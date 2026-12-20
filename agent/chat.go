@@ -17,12 +17,7 @@ import (
 	"github.com/Autumn-27/norma/transcript"
 )
 
-// ChatAgent is the generic, task-independent conversational runner behind the chat
-// page. It generalizes MainAgent.Chat: any agent (built-in OR a custom one, by
-// key) can be chatted with, multi-turn history resumed from the transcript. It is
-// a PURE ASSISTANT — base tools are the SDK DefaultTools (Bash/Read/Write/Edit/
-// LS/Glob/Grep) plus whatever skills/MCP the key is made visible; NO pentest
-// graph/task context is injected (that stays exclusive to MainAgent).
+// ChatAgent drives a conversation with role-specific tools and a resumable transcript.
 type ChatAgent struct {
 	prov            llm.Provider
 	model           string

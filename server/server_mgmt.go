@@ -91,44 +91,10 @@ func canonicalTaskID(raw string) (string, bool) {
 	return strconv.FormatInt(n, 10), true
 }
 
-// beginTaskDelete serializes the delete barrier with pause, resume, admission,
-// and FIFO reconciliation. Every lifecycle path rechecks deleting after taking
-// concMu, so none can commit a contradictory state once this returns.
-func (s *Server) beginTaskDelete(taskID string) bool {
-	s.concMu.Lock()
-	defer s.concMu.Unlock()
-	if s.engine.IsDeleting(taskID) {
-		return false
-	}
-	return s.engine.BeginDelete(taskID)
+func (s *Server) beginTaskDelete(id string) bool {
+	_, busy := s.historyBusy.LoadOrStore(id, true)
+	return !busy
 }
-
-// abortTaskDelete restores the execution barrier from the committed task row,
-// not from the in-memory state observed before deletion began. Keeping the task
-// paused on an unreadable row is conservative: a later explicit resume can
-// safely recover it without allowing work to escape an uncertain delete.
-func (s *Server) abortTaskDelete(taskID string) {
-	s.concMu.Lock()
-	defer s.concMu.Unlock()
-	keepPaused := true
-	if id, err := strconv.ParseInt(taskID, 10, 64); err == nil && s.m != nil && s.m.pg != nil {
-		if persisted, getErr := s.m.pg.GetTask(id); getErr == nil && persisted != nil {
-			keepPaused = persisted.Paused || persisted.Queued
-		} else if task, ok := s.m.Task(taskID); ok {
-			state := task.lifecycleSnapshot()
-			keepPaused = state.Paused || state.Queued
-			if getErr != nil {
-				log.Printf("[task-delete] task %s 读取持久状态失败，使用内存状态恢复屏障: %v", taskID, getErr)
-			}
-		} else if getErr == nil {
-			// The request targeted a task that does not exist. Do not retain a
-			// synthetic pause entry after releasing its temporary delete barrier.
-			keepPaused = false
-		}
-	}
-	s.engine.AbortDelete(taskID, keepPaused)
-}
-
 func (s *Server) pgDeleteTask(w http.ResponseWriter, r *http.Request) {
 	id, ok := canonicalTaskID(r.PathValue("id"))
 	if !ok {
@@ -144,23 +110,9 @@ func (s *Server) pgDeleteTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, "任务正在删除")
 		return
 	}
-	deleted := false
-	defer func() {
-		if !deleted {
-			s.abortTaskDelete(id)
-		}
-	}()
-
-	// Main-agent runs use a separate context from planner/workers. Cancel it, then
-	// wait until both execution domains have returned before removing transcripts.
-	s.cancelTaskChat(id, agent.AbortTaskDeleted)
+	defer s.historyBusy.Delete(id)
 	drainCtx, cancelDrain := context.WithTimeout(r.Context(), taskDeleteDrainTimeout)
 	defer cancelDrain()
-	if err := s.waitTaskQuiescent(drainCtx, id); err != nil {
-		writeErr(w, http.StatusConflict, "任务仍有运行中的 Agent，删除已取消")
-		return
-	}
-
 	if err := s.drainTaskSideQuestions(drainCtx, id); err != nil {
 		writeErr(w, http.StatusConflict, err.Error())
 		return
@@ -169,27 +121,12 @@ func (s *Server) pgDeleteTask(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		var committed *taskDeleteCommittedError
 		if errors.As(err, &committed) {
-			// SQLite is already gone. Complete runtime teardown and return the
-			// auditable counts together with the post-commit cleanup warning.
-			s.engine.StopTask(id)
-			s.taskAgentMu.Lock()
-			delete(s.taskAgents, id)
-			s.taskAgentMu.Unlock()
-			deleted = true
 			writeCommittedTaskDelete(w, result, err)
 			return
 		}
 		writeErr(w, 500, err.Error())
 		return
 	}
-	// Manager has removed the task from the registry, so no new API operation can
-	// resolve it. Now stop and join every task-owned Engine goroutine and clear its
-	// lifecycle maps before releasing the delete barrier.
-	s.engine.StopTask(id)
-	s.taskAgentMu.Lock()
-	delete(s.taskAgents, id)
-	s.taskAgentMu.Unlock()
-	deleted = true
 	writeJSON(w, 200, result)
 }
 
@@ -197,26 +134,6 @@ func writeCommittedTaskDelete(w http.ResponseWriter, result DeleteTaskResult, er
 	result.CleanupWarning = err.Error()
 	writeJSON(w, http.StatusOK, result)
 }
-
-func (s *Server) waitTaskQuiescent(ctx context.Context, taskID string) error {
-	ticker := time.NewTicker(10 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		s.chatMu.Lock()
-		chatBusy := s.chatBusy[taskID]
-		s.chatMu.Unlock()
-		if s.engine.inflightCount(taskID) == 0 && !chatBusy {
-			return nil
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-ticker.C:
-		}
-	}
-}
-
-// ---------- agents ----------
 
 func (s *Server) pgListAgents(w http.ResponseWriter, r *http.Request) {
 	pg := s.pg(w)
@@ -493,7 +410,6 @@ func (s *Server) pgSaveAgentConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	// Task bundles capture operational Agent settings (turn/time budgets, tools,
 	// web search). Rebuild them even when no global profile is configured.
-	s.invalidateTaskAgents()
 	// rebuild the live agents so the new max_turns/run_seconds/binding apply without a restart.
 	s.cfgMu.Lock()
 	cfg, on := s.llmCfg, s.llmOn
@@ -541,15 +457,10 @@ func (s *Server) pgGetAgent(w http.ResponseWriter, r *http.Request) {
 		"visibility":   map[string]any{"mcp": mcp, "skill": sk},
 		"llm_profiles": llmProfiles, // 可绑定的 LLM 配置候选
 
-		"wrapup_prompt":            a.WrapupPrompt,                  // 已保存的收尾提示词(空=用内置默认)
-		"wrapup_default":           agent.WrapupDefault(a.Key),      // 内置默认(供占位/恢复默认)
-		"wrapup_max_turns":         a.WrapupMaxTurns,                // 已保存的收尾轮数(0=用内置默认)
-		"wrapup_max_turns_default": agent.WrapupTurnsDefault(a.Key), // 内置默认轮数(供 "0=默认N" 提示)
-		// 任务级超时收尾词(仅 worker/planner 有内置默认;task_timeout_supported 供前端决定是否显示该分区)
-		"task_timeout_wrapup_supported":         agent.TaskTimeoutWrapupDefault(a.Key) != "",
-		"task_timeout_wrapup_prompt":            a.TaskTimeoutWrapupPrompt,
-		"task_timeout_wrapup_default":           agent.TaskTimeoutWrapupDefault(a.Key),
-		"task_timeout_wrapup_max_turns":         a.TaskTimeoutWrapupMaxTurns,
+		"wrapup_prompt":                         a.WrapupPrompt,                  // 已保存的收尾提示词(空=用内置默认)
+		"wrapup_default":                        agent.WrapupDefault(a.Key),      // 内置默认(供占位/恢复默认)
+		"wrapup_max_turns":                      a.WrapupMaxTurns,                // 已保存的收尾轮数(0=用内置默认)
+		"wrapup_max_turns_default":              agent.WrapupTurnsDefault(a.Key), // 内置默认轮数(供 "0=默认N" 提示)
 		"task_timeout_wrapup_max_turns_default": agent.WrapupTurnsDefault(a.Key),
 	})
 }
@@ -649,52 +560,6 @@ func (s *Server) pgResetWrapup(w http.ResponseWriter, r *http.Request) {
 		"ok":                       true,
 		"wrapup_default":           agent.WrapupDefault(a.Key),
 		"wrapup_max_turns_default": agent.WrapupTurnsDefault(a.Key),
-	})
-}
-
-// pgSaveTaskTimeoutWrapup stores an agent's TASK-TIMEOUT wrap-up prompt + turn budget
-// (worker/planner only). Empty prompt / 0 turns clear the override → built-in default.
-func (s *Server) pgSaveTaskTimeoutWrapup(w http.ResponseWriter, r *http.Request) {
-	pg, a, ok := s.agentByKey(w, r)
-	if !ok {
-		return
-	}
-	var body struct {
-		Prompt   string `json:"prompt"`
-		MaxTurns *int   `json:"max_turns"`
-	}
-	if err := decode(r, &body); err != nil {
-		writeErr(w, 400, err.Error())
-		return
-	}
-	turns := a.TaskTimeoutWrapupMaxTurns // 未传则保留原值
-	if body.MaxTurns != nil {
-		turns = *body.MaxTurns
-		if turns < 0 {
-			turns = 0
-		}
-	}
-	if err := pg.SetAgentTaskTimeoutWrapup(a.Key, body.Prompt, turns); err != nil {
-		writeErr(w, 500, err.Error())
-		return
-	}
-	writeJSON(w, 200, map[string]any{"ok": true})
-}
-
-// pgResetTaskTimeoutWrapup clears the task-timeout wrap-up override → built-in default.
-func (s *Server) pgResetTaskTimeoutWrapup(w http.ResponseWriter, r *http.Request) {
-	pg, a, ok := s.agentByKey(w, r)
-	if !ok {
-		return
-	}
-	if err := pg.SetAgentTaskTimeoutWrapup(a.Key, "", 0); err != nil {
-		writeErr(w, 500, err.Error())
-		return
-	}
-	writeJSON(w, 200, map[string]any{
-		"ok":                                    true,
-		"task_timeout_wrapup_default":           agent.TaskTimeoutWrapupDefault(a.Key),
-		"task_timeout_wrapup_max_turns_default": agent.WrapupTurnsDefault(a.Key),
 	})
 }
 
@@ -872,7 +737,7 @@ func (s *Server) pgResetTool(w http.ResponseWriter, r *http.Request) {
 	}
 	// orchestration/platform tools (auto agent) — default-bind to "auto".
 	autoAgents, _ := json.Marshal([]string{"auto"})
-	for _, t := range append(s.orchestrationTools(), s.platformTools()...) {
+	for _, t := range append(s.reportTools(), s.platformTools()...) {
 		if t.Name() != key {
 			continue
 		}
@@ -1871,8 +1736,6 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 	id, err := pg.SaveProfileContext(r.Context(), &p)
 	if err != nil {
 		switch {
-		case errors.Is(err, db.ErrLLMProfileBackgroundInUse):
-			writeErr(w, http.StatusConflict, "此模型配置仍被后台任务使用，请先停止相关后台任务后再修改；暂停仍保留该配置")
 		case errors.Is(err, db.ErrLLMProfileNotFound):
 			writeErr(w, http.StatusNotFound, "模型配置不存在，请刷新后重试")
 		case errors.Is(err, context.DeadlineExceeded):
@@ -1934,8 +1797,6 @@ func (s *Server) pgDeleteProfile(w http.ResponseWriter, r *http.Request) {
 	id, _ := pathInt(r, "id")
 	if err := pg.DeleteProfileContext(r.Context(), id); err != nil {
 		switch {
-		case errors.Is(err, db.ErrLLMProfileBackgroundInUse):
-			writeErr(w, http.StatusConflict, "此模型配置仍被后台任务使用，请先停止相关后台任务后再删除；暂停仍保留该配置")
 		case errors.Is(err, db.ErrActiveLLMProfileDelete):
 			writeErr(w, 409, "当前激活的 LLM 配置不能删除，请先激活其他配置")
 		case errors.Is(err, db.ErrLLMProfileReferencesChanged):
@@ -1951,31 +1812,9 @@ func (s *Server) pgDeleteProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	s.invalidateProfileAgents() // drop cached agents for the removed profile
 	s.llmHealth.Reset(id)       // its breaker state is meaningless now (row is FK-cascaded away)
-	s.restoreTasksAfterProfileDelete(pg)
 	// Cache invalidation also removed the active profile's shared provider entry.
-	// Reapply after task-state sync so the wake-up observes the post-delete chain.
 	s.reapplyActiveProfile()
 	writeJSON(w, 200, map[string]any{"deleted": id})
-}
-
-func (s *Server) restoreTasksAfterProfileDelete(pg *db.DB) {
-	for _, task := range s.m.List() {
-		if taskID, err := strconv.ParseInt(task.ID, 10, 64); err == nil {
-			if pt, err := pg.GetTask(taskID); err == nil && pt != nil {
-				s.syncTaskLLMState(pt)
-				// Deleting the active entry may advance the task to a ready successor,
-				// or clear the explicit chain and restore its Agent/global fallback.
-				// Resume only intents that were blocked by the exhausted chain; a
-				// paused task remains paused and terminal tasks remain immutable.
-				if !isTerminalStatus(task.lifecycleSnapshot().Status) && s.taskRuntimeAvailable(task, "planner", "worker") {
-					if _, reopenErr := task.Store.ReopenIntentsByBlockedReason(db.IntentBlockedLLMQuota); reopenErr != nil {
-						log.Printf("[llm-profile] task %s reopen quota-blocked intents after profile delete: %v", task.ID, reopenErr)
-					}
-				}
-				task.Notify()
-			}
-		}
-	}
 }
 
 func (s *Server) pgActivateProfile(w http.ResponseWriter, r *http.Request) {
@@ -2345,4 +2184,44 @@ func templateFields(t *template.Template) []string {
 		walk(t.Tree.Root)
 	}
 	return out
+}
+
+func parseTaskID(id string) (int64, error) {
+	n, err := strconv.ParseInt(id, 10, 64)
+	if err != nil || n <= 0 {
+		return 0, fmt.Errorf("invalid task id %q", id)
+	}
+	return n, nil
+}
+
+type parsedTaskID struct {
+	id    string
+	valid bool
+}
+
+// normalizeBatchTaskIDs trims, canonicalizes and de-duplicates the ids of one
+// batch request while preserving the caller's order. Shared by every batch
+// endpoint so they agree on what counts as a duplicate.
+func normalizeBatchTaskIDs(raw []string) []parsedTaskID {
+	seen := map[string]bool{}
+	seenInvalid := map[string]bool{}
+	taskIDs := make([]parsedTaskID, 0, len(raw))
+	for _, item := range raw {
+		trimmed := strings.TrimSpace(item)
+		id, valid := canonicalTaskID(trimmed)
+		if !valid {
+			if seenInvalid[trimmed] {
+				continue
+			}
+			seenInvalid[trimmed] = true
+			taskIDs = append(taskIDs, parsedTaskID{id: trimmed})
+			continue
+		}
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		taskIDs = append(taskIDs, parsedTaskID{id: id, valid: true})
+	}
+	return taskIDs
 }

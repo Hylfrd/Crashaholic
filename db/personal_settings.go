@@ -51,19 +51,7 @@ func (d *DB) SetPersonalConversationProfile(id int64, profile *int64, effort, la
 }
 
 func (d *DB) SetPersonalConversationLanguage(id int64, language string) error {
-	tx, err := d.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	_, err = tx.Exec(`INSERT INTO personal_conversation_settings(conversation_id,response_language) VALUES($1,$2)
+	_, err := d.Exec(`INSERT INTO personal_conversation_settings(conversation_id,response_language) VALUES($1,$2)
 	 ON CONFLICT(conversation_id) DO UPDATE SET response_language=EXCLUDED.response_language,updated_at=(strftime('%Y-%m-%d %H:%M:%f','now'))`, id, language)
-	if err != nil {
-		return err
-	}
-	_, err = tx.Exec(`UPDATE conversation_task_runs SET config_snapshot=json_set(config_snapshot,'$.response_language',$2) WHERE conversation_id=$1 AND active`, id, language)
-	if err != nil {
-		return err
-	}
-	return tx.Commit()
+	return err
 }

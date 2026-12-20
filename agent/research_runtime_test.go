@@ -318,46 +318,6 @@ func TestResearchRuntimePausedReadsWithoutWriting(t *testing.T) {
 	}
 }
 
-func TestResearchRuntimeLinkedTaskRoot(t *testing.T) {
-	conversationRoot := t.TempDir()
-	taskRoot := t.TempDir()
-	old := TaskResearchRoot
-	TaskResearchRoot = func(id int64) string {
-		if id == 42 {
-			return conversationRoot
-		}
-		return ""
-	}
-	t.Cleanup(func() { TaskResearchRoot = old })
-	ctx := WithRunInfo(t.Context(), RunInfo{TaskID: 42})
-	opts := agentcore.Options{}
-	if err := AttachResearchRuntime(ctx, &opts, "deepseek-flash", taskRoot, "继续"); err != nil {
-		t.Fatal(err)
-	}
-	want, err := filepath.EvalSymlinks(conversationRoot)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := opts.Hooks.(*researchRuntime).memory.EvidenceRoot(); got != want {
-		t.Fatalf("handoff lost conversation evidence root: got %q, want %q", got, want)
-	}
-}
-
-type researchRuntimeProvider struct {
-	model    string
-	complete func(llm.CompletionRequest) (llm.Message, string, llm.Usage, error)
-}
-
-func (p *researchRuntimeProvider) ResearchModel() string { return p.model }
-func (p *researchRuntimeProvider) Stream(context.Context, llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
-	return func(yield func(llm.StreamEvent, error) bool) {
-		yield(llm.StreamEvent{}, errors.New("unexpected streaming"))
-	}
-}
-func (p *researchRuntimeProvider) Complete(_ context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
-	return p.complete(req)
-}
-
 func TestResearchRuntimeProductionChat(t *testing.T) {
 	root := t.TempDir()
 	fixture := filepath.Join(root, "fixture.txt")
@@ -403,4 +363,19 @@ func TestResearchRuntimeProductionChat(t *testing.T) {
 	if err != nil || len(state.Observations) != 1 || calls != 2 {
 		t.Fatalf("production evidence=%+v calls=%d err=%v", state.Observations, calls, err)
 	}
+}
+
+type researchRuntimeProvider struct {
+	model    string
+	complete func(llm.CompletionRequest) (llm.Message, string, llm.Usage, error)
+}
+
+func (p *researchRuntimeProvider) ResearchModel() string { return p.model }
+func (p *researchRuntimeProvider) Stream(context.Context, llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
+	return func(yield func(llm.StreamEvent, error) bool) {
+		yield(llm.StreamEvent{}, errors.New("unexpected streaming"))
+	}
+}
+func (p *researchRuntimeProvider) Complete(_ context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+	return p.complete(req)
 }

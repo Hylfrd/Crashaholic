@@ -29,8 +29,6 @@ func TestReportFindingOptionalTrafficWithoutCapture(t *testing.T) {
 	ts := NewToolSet(nil, "")
 	ts.ts, ts.taskID = d.Exploration(task.ExplorationID), task.ID
 	ts.SetFindingRecorder(evidence.New(d, nil, t.TempDir()))
-	notices := 0
-	ts.notifyFinding = func(int64, string) { notices++ }
 	for _, refs := range []string{"", `,"traffic_refs":[]`, `,"traffic_refs":null`} {
 		res, err := ts.addFinding().Call(t.Context(), json.RawMessage(`{"vulnclass":"TCP","severity":"low","summary":"verified TCP fixture","evidence":"command output proves the finding"`+refs+`}`), nil)
 		if err != nil || !strings.HasPrefix(res.Flatten(), "finding recorded: ") {
@@ -45,8 +43,8 @@ func TestReportFindingOptionalTrafficWithoutCapture(t *testing.T) {
 			t.Fatalf("lost non-HTTP evidence: %+v %v", f, err)
 		}
 	}
-	if notices != 3 {
-		t.Fatalf("successful reports notified %d times", notices)
+	if ts.writes.Findings != 3 {
+		t.Fatalf("successful reports counted %d times", ts.writes.Findings)
 	}
 }
 
@@ -65,8 +63,6 @@ func TestReportFindingAtomicContract(t *testing.T) {
 	ts.ts = d.Exploration(task.ExplorationID)
 	ts.taskID = task.ID
 	ts.worker = "fixture"
-	notices := 0
-	ts.notifyFinding = func(int64, string) { notices++ }
 	call := func(body string) string {
 		t.Helper()
 		res, err := ts.addFinding().Call(t.Context(), json.RawMessage(body), nil)
@@ -79,8 +75,8 @@ func TestReportFindingAtomicContract(t *testing.T) {
 	if got := call(`{"vulnclass":"TEST","summary":"fail","severity":"low","traffic_refs":[{"traffic_id":"x"}]}`); !strings.Contains(got, "persistence failed") {
 		t.Fatal(got)
 	}
-	if notices != 0 || ts.writes.Findings != 0 {
-		t.Fatal("notified before commit")
+	if ts.writes.Findings != 0 {
+		t.Fatal("counted before commit")
 	}
 	ts.SetFindingRecorder(nil)
 	got := call(`{"vulnclass":"TEST","summary":"legacy report","severity":"low"}`)
@@ -92,7 +88,7 @@ func TestReportFindingAtomicContract(t *testing.T) {
 	if err = json.Unmarshal([]byte(lines[1]), &out); err != nil {
 		t.Fatal(err)
 	}
-	if lines[0] != fmt.Sprintf("finding recorded: %d", out.NodeID) || out.FindingID <= 0 || notices != 1 {
+	if lines[0] != fmt.Sprintf("finding recorded: %d", out.NodeID) || out.FindingID <= 0 || ts.writes.Findings != 1 {
 		t.Fatal(got)
 	}
 	f, err := d.GetFinding(out.FindingID)
@@ -102,7 +98,7 @@ func TestReportFindingAtomicContract(t *testing.T) {
 	if got = call(`{"vulnclass":"TEST","summary":"no storage","severity":"low","traffic_refs":[{"traffic_id":"x"}]}`); !strings.Contains(got, "未登记") {
 		t.Fatal(got)
 	}
-	if notices != 1 {
+	if ts.writes.Findings != 1 {
 		t.Fatal("failed tool triggered reporter")
 	}
 }

@@ -236,17 +236,6 @@ func (s *Server) drainTaskSideQuestions(ctx context.Context, taskID string) erro
 	return nil
 }
 
-func (s *Server) cancelWorkerSide(taskID string, expID, iid int64) {
-	if s.side == nil {
-		return
-	}
-	id, _ := strconv.ParseInt(taskID, 10, 64)
-	p := sidequestion.Parent{TaskID: id, ExplorationID: expID, IntentID: iid}
-	s.side.commands.Lock()
-	defer s.side.commands.Unlock()
-	s.cancelSideWhere(func(parent sidequestion.Parent) bool { return parent == p })
-}
-
 func (s *Server) sideProvider(model sidequestion.Model) (llm.Provider, error) {
 	var p llm.Provider
 	var cfg agent.Config
@@ -306,47 +295,12 @@ func (s *Server) sideParent(w http.ResponseWriter, r *http.Request, kind string)
 		p.ConversationID = id
 		return p, true
 	}
-	t, ok := s.m.Task(r.PathValue("id"))
-	if !ok {
-		writeErr(w, 404, "task not found")
-		return p, false
-	}
-	pt, err := s.m.pg.GetTask(id)
-	if err != nil {
-		writeErr(w, 500, err.Error())
-		return p, false
-	}
-	if pt == nil || s.engine.IsDeleting(t.ID) {
-		writeErr(w, 409, "任务已归档或正在删除")
-		return p, false
-	}
-	p.TaskID, p.ExplorationID = id, t.ExpID
-	if kind == "worker" {
-		iid, err := strconv.ParseInt(r.PathValue("iid"), 10, 64)
-		if err != nil || iid <= 0 {
-			writeErr(w, 400, "bad intent id")
-			return p, false
-		}
-		n, err := t.Store.GetNode(iid)
-		if err != nil {
-			writeErr(w, 500, err.Error())
-			return p, false
-		}
-		if n == nil || n.Kind != db.KindIntent {
-			writeErr(w, 404, "intent not found")
-			return p, false
-		}
-		if n.State == "stopped" {
-			writeErr(w, 409, "Worker 已删除")
-			return p, false
-		}
-		p.IntentID = iid
-	}
-	return p, true
+	writeErr(w, 404, "unknown session")
+	return p, false
 }
 
 func (s *Server) registerSideRoutes(mux *http.ServeMux) {
-	for _, route := range []struct{ path, kind string }{{"/api/conversations/{id}", "conversation"}, {"/api/tasks/{id}/chat", "main"}, {"/api/tasks/{id}/intents/{iid}", "worker"}, {"/api/intercept/history/{id}", "approval"}} {
+	for _, route := range []struct{ path, kind string }{{"/api/conversations/{id}", "conversation"}, {"/api/intercept/history/{id}", "approval"}} {
 		for _, method := range []string{"GET", "POST", "DELETE"} {
 			mux.HandleFunc(method+" "+route.path+"/side-questions", func(w http.ResponseWriter, r *http.Request) {
 				p, ok := s.sideParent(w, r, route.kind)
@@ -437,16 +391,12 @@ func (s *Server) handleSideQuestions(w http.ResponseWriter, r *http.Request, p s
 		return
 	}
 	in.Question = strings.TrimSpace(in.Question)
-	if in.Question == "" || len([]rune(in.Question)) > 4000 || !validWorkerMessageRequestID(in.ClientID) {
+	if in.Question == "" || len([]rune(in.Question)) > 4000 || !validSideRequestID(in.ClientID) {
 		writeErr(w, 400, "问题须为 1–4000 字符，并提供有效请求 ID")
 		return
 	}
 	s.side.commands.Lock()
 	defer s.side.commands.Unlock()
-	if p.TaskID > 0 && s.engine.IsDeleting(strconv.FormatInt(p.TaskID, 10)) {
-		writeErr(w, 409, "任务正在归档或删除")
-		return
-	}
 	if existing, err := s.m.pg.ExistingSideRequest(r.Context(), key, in.ClientID); err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -672,4 +622,18 @@ func (s *Server) sideEvents(w http.ResponseWriter, r *http.Request) {
 			flusher.Flush()
 		}
 	}
+}
+
+func validSideRequestID(id string) bool {
+	if id == "" || len(id) > 128 {
+		return false
+	}
+	for _, r := range id {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') ||
+			(r >= '0' && r <= '9') || r == '-' || r == '_' || r == '.' || r == ':' {
+			continue
+		}
+		return false
+	}
+	return true
 }

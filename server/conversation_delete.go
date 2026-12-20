@@ -170,10 +170,10 @@ func (s *Server) deleteConversationWithFiles(ctx context.Context, id int64) erro
 		case <-ticker.C:
 		}
 	}
-	// A previously admitted background handoff can link a task while we wait.
-	if run, err := s.m.pg.PersonalBackgroundRun(id, ""); err != nil {
+	// Preserve the owning conversation of legacy task history.
+	if linked, err := s.m.pg.HasArchivedTaskLink(id); err != nil {
 		return err
-	} else if run != nil {
+	} else if linked {
 		return errors.New("此会话关联后台执行记录，请保留会话以便回查结果")
 	}
 	// Approval side questions identify their parent by approval ID instead of

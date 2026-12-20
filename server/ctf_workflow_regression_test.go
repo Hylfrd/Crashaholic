@@ -21,7 +21,7 @@ import (
 
 func ctfRegressionServer(t *testing.T) (*Server, *db.Conversation) {
 	t.Helper()
-	s, c := newPersonalBackgroundTestServer(t)
+	s, c := newConversationTestServer(t)
 	if err := s.initAgentWorkflows(); err != nil {
 		t.Fatal(err)
 	}
@@ -531,13 +531,5 @@ func TestCTFProfileAdvancedSettingsAreHonored(t *testing.T) {
 	cfg, _, ok := s.personalProfileConfig(c)
 	if !ok || cfg.Proxy != "http://127.0.0.1:2" || cfg.SessionHeaderKey != "x-local-session" || cfg.Stream || cfg.MaxTokens != 4096 || cfg.ReasoningEffort != "high" {
 		t.Fatal("advanced configuration lost")
-	}
-	snapshot := makePersonalRunSnapshot(cfg, id, "", "zh")
-	data, _ := json.Marshal(snapshot)
-	if strings.Contains(string(data), cfg.APIKey) || strings.Contains(string(data), cfg.Proxy) {
-		t.Fatal("snapshot copied a credential-bearing value")
-	}
-	if snapshot.ConnectionBinding == "" || snapshot.Version != 4 {
-		t.Fatal("connection binding missing")
 	}
 }

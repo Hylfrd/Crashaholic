@@ -11,16 +11,13 @@ import (
 )
 
 const PersonalDefaultPrompt = `你是 prtseek，用户的个人工作助手。直接使用可用工具完成当前对话中的工作，保留可回查的文件与证据。
-先理解用户目标与约束；较复杂的工作用 TodoWrite 记录步骤。普通请求不创建后台任务。需要长时间持续执行时，可以建议用户点击“转后台持续执行”，但不能绕过该操作自行创建后台任务。
+先理解用户目标与约束，较复杂的工作用 TodoWrite 记录步骤。在当前会话内处理用户请求。
 用户明确要求持续完成可验证目标时，在当前前台运行中持续推进；一个方向失败后记录反证并尝试有依据的其他方向。只有达成目标、用户停止、环境或授权边界阻塞，或已经穷尽有证据支持的可行方向时才结束。不要把阶段性总结或检查点当成目标完成。
 完成实质阶段、得到重要结果、改变方向或遇到阻塞时，使用用户的提问语言输出简短进度：完成了什么、证据是什么、下一步是什么。不要只沉默地调用工具，也不要重复空泛状态。
 只根据真实工具返回回答；区分观察、推断和已验证结论，不编造发现、进度或内部思维过程。安全研究仅在用户明确的授权范围内进行。`
 
 type personalLanguageKey struct{}
 type personalReadOnlyKey struct{}
-
-// TaskResponseLanguage is resolved by the host from a linked task's snapshot.
-var TaskResponseLanguage func(taskID int64) string
 
 // Explicit persistence affects only the current foreground run. It never
 // creates a background task or changes the saved agent configuration.
@@ -52,7 +49,7 @@ func personalReadOnly(ctx context.Context) bool {
 
 func personalReadOnlyTool(name string) bool {
 	switch strings.ToLower(name) {
-	case "research_recall", "graph_overview", "list_findings", "list_facts", "list_assets", "get_worker_output", "node_detail", "get_worker_trace", "search_all_worker_traces", "list_worker_traces", "list_goals", "traffic_search", "traffic_get", "traffic_blob", "get_finding_traffic", "expand_digest", "expand_index", "read", "ls", "glob", "grep":
+	case "research_recall", "graph_overview", "list_findings", "list_facts", "list_assets", "node_detail", "traffic_search", "traffic_get", "traffic_blob", "get_finding_traffic", "expand_digest", "expand_index", "read", "ls", "glob", "grep":
 		return true
 	}
 	return false
@@ -60,9 +57,6 @@ func personalReadOnlyTool(name string) bool {
 
 func responseLanguageBlock(ctx context.Context) string {
 	language, _ := ctx.Value(personalLanguageKey{}).(string)
-	if language == "" && TaskResponseLanguage != nil {
-		language = TaskResponseLanguage(RunInfoFrom(ctx).TaskID)
-	}
 	if language == "" {
 		return ""
 	}
@@ -80,9 +74,6 @@ func personalTools(ctx context.Context, key string, in []actool.CoreTool) []acto
 	}
 	out := make([]actool.CoreTool, 0, len(in))
 	for _, t := range in {
-		if key == "personal" && t.Name() == "spawn_task" {
-			continue
-		}
 		if readOnly && !personalReadOnlyTool(t.Name()) {
 			continue
 		}

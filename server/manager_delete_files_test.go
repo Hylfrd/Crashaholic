@@ -12,40 +12,6 @@ import (
 	"github.com/Autumn-27/artex/traffic"
 )
 
-func TestSeedAssociatesTargetAssetWithTask(t *testing.T) {
-	m, err := NewManager(t.TempDir(), "")
-	if err != nil {
-		t.Fatalf("SQLite unavailable (%v) - skipping", err)
-	}
-	defer m.Close()
-	task, err := m.CreateTask("seed ownership", "seed ownership", nil, 0, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		_, _ = m.DeleteTask(task.ID, DeleteTaskOptions{DeleteAssets: true})
-	})
-
-	host := fmt.Sprintf("seed-%s.example.test", task.ID)
-	s := &Server{m: m}
-	s.seed(task, "https://"+host)
-	taskID := mustTaskID(t, task.ID)
-	assets, err := m.Assets().QueryByTask(taskID, "", 20, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	found := false
-	for _, asset := range assets {
-		if asset.Domain == host || asset.URL == "https://"+host {
-			found = true
-			break
-		}
-	}
-	if !found {
-		t.Fatalf("seed target was not associated with task %s: %+v", task.ID, assets)
-	}
-}
-
 func TestDeleteTaskFilesRemovesOnlyOwnedWorkspaceAndTranscripts(t *testing.T) {
 	dataDir := t.TempDir()
 

@@ -3,9 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
-	"errors"
-	"fmt"
-	"io"
+
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -17,14 +15,12 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/norma/harness"
-	"github.com/Autumn-27/norma/llm"
 )
 
 // TestMain selects a temporary SQLite database, never a development database.
 func newPersonalResearchTestServer(t *testing.T) (*Server, *db.Conversation) {
 	t.Helper()
-	return newPersonalBackgroundTestServer(t)
+	return newConversationTestServer(t)
 }
 
 func personalResearchRequest(s *Server, conversationID int64, query url.Values) *httptest.ResponseRecorder {
@@ -183,109 +179,5 @@ func TestPersonalResearchQueryLimitsAndMissingConversation(t *testing.T) {
 	}
 	if w := personalResearchRequest(s, -1, nil); w.Code != http.StatusNotFound {
 		t.Fatalf("missing conversation: status=%d body=%s", w.Code, w.Body.String())
-	}
-}
-
-func TestPersonalResearchBackgroundUsesConversationRootAndSnapshotModel(t *testing.T) {
-	s, c := newPersonalResearchTestServer(t)
-	oldLanguage, oldRoot := agent.TaskResponseLanguage, agent.TaskResearchRoot
-	t.Cleanup(func() { agent.TaskResponseLanguage, agent.TaskResearchRoot = oldLanguage, oldRoot })
-	if err := s.initPersonalSettings(); err != nil {
-		t.Fatal(err)
-	}
-	profileID := personalResearchProfile(t, s, c, "deepseek-flash")
-	cfg, ok := s.loadProfileConfig(profileID)
-	if !ok {
-		t.Fatal("fixture model profile unavailable")
-	}
-	snapshot, err := json.Marshal(makePersonalRunSnapshot(cfg, profileID, "", "zh"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	task, err := s.m.CreateTaskWithOptions("research background", "continue local fixture research", db.TaskCreateOptions{
-		WorkerCount: 1, TimeoutSeconds: 3600,
-		PersonalHandoff: &db.PersonalHandoffInput{ConversationID: c.ID, IdempotencyKey: "research-root", Checkpoint: "existing local evidence", ConfigSnapshot: snapshot},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	taskID, err := strconv.ParseInt(task.ID, 10, 64)
-	if err != nil {
-		t.Fatal(err)
-	}
-	wantRoot := filepath.Join(s.m.dir, "sessions", s.convBusyKey(c.ID))
-	if got := agent.TaskResearchRoot(taskID); got != wantRoot {
-		t.Fatalf("background root=%q want conversation root=%q", got, wantRoot)
-	}
-	if got := agent.TaskResearchRoot(-1); got != "" {
-		t.Fatalf("missing task acquired a root: %q", got)
-	}
-	if _, err := s.m.pg.Exec(`UPDATE llm_profiles SET model=$1 WHERE id=$2`, "fixture-profile-changed-after-handoff", profileID); err != nil {
-		t.Fatal(err)
-	}
-	runtime := &taskLLMRuntime{s: s, taskID: task.ID, agentKey: "personal"}
-	if got := runtime.ResearchModel(); got != "deepseek-flash" {
-		t.Fatalf("research mode resolved %q instead of frozen deepseek-flash model", got)
-	}
-}
-
-func TestPersonalResearchFlashProtocolErrorsDoNotRetry(t *testing.T) {
-	protocolErr := &agent.FlashProtocolError{Code: "missing_reasoning", Detail: "fixture protocol failure"}
-	for _, tc := range []struct {
-		name string
-		err  error
-		want bool
-	}{
-		{"protocol", protocolErr, false},
-		{"wrapped_protocol", fmt.Errorf("outer transport: %w", protocolErr), false},
-		{"transport_eof", io.EOF, true},
-		{"wrapped_transport_eof", fmt.Errorf("read stream: %w", io.EOF), true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := isRetryableStreamError(tc.err); got != tc.want {
-				t.Errorf("stream retry=%v want=%v", got, tc.want)
-			}
-			if got := retryableWorkerModelError(harness.ReasonModelError, tc.err); got != tc.want {
-				t.Errorf("worker retry=%v want=%v", got, tc.want)
-			}
-		})
-	}
-}
-
-func TestPersonalResearchCommittedStreamErrorDoesNotReplay(t *testing.T) {
-	for _, profileID := range []int64{0, 11} {
-		for _, event := range []llm.StreamEvent{
-			{Type: llm.SETextDelta, Text: "partial answer"},
-			{Type: llm.SEToolUseStart},
-		} {
-			for _, cause := range []error{io.EOF, &agent.FlashRemoteError{Status: 503, Code: "overloaded"}} {
-				name := fmt.Sprintf("profile_%d/%s/%T", profileID, event.Type, cause)
-				t.Run(name, func(t *testing.T) {
-					provider := &scriptedLLMProvider{events: []llm.StreamEvent{event}, err: cause}
-					hooks := taskLLMStreamHooks{
-						current: func() (taskLLMSelection, error) {
-							return taskLLMSelection{profileID: profileID, provider: provider}, nil
-						},
-						exhaust: func(taskLLMSelection, error) (db.TaskLLMTransition, error) {
-							t.Fatal("non-quota stream failure must not exhaust a profile")
-							return db.TaskLLMTransition{}, nil
-						},
-					}
-					events, err := collectTaskLLMStream(streamTaskLLM(context.Background(), "7", llm.CompletionRequest{}, hooks))
-					if len(events) != 1 || events[0].Type != event.Type || events[0].Text != event.Text {
-						t.Fatalf("committed event was lost or replayed: %+v", events)
-					}
-					if provider.calls != 1 {
-						t.Fatalf("committed stream was called %d times", provider.calls)
-					}
-					if !isTaskLLMRuntimeError(err) || !errors.Is(err, cause) {
-						t.Fatalf("stream error lost replay classification or original cause: %T %v", err, err)
-					}
-					if retryableWorkerModelError(harness.ReasonModelError, err) {
-						t.Fatal("outer worker would replay an intent after committed output")
-					}
-				})
-			}
-		}
 	}
 }

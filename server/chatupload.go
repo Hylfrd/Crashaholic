@@ -38,7 +38,7 @@ type chatAttachment struct {
 // working dir under uploads/, so the agent opens them with its existing Read/Bash tools
 // and the sent message carries their paths. No LLM-layer change, no multimodal.
 //
-// POST /api/chat/upload?scope=task|session|staging&id=<id>, multipart field "file"
+// POST /api/chat/upload?scope=session|staging&id=<id>, multipart field "file"
 // (repeatable). Returns {attachments:[{name,path,size,abs}]}. Target dir mirrors the
 // agent CWD layout:
 //
@@ -48,17 +48,13 @@ type chatAttachment struct {
 //	                文件先落这里,前端按返回的 abs 绝对路径写进任务描述)
 func (s *Server) chatUpload(w http.ResponseWriter, r *http.Request) {
 	var sub string
-	taskScoped := false
 	switch r.URL.Query().Get("scope") {
-	case "task":
-		sub = "tasks"
-		taskScoped = true
 	case "session":
 		sub = "sessions"
 	case "staging":
 		sub = "drafts"
 	default:
-		writeErr(w, 400, "scope 必须是 task / session / staging")
+		writeErr(w, 400, "scope 必须是 session / staging")
 		return
 	}
 	id := r.URL.Query().Get("id")
@@ -87,17 +83,6 @@ func (s *Server) chatUpload(w http.ResponseWriter, r *http.Request) {
 		}
 		defer s.endConversationFileOperation(conversationID)
 		id = s.convBusyKey(conversationID)
-	}
-	if taskScoped {
-		if s.m.ResolveTask(id) == nil {
-			writeErr(w, 404, "task not found")
-			return
-		}
-		if !s.engine.beginTaskOperation(id) {
-			writeErr(w, http.StatusConflict, "任务正在删除，无法上传附件")
-			return
-		}
-		defer s.engine.decInflight(id)
 	}
 	dir := filepath.Join(s.m.dir, sub, id, "uploads")
 	if err := os.MkdirAll(dir, 0o755); err != nil {

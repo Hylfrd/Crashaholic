@@ -37,7 +37,7 @@ func TestCTFHostToolProfile(t *testing.T) {
 }
 
 func TestCTFAugmentDropsLegacyHostControlTools(t *testing.T) {
-	s, _ := newPersonalBackgroundTestServer(t)
+	s, _ := newConversationTestServer(t)
 	if err := s.initAgentWorkflows(); err != nil {
 		t.Fatal(err)
 	}
@@ -92,12 +92,12 @@ func TestAssembleVisibleSkill(t *testing.T) {
 	wireAgentAugment(pg, skillDir, nil)
 	t.Cleanup(func() { agent.ToolAugment = nil })
 
-	ag, _ := pg.GetAgentByKey("planner")
+	ag, _ := pg.GetAgentByKey("auto")
 	if ag == nil {
-		t.Fatal("planner agent missing")
+		t.Fatal("auto agent missing")
 	}
 
-	// Isolate this test from whatever skill visibility the planner already has in the
+	// Isolate this test from whatever skill visibility the auto already has in the
 	// shared DB: clear it now, restore it on cleanup.
 	orig, _ := pg.AgentSkillNames(ag.ID)
 	if err := pg.SetAgentSkillVisibility(ag.ID, nil); err != nil {
@@ -106,27 +106,27 @@ func TestAssembleVisibleSkill(t *testing.T) {
 	t.Cleanup(func() { _ = pg.SetAgentSkillVisibility(ag.ID, orig) })
 
 	// before: skill not visible → no Skill meta-tool
-	extra, _, cleanup := agent.ToolAugment(context.Background(), "planner")
+	extra, _, cleanup := agent.ToolAugment(context.Background(), "auto")
 	cleanup()
 	if hasSkillTool(extra) {
 		t.Fatalf("expected no Skill meta-tool before the skill is made visible")
 	}
 
-	// make the skill visible to planner
+	// make the skill visible to auto
 	if err := pg.ToggleSkillVisibility(ag.ID, skillName, true); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = pg.ToggleSkillVisibility(ag.ID, skillName, false) })
 
 	// after: the Skill meta-tool is packed in
-	extra, _, cleanup = agent.ToolAugment(context.Background(), "planner")
+	extra, _, cleanup = agent.ToolAugment(context.Background(), "auto")
 	defer cleanup()
 	if !hasSkillTool(extra) {
 		t.Fatalf("expected the Skill meta-tool after making the skill visible")
 	}
 
 	// AugmentTools appends extra to base without filtering base
-	combined, _, c2 := agent.AugmentTools(context.Background(), "planner", nil)
+	combined, _, c2 := agent.AugmentTools(context.Background(), "auto", nil)
 	defer c2()
 	if !hasSkillTool(combined) {
 		t.Fatalf("AugmentTools should surface the Skill meta-tool")

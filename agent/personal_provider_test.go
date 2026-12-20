@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"strings"
+
 	"testing"
 	"time"
 
@@ -115,17 +115,5 @@ func TestPersonalForegroundAndGoalRuntimeContract(t *testing.T) {
 			t.Errorf("foreground exposed implicit background tool %v", name)
 		}
 	}
-	oldLanguage := TaskResponseLanguage
-	TaskResponseLanguage = func(taskID int64) string {
-		if taskID == 42 {
-			return "en"
-		}
-		return ""
-	}
-	defer func() { TaskResponseLanguage = oldLanguage }()
-	DecomposeGoalsWithProvider(t.Context(), provider, t.TempDir(), "Complete local contract check", "", nil, nil, 42, true, 0, nil)
-	encoded, _ := json.Marshal(request["messages"])
-	if !strings.Contains(string(encoded), "使用 English") {
-		t.Fatalf("goal decomposition lost task language: %s", encoded)
-	}
+
 }

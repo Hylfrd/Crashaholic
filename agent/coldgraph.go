@@ -328,3 +328,28 @@ func (u *unionFind) components() map[int64][]int64 {
 	}
 	return out
 }
+
+func loadColdGraph(ts *db.ExplorationStore) (*coldGraph, map[int64]*db.Node, error) {
+	// Compaction must see the WHOLE graph, not the default row caps — pass a very
+	// high limit so the LIMIT clause is effectively unbounded for real task sizes.
+	const allRows = 1 << 30
+	nodes, err := ts.Nodes(allRows)
+	if err != nil {
+		return nil, nil, err
+	}
+	edges, err := ts.Edges(allRows)
+	if err != nil {
+		return nil, nil, err
+	}
+	cgNodes := make([]cgNode, 0, len(nodes))
+	byID := make(map[int64]*db.Node, len(nodes))
+	for _, n := range nodes {
+		cgNodes = append(cgNodes, cgNode{ID: n.ID, Kind: n.Kind, State: n.State})
+		byID[n.ID] = n
+	}
+	cgEdges := make([]cgEdge, 0, len(edges))
+	for _, e := range edges {
+		cgEdges = append(cgEdges, cgEdge{From: e.From, Rel: e.Rel, To: e.To})
+	}
+	return newColdGraph(cgNodes, cgEdges), byID, nil
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"github.com/Autumn-27/artex/db"
+	actool "github.com/Autumn-27/norma/tool"
 	"strings"
 	"testing"
 )
@@ -31,7 +32,7 @@ func TestIntelligenceGateRemovesTokenOverheadAndRejectsLiveWrites(t *testing.T) 
 	ts.SetTaskID(42)
 	ts.SetOwnerNode(7)
 	ctx := WithRunInfo(context.Background(), RunInfo{TaskID: 42, IntentID: 7})
-	tools, def, cleanup := AugmentTools(ctx, "worker", ts.WorkerTools())
+	tools, def, cleanup := AugmentTools(ctx, "worker", []actool.CoreTool{ts.recordIntelligence()})
 	cleanup()
 	if def.IntelligenceGuidance != "" {
 		t.Fatal("disabled prompt overhead")
@@ -45,7 +46,7 @@ func TestIntelligenceGateRemovesTokenOverheadAndRejectsLiveWrites(t *testing.T) 
 		}
 	}
 	enabled = true
-	tools, def, cleanup = AugmentTools(ctx, "worker", ts.WorkerTools())
+	tools, def, cleanup = AugmentTools(ctx, "worker", []actool.CoreTool{ts.recordIntelligence()})
 	cleanup()
 	if def.IntelligenceGuidance == "" {
 		t.Fatal("missing guidance")
@@ -71,7 +72,7 @@ func TestIntelligenceGateRemovesTokenOverheadAndRejectsLiveWrites(t *testing.T) 
 		t.Fatal("missing enabled tool")
 	}
 	enabled = true
-	tools, def, cleanup = AugmentTools(context.Background(), "worker", ts.WorkerTools())
+	tools, def, cleanup = AugmentTools(context.Background(), "worker", []actool.CoreTool{ts.recordIntelligence()})
 	cleanup()
 	if def.IntelligenceGuidance != "" {
 		t.Fatal("taskless guidance")

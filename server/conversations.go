@@ -46,10 +46,7 @@ func decodeConversationRequest(w http.ResponseWriter, r *http.Request, value any
 
 type conversationListItem struct {
 	personalConversationView
-	Running          bool   `json:"running"`
-	BackgroundStatus string `json:"background_status,omitempty"`
-	BackgroundPaused bool   `json:"background_paused,omitempty"`
-	BackgroundTaskID string `json:"background_task_id,omitempty"`
+	Running bool `json:"running"`
 }
 
 func (s *Server) pgListConversations(w http.ResponseWriter, r *http.Request) {
@@ -71,27 +68,6 @@ func (s *Server) pgListConversations(w http.ResponseWriter, r *http.Request) {
 	s.chatMu.Unlock()
 	for _, c := range cs {
 		item := conversationListItem{personalConversationView: s.personalConversationView(c), Running: busy[c.ID]}
-		if run, err := pg.PersonalBackgroundRun(c.ID, ""); err == nil && run != nil {
-			item.BackgroundTaskID = strconv.FormatInt(run.TaskID, 10)
-			item.BackgroundStatus = run.State
-			if t, ok := s.m.Task(item.BackgroundTaskID); ok {
-				life := t.lifecycleSnapshot()
-				item.BackgroundPaused = life.Paused
-				item.BackgroundStatus = life.Status
-				if item.BackgroundStatus == "created" {
-					item.BackgroundStatus = "running"
-				}
-				if life.Paused && !db.IsTerminal(life.Status) {
-					item.BackgroundStatus = "paused"
-					if run.State == "needs_review" {
-						item.BackgroundStatus = run.State
-					}
-				}
-				if run.State == "stopped" {
-					item.BackgroundStatus = "stopped"
-				}
-			}
-		}
 		items = append(items, item)
 	}
 	writeJSON(w, 200, map[string]any{"conversations": items})
@@ -186,16 +162,16 @@ func (s *Server) pgUpdateConversation(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	key, controlKey := s.convBusyKey(c.ID), "background-control-"+strconv.FormatInt(c.ID, 10)
+	key := s.convBusyKey(c.ID)
 	s.chatMu.Lock()
-	if s.chatBusy[key] || s.chatBusy[controlKey] {
+	if s.chatBusy[key] {
 		s.chatMu.Unlock()
-		writeErr(w, 409, "请等待当前轮结束，后台任务请先暂停再切换模型")
+		writeErr(w, 409, "请等待当前轮结束")
 		return
 	}
-	s.chatBusy[key], s.chatBusy[controlKey] = true, true
+	s.chatBusy[key] = true
 	s.chatMu.Unlock()
-	defer func() { s.chatMu.Lock(); delete(s.chatBusy, key); delete(s.chatBusy, controlKey); s.chatMu.Unlock() }()
+	defer func() { s.chatMu.Lock(); delete(s.chatBusy, key); s.chatMu.Unlock() }()
 	c, err := pg.GetConversation(c.ID)
 	if err != nil {
 		writeErr(w, 500, err.Error())
@@ -220,12 +196,7 @@ func (s *Server) pgUpdateConversation(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	run, err := s.preparePersonalProfileChange(c.ID)
-	if err != nil {
-		writeErr(w, 409, err.Error())
-		return
-	}
-	if err := s.updatePersonalProfile(c, req.LLMProfileID, effort, settings.ResponseLanguage, run); err != nil {
+	if err := s.updatePersonalProfile(c, req.LLMProfileID, effort, settings.ResponseLanguage); err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
@@ -300,10 +271,10 @@ func (s *Server) pgDeleteConversation(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if run, err := pg.PersonalBackgroundRun(c.ID, ""); err != nil {
+	if linked, err := pg.HasArchivedTaskLink(c.ID); err != nil {
 		writeErr(w, 500, err.Error())
 		return
-	} else if run != nil {
+	} else if linked {
 		writeErr(w, 409, "此会话关联后台执行记录，请保留会话以便回查结果")
 		return
 	}
@@ -363,10 +334,10 @@ func (s *Server) pgDeleteConversationsBatch(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	for _, id := range ids {
-		if run, err := pg.PersonalBackgroundRun(id, ""); err != nil {
+		if linked, err := pg.HasArchivedTaskLink(id); err != nil {
 			writeErr(w, 500, err.Error())
 			return
-		} else if run != nil {
+		} else if linked {
 			writeErr(w, 409, "所选会话关联后台执行记录，请保留会话以便回查结果")
 			return
 		}
@@ -656,9 +627,6 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 		return
 	}
 	ctx = agent.WithResponseLanguage(ctx, language)
-	if s.runPersonalBackgroundMessage(ctx, c, msg) {
-		return
-	}
 	// Only the first turn executes a historical retest. Follow-up conversation
 	// turns may explain the sealed result; the result tool refuses to overwrite it.
 	finishStatus, finishReason := "failed", "Agent 未能启动"

@@ -57,19 +57,3 @@ func TestBrandPersistedReasoningCompatibility(t *testing.T) {
 		}
 	}
 }
-
-func TestBrandWorkerMarkerCompatibility(t *testing.T) {
-	const requestID = "request-before-rename"
-	if !strings.Contains(workerChatMarker(requestID), "prtseek_WORKER_CHAT") {
-		t.Fatal("new worker turn retained the old marker")
-	}
-	for _, marker := range []string{workerChatMarker(requestID), "<!-- ARTEX_WORKER_CHAT:" + requestID + " -->"} {
-		if !hasWorkerChatMessage([]llm.Message{llm.UserText(marker)}, requestID) {
-			t.Fatal("saved user turn no longer recognized after rename")
-		}
-		assistant := llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock(marker)}}
-		if hasWorkerChatMessage([]llm.Message{assistant}, requestID) {
-			t.Fatal("non-user marker incorrectly suppressed new input")
-		}
-	}
-}

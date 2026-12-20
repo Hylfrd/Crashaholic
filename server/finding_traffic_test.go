@@ -80,13 +80,13 @@ func seedServerEvidenceFlow(t *testing.T, s *Server, id string, body []byte) {
 func TestFindingTrafficToolUpgradePreservesCustomization(t *testing.T) {
 	s, _, _ := trafficEvidenceServer(t)
 	pg := s.m.pg
-	worker, err := pg.GetAgentByKey("worker")
-	if err != nil || worker == nil {
-		t.Fatal("missing worker", err)
+	auto, err := pg.GetAgentByKey("auto")
+	if err != nil || auto == nil {
+		t.Fatal("missing auto", err)
 	}
-	oldPrompt, _ := pg.CurrentPrompt(worker.ID)
-	t.Cleanup(func() { pg.SavePrompt(worker.ID, oldPrompt, "restore test fixture", "test") })
-	if _, err := pg.SavePrompt(worker.ID, "USER CUSTOM PROMPT", "test", "test"); err != nil {
+	oldPrompt, _ := pg.CurrentPrompt(auto.ID)
+	t.Cleanup(func() { pg.SavePrompt(auto.ID, oldPrompt, "restore test fixture", "test") })
+	if _, err := pg.SavePrompt(auto.ID, "USER CUSTOM PROMPT", "test", "test"); err != nil {
 		t.Fatal(err)
 	}
 	custom := json.RawMessage(`{"type":"object","properties":{"evidence":{"type":"string","description":"user evidence instructions"}},"required":["evidence"]}`)
@@ -99,7 +99,7 @@ func TestFindingTrafficToolUpgradePreservesCustomization(t *testing.T) {
 			bindings, _ := json.Marshal(old.Agents)
 			pg.UpdateTool(old.Key, old.Description, old.Schema, bindings, old.Enabled)
 		})
-		if err := pg.UpdateTool(key, "user description", custom, json.RawMessage(`["worker"]`), false); err != nil {
+		if err := pg.UpdateTool(key, "user description", custom, json.RawMessage(`["auto"]`), false); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -119,7 +119,7 @@ func TestFindingTrafficToolUpgradePreservesCustomization(t *testing.T) {
 		if err := json.Unmarshal(tool.Schema, &schema); err != nil {
 			t.Fatal(err)
 		}
-		if tool.Enabled || tool.Description != "user description" || len(tool.Agents) != 1 || tool.Agents[0] != "worker" || len(schema.Required) != 1 || schema.Required[0] != "evidence" || len(schema.Properties[property]) == 0 || !strings.Contains(string(schema.Properties["evidence"]), "user evidence instructions") {
+		if tool.Enabled || tool.Description != "user description" || len(tool.Agents) != 1 || tool.Agents[0] != "auto" || len(schema.Required) != 1 || schema.Required[0] != "evidence" || len(schema.Properties[property]) == 0 || !strings.Contains(string(schema.Properties["evidence"]), "user evidence instructions") {
 			t.Fatalf("custom configuration overwritten: %+v", tool)
 		}
 	}
@@ -135,7 +135,7 @@ func TestFindingTrafficToolUpgradePreservesCustomization(t *testing.T) {
 	if contains(reader.Agents, "reporter") {
 		t.Fatal("restart overwrote user's unbinding")
 	}
-	if got, _ := pg.CurrentPrompt(worker.ID); got != "USER CUSTOM PROMPT" {
+	if got, _ := pg.CurrentPrompt(auto.ID); got != "USER CUSTOM PROMPT" {
 		t.Fatal("custom prompt replaced")
 	}
 }

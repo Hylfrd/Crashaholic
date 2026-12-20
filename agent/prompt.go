@@ -16,10 +16,6 @@ var PromptOverride func(agentKey string) (string, bool)
 // Prompt-variable structs — fields mirror each agent's catalog (docs §5a) so a
 // user template referencing a catalog variable renders; referencing anything else
 // fails template execution and falls back to the built-in default.
-type PlannerVars struct{ Goal, Scope, AssetSummary, DataDir, Now, NowTurn string }
-type WorkerVars struct{ ProxyAddr, WorkerName, DataDir, Now, NowTurn string }
-type MainVars struct{ Goal, AssetSummary, FindingsSummary, DataDir, Now, NowTurn string }
-type GoalsVars struct{ EngagementDescription, DataDir, Now, NowTurn string }
 
 // stampLayout is the wall-clock format shared by {{.Now}} and {{.NowTurn}}.
 const stampLayout = "2006-01-02 15:04:05 MST"

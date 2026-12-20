@@ -39,7 +39,7 @@ func (s *Server) initAgentWorkflows() error {
 	}
 	// Retire the short-lived prefixed workflow without deleting its historical
 	// conversations. Fresh operational roles use concise, user-editable keys.
-	for _, legacy := range []string{"ctf_triage", "ctf_planner", "ctf_worker", "ctf_verifier", "ctf_writeup"} {
+	for _, legacy := range []string{"planner", "worker", "mainagent", "goals", "ctf_triage", "ctf_planner", "ctf_worker", "ctf_verifier", "ctf_writeup"} {
 		if a, _ := pg.GetAgentByKey(legacy); a != nil && !pg.AgentArchived(legacy) {
 			_ = pg.ArchiveAgent(legacy)
 		}

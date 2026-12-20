@@ -26,7 +26,7 @@ func TestFindingWorkflowSharedAssemblyAndSwitch(t *testing.T) {
 	for _, role := range []string{"worker", "planner", "mainagent", "auto", "pentest", "custom-agent"} {
 		for _, enabled := range []bool{false, true, false} {
 			on = enabled
-			out, def, cleanup := AugmentTools(t.Context(), role, []actool.CoreTool{ts.addFinding(), ts.addHint()})
+			out, def, cleanup := AugmentTools(t.Context(), role, []actool.CoreTool{ts.addFinding()})
 			cleanup()
 			system, _ := deferredSystem("USER CUSTOM PROMPT", def)
 			if !strings.HasPrefix(system[0], "USER CUSTOM PROMPT") {

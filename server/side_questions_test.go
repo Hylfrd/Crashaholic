@@ -9,7 +9,7 @@ import (
 	"iter"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
+
 	"strings"
 	"testing"
 	"time"
@@ -145,7 +145,7 @@ func newSideHTTPFixture(t *testing.T) *sideHTTPFixture {
 		t.Fatalf("SQLite unavailable (%v) — skipping", err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &Server{m: m, engine: NewEngine(m), ctx: ctx, jwtKey: []byte("btw-test-signing-key-only"), chatBusy: map[string]bool{}}
+	s := &Server{m: m, ctx: ctx, jwtKey: []byte("btw-test-signing-key-only"), chatBusy: map[string]bool{}}
 	s.initSideQuestions()
 	p := &sideHTTPProvider{started: make(chan llm.CompletionRequest, 16), release: make(chan struct{})}
 	cfg := agent.Config{Format: llm.FormatOpenAI, BaseURL: "http://fixture.invalid", Model: "fixture", Stream: true}
@@ -303,55 +303,6 @@ func TestSideHTTPBusyIsolationClearAndReconnect(t *testing.T) {
 	f.call(t, "POST", path, map[string]string{"question": "changed config", "client_request_id": "new"}, 409)
 }
 
-func TestSideHTTPGlobalLimitTaskWorkerAndDeletion(t *testing.T) {
-	f := newSideHTTPFixture(t)
-	var requests []sidequestion.Exchange
-	for i := 0; i < 20; i++ {
-		p, path := f.conversation(t)
-		f.checkpoint(t, p)
-		want := 202
-		if i >= 4 {
-			want = 429
-		}
-		w := f.call(t, "POST", path, map[string]string{"question": "blocked", "client_request_id": "id"}, want)
-		if want == 202 {
-			requests = append(requests, decodeSide(t, w))
-		}
-	}
-	for _, e := range requests {
-		f.call(t, "POST", "/api/side-questions/"+e.ID+"/cancel", nil, 200)
-		waitSide(t, f.m.pg, e.ID, "cancelled")
-	}
-	close(f.provider.release)
-	task, err := f.m.CreateTask("side route task", "context", nil, 0, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	id, _ := strconv.ParseInt(task.ID, 10, 64)
-	t.Cleanup(func() { _ = f.m.pg.DeleteTask(id) })
-	iid, err := task.Store.AddNode(db.KindIntent, map[string]any{"summary": "own worker"}, 1, "paused", "planner", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, intent := range []int64{0, iid} {
-		p := sidequestion.Parent{TaskID: id, ExplorationID: task.ExpID, IntentID: intent}
-		f.checkpoint(t, p)
-		path := "/api/tasks/" + task.ID + "/chat/side-questions"
-		if intent > 0 {
-			path = fmt.Sprintf("/api/tasks/%s/intents/%d/side-questions", task.ID, intent)
-		}
-		e := decodeSide(t, f.call(t, "POST", path, map[string]string{"question": "which context", "client_request_id": "own"}, 202))
-		waitSide(t, f.m.pg, e.ID, "completed")
-	}
-	f.call(t, "GET", fmt.Sprintf("/api/tasks/%s/intents/%d/side-questions", task.ID, iid+1000000), nil, 404)
-	if _, err := f.s.applyIntentControl(t.Context(), task, iid, "cancel", "cleanup", ""); err != nil {
-		t.Fatal(err)
-	}
-	if snap, err := f.m.pg.SideSnapshot(t.Context(), (sidequestion.Parent{TaskID: id, ExplorationID: task.ExpID, IntentID: iid}).Key()); err != nil || snap != nil {
-		t.Fatal("stopped intent side snapshot remains")
-	}
-}
-
 func TestSideCheckpointPersistsBeforeAdmissionAndRestart(t *testing.T) {
 	f := newSideHTTPFixture(t)
 	p, path := f.conversation(t)
@@ -441,94 +392,5 @@ func TestSideRejectsDeletedOrChangedCachedProfile(t *testing.T) {
 	}
 	if _, err = f.s.sideProvider(model); err == nil {
 		t.Fatal("deleted profile remained usable from cache")
-	}
-}
-
-func TestSideTaskDrainPersistsBeforeArchive(t *testing.T) {
-	f := newSideHTTPFixture(t)
-	task, err := f.m.CreateTask("side archive drain", "context", nil, 0, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	id, _ := strconv.ParseInt(task.ID, 10, 64)
-	t.Cleanup(func() { _ = f.m.pg.DeleteTask(id) })
-	p := sidequestion.Parent{TaskID: id, ExplorationID: task.ExpID}
-	f.checkpoint(t, p)
-	path := "/api/tasks/" + task.ID + "/chat/side-questions"
-	e := decodeSide(t, f.call(t, "POST", path, map[string]string{"question": "answer before archive", "client_request_id": "drain"}, 202))
-	select {
-	case <-f.provider.started:
-	case <-time.After(time.Second):
-		t.Fatal("side never started")
-	}
-	// The real archive entry point closes this same admission barrier first.
-	if !f.s.beginTaskDelete(task.ID) {
-		t.Fatal("cannot close task admission")
-	}
-	defer f.s.abortTaskDelete(task.ID)
-	f.call(t, "POST", path, map[string]string{"question": "too late", "client_request_id": "late"}, 409)
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
-	defer cancel()
-	if err := f.s.drainTaskSideQuestions(ctx, task.ID); err != nil {
-		t.Fatal(err)
-	}
-	row, err := f.m.pg.SideRequest(t.Context(), e.ID)
-	if err != nil || row == nil || row.Status != "cancelled" || row.Answer != "partial answer" || row.Usage.InputTokens != 19 {
-		t.Fatalf("drain returned before final persistence: %+v %v", row, err)
-	}
-	archive, err := f.m.pg.SnapshotTaskArchive(id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var rows []sidequestion.Exchange
-	if err := json.Unmarshal(archive.Tables["side_question_requests"], &rows); err != nil {
-		t.Fatal(err)
-	}
-	if len(rows) != 1 || rows[0].Status != "cancelled" || rows[0].Usage.InputTokens != 19 {
-		t.Fatalf("archive lost drained side answer/usage: %+v", rows)
-	}
-}
-
-func TestSideRestoredWorkerRuntimePublishesNewCheckpoint(t *testing.T) {
-	f := newSideHTTPFixture(t)
-	task, err := f.m.CreateTask("restore side publisher", "context", nil, 3600, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	id, _ := strconv.ParseInt(task.ID, 10, 64)
-	t.Cleanup(func() { _ = f.m.pg.DeleteTask(id) })
-	if err := f.m.pg.SetPaused(id, true); err != nil {
-		t.Fatal(err)
-	}
-	iid, err := task.Store.AddNode(db.KindIntent, map[string]any{"summary": "restored worker"}, 1, "paused", "planner", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Exercise the production startup path, including the deadline coordinator
-	// which registers the shared runtime before the worker loops.
-	f.s.restoreTaskRuntimes()
-	t.Cleanup(func() {
-		for _, task := range f.m.List() {
-			f.s.engine.StopTask(task.ID)
-		}
-	})
-	f.s.engine.runtimeMu.Lock()
-	runtime := f.s.engine.runtimes[task.ID]
-	f.s.engine.runtimeMu.Unlock()
-	if runtime == nil {
-		t.Fatal("restored task runtime missing")
-	}
-	p := sidequestion.Parent{TaskID: id, ExplorationID: task.ExpID, IntentID: iid}
-	close(f.provider.release)
-	bound := bindSideProvider(f.provider, f.s.llmCfg, 0, "fixture")
-	ctx, deps := sidequestion.Attach(runtime.ctx, p, harness.QueryDeps{}, bound)
-	_, _, _, err = deps.CallModelSync(ctx, llm.CompletionRequest{Messages: []llm.Message{llm.UserText("after restart context")}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.s.flushSideSnapshots()
-	snap, err := f.m.pg.SideSnapshot(t.Context(), p.Key())
-	if err != nil || snap == nil || snap.Request.Messages[0].Text() != "after restart context" {
-		t.Fatalf("restored runtime lost checkpoint publisher: %+v %v", snap, err)
 	}
 }

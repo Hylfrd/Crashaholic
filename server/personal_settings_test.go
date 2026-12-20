@@ -18,7 +18,7 @@ import (
 )
 
 func TestCTFConversationPreservesProfileThinking(t *testing.T) {
-	s, c := newPersonalBackgroundTestServer(t)
+	s, c := newConversationTestServer(t)
 	var wire map[string]any
 	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if err := json.NewDecoder(r.Body).Decode(&wire); err != nil {
@@ -163,7 +163,7 @@ func TestPersonalLanguageStableUntilExplicitChange(t *testing.T) {
 }
 
 func TestPersonalEffortProbeAndConversationIsolation(t *testing.T) {
-	s, c := newPersonalBackgroundTestServer(t)
+	s, c := newConversationTestServer(t)
 	var wire map[string]any
 	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if err := json.NewDecoder(r.Body).Decode(&wire); err != nil {
@@ -193,7 +193,7 @@ func TestPersonalEffortProbeAndConversationIsolation(t *testing.T) {
 	if wire["reasoning_effort"] != "high" || wire["model"] != "gpt-5-test" {
 		t.Fatalf("actual request differs: %+v", wire)
 	}
-	if err := s.updatePersonalProfile(c, &id, "high", "zh", nil); err != nil {
+	if err := s.updatePersonalProfile(c, &id, "high", "zh"); err != nil {
 		t.Fatal(err)
 	}
 	got := s.personalConversationView(c)
@@ -219,7 +219,7 @@ func TestPersonalEffortProbeAndConversationIsolation(t *testing.T) {
 }
 
 func TestPersonalOnboardingPersistsSkippedState(t *testing.T) {
-	s, _ := newPersonalBackgroundTestServer(t)
+	s, _ := newConversationTestServer(t)
 	previous, _, _ := s.m.pg.GetSetting("personal_onboarding_v1")
 	t.Cleanup(func() { _ = s.m.pg.SetSetting("personal_onboarding_v1", previous) })
 	w := retestRequest(s.personalOnboarding, http.MethodPatch, 0, `{"model":"skipped","tools":"skipped"}`)

@@ -15,13 +15,6 @@ func TestResolveRetryUnconfigured(t *testing.T) {
 	if got != (agent.RetryConfig{}) {
 		t.Fatalf("resolveRetry=%+v, want zero", got)
 	}
-	retries, backoff := sameProviderRetryPolicy(got)
-	if retries != sameProviderStreamRetries {
-		t.Fatalf("retries=%d, want %d", retries, sameProviderStreamRetries)
-	}
-	if d := backoff(1); d != time.Second {
-		t.Fatalf("backoff(1)=%v, want 1s (the default ladder)", d)
-	}
 }
 
 // The global policy applies to a profile that overrides nothing.
@@ -39,15 +32,6 @@ func TestResolveRetryFromGlobal(t *testing.T) {
 	}
 	if got != want {
 		t.Fatalf("resolveRetry=%+v, want %+v", got, want)
-	}
-	retries, backoff := sameProviderRetryPolicy(got)
-	if retries != 4 {
-		t.Fatalf("retries=%d, want 4", retries)
-	}
-	for _, attempt := range []int{0, 3} {
-		if d := backoff(attempt); d != 1500*time.Millisecond {
-			t.Fatalf("backoff(%d)=%v, want a fixed 1.5s", attempt, d)
-		}
 	}
 }
 
@@ -68,15 +52,6 @@ func TestResolveRetryProfileOverridesPerField(t *testing.T) {
 	}
 	if got.StreamAttempts != 4 || got.StreamInterval != 250*time.Millisecond {
 		t.Fatalf("stream=%d/%v, want the global 4 attempts with a pinned 250ms", got.StreamAttempts, got.StreamInterval)
-	}
-}
-
-// -1 turns the same-provider layer off entirely (0 retries), rather than being
-// mistaken for "unset".
-func TestSameProviderRetryDisabled(t *testing.T) {
-	retries, _ := sameProviderRetryPolicy(agent.RetryConfig{StreamAttempts: -1})
-	if retries != 0 {
-		t.Fatalf("retries=%d, want 0 (disabled)", retries)
 	}
 }
 

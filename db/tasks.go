@@ -173,8 +173,6 @@ func (d *DB) CreateTask(description, goal string, llmProfileID *int64, timeoutSe
 // TaskCreateOptions contains the task data that must be committed atomically
 // with the task/exploration row.
 type TaskCreateOptions struct {
-	// PersonalHandoff atomically binds a personal conversation to this task.
-	PersonalHandoff      *PersonalHandoffInput
 	Schedule             *TaskScheduleInput
 	Name                 string // 可选任务名称;空=未命名
 	CategoryID           *int64
@@ -210,9 +208,6 @@ func (d *DB) CreateTaskWithOptions(description, goal string, opts TaskCreateOpti
 		return nil, err
 	}
 	defer tx.Rollback()
-	if err := lockPersonalHandoff(tx, opts.PersonalHandoff); err != nil {
-		return nil, err
-	}
 	var expID int64
 	if err := tx.QueryRow(`INSERT INTO explorations(description, goal) VALUES ($1,$2) RETURNING id`, description, goal).Scan(&expID); err != nil {
 		return nil, err
@@ -311,9 +306,6 @@ RETURNING id, status, paused, created_at`, opts.Name, opts.Remark, opts.Category
 			t.Paused = true
 			t.QueueMode = "bootstrap"
 		}
-	}
-	if err := insertPersonalHandoff(tx, t, opts.PersonalHandoff); err != nil {
-		return nil, err
 	}
 	return t, tx.Commit()
 }

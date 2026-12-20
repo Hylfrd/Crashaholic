@@ -24,7 +24,7 @@ func newConversationDeleteFixture(t *testing.T) (*Server, *db.Conversation) {
 	}
 	t.Cleanup(func() { _ = pg.Close() })
 	m := &Manager{pg: pg, dir: t.TempDir(), tasks: map[string]*Task{}}
-	s := &Server{ctx: t.Context(), m: m, engine: NewEngine(m), chatBusy: map[string]bool{}, chatCancel: map[string]context.CancelCauseFunc{}}
+	s := &Server{ctx: t.Context(), m: m, chatBusy: map[string]bool{}, chatCancel: map[string]context.CancelCauseFunc{}}
 	if err := s.initAgentWorkflows(); err != nil {
 		t.Fatal(err)
 	}
