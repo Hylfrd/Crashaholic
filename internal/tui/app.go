@@ -23,7 +23,6 @@ type app struct {
 	cfg                            settings.Config
 	screen                         tcell.Screen
 	projects                       []service.ProjectState
-	servicePID                     int
 	confirmStop                    bool
 	stopping                       chan error
 	pendingDelete                  *project.Info
@@ -128,9 +127,9 @@ func Run(ctx context.Context, cfg settings.Config) error {
 				continue
 			}
 			if a.backend == nil {
-				previous, note, pid := a.projects, a.note, a.servicePID
+				previous, note := a.projects, a.note
 				a.list()
-				if reflect.DeepEqual(previous, a.projects) && note == a.note && pid == a.servicePID {
+				if reflect.DeepEqual(previous, a.projects) && note == a.note {
 					continue
 				}
 				break
@@ -178,13 +177,11 @@ func (a *app) list() {
 	var state service.Status
 	if err := a.client().Call(service.Request{Action: "status"}, &state); err != nil {
 		a.disconnected = true
-		a.servicePID = 0
 		a.note = err.Error()
 		a.projects = nil
 		a.menu = min(a.menu, projectOffset-1)
 		return
 	}
-	a.servicePID = state.PID
 	if a.disconnected {
 		a.note = "后台已连接"
 		a.disconnected = false
@@ -409,7 +406,7 @@ func (a *app) key(e *tcell.EventKey) {
 			switch {
 			case e.Rune() == 'y' || e.Rune() == 'Y':
 				a.finishDelete(true)
-			case e.Key() == tcell.KeyEscape || e.Rune() == 'n' || e.Rune() == 'N' || e.Key() == tcell.KeyCtrlC:
+			case e.Key() == tcell.KeyEscape || e.Key() == tcell.KeyEnter || e.Rune() == 'n' || e.Rune() == 'N' || e.Key() == tcell.KeyCtrlC:
 				a.finishDelete(false)
 			}
 		}
@@ -462,6 +459,8 @@ func (a *app) key(e *tcell.EventKey) {
 	}
 	if a.backend == nil {
 		switch {
+		case k == tcell.KeyDelete:
+			a.askHomeDelete(a.menu - projectOffset)
 		case (r == 'p' || r == 'P') && a.menu >= projectOffset && a.menu-projectOffset < len(a.projects):
 			p := a.projects[a.menu-projectOffset]
 			b := backend{client: a.client(), id: p.ID}

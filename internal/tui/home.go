@@ -30,18 +30,11 @@ func (a *app) home() {
 	a.put(center-10, y, 10, "C R A S H", white, ground, true)
 	a.put(center, y, 11, "A H O L I C", mint, ground, true)
 	a.rule(center+15, y, 7)
-	running, queued := 0, 0
-	for _, p := range a.projects {
-		running += p.Running
-		queued += p.Queued
-	}
 	if a.disconnected {
 		a.put(x, y+1, width, "后台未连接 · R 刷新状态 · 重新打开应用可启动后台", gold, ground, false)
-	} else {
-		a.put(x, y+1, width, fmt.Sprintf("后台 PID %d  ·  执行 %d  ·  排队 %d", a.servicePID, running, queued), dim, ground, false)
 	}
 	y += 3
-	col := width * 45 / 100
+	col := width * 40 / 100
 	right := x + col + 4
 	rw := width - col - 4
 	a.put(x, y, col, "开始", white, ground, true)
@@ -80,7 +73,9 @@ func (a *app) home() {
 		if p.Mode == "auto" {
 			mode = "自动"
 		}
-		row(i+projectOffset, right, top, rw-7, fmt.Sprintf("%02d", i+1), p.Name, mode)
+		const statusWidth, deleteWidth = 7, 6
+		statusX := right + rw - statusWidth - deleteWidth
+		row(i+projectOffset, right, top, statusX-right, fmt.Sprintf("%02d", i+1), p.Name, mode)
 		color := dim
 		switch p.State() {
 		case "运行中":
@@ -92,10 +87,12 @@ func (a *app) home() {
 		case "待开始":
 			color = mint
 		}
-		a.put(right+rw-7, top, 7, p.State(), color, ground, true)
-		a.hits = append(a.hits, hit{right + rw - 7, top, 7, 1, func() { a.menuAction(i + projectOffset) }})
+		a.put(statusX, top, statusWidth, p.State(), color, ground, true)
+		a.hits = append(a.hits, hit{statusX, top, statusWidth, 1, func() { a.menuAction(i + projectOffset) }})
+		a.put(right+rw-5, top, 4, "删除", red, ground, false)
+		a.hits = append(a.hits, hit{right + rw - deleteWidth, top, deleteWidth, 1, func() { a.askHomeDelete(i) }})
 	}
-	a.footer("↑↓ 选择  Enter 打开  P 启停项目  R 刷新  Q 仅退出界面  X 停止后台", text)
+	a.footer("↑↓ 选择  Enter 打开  P 启停  Del 删除  R 刷新  Q 仅退出界面  X 停止后台", text)
 }
 
 func (a *app) cancelStop() {
@@ -135,6 +132,26 @@ func (a *app) stopDialog() {
 	a.footer("Enter / Esc 取消    Y 停止全部项目并退出    Q 仅退出界面", text)
 }
 
+func (a *app) askHomeDelete(i int) {
+	if i < 0 || i >= len(a.projects) || a.pasted {
+		return
+	}
+	a.menu = projectOffset + i
+	p := a.projects[i]
+	if !p.Options.Paused {
+		a.note = "请先按 P 暂停此项目，再删除"
+		return
+	}
+	if p.Running > 0 {
+		a.note = "项目仍有运行中的会话，请等待结束后再删除"
+		return
+	}
+	// Confirm a stable project ID, never a row number.
+	a.pendingDelete = &p.Info
+	a.note = ""
+	a.hits = nil
+}
+
 func (a *app) askDelete() {
 	if a.backend == nil || a.panelOptions == nil {
 		return
@@ -171,6 +188,9 @@ func (a *app) finishDelete(confirm bool) {
 		a.close()
 	}
 	a.list()
+	if err == nil && len(a.projects) == 0 {
+		a.menu = 0
+	}
 }
 
 func (a *app) deleteDialog() {
@@ -182,10 +202,10 @@ func (a *app) deleteDialog() {
 	a.put(x+3, y+2, w-6, "永久删除项目？", red, panel, true)
 	a.put(x+3, y+4, w-6, a.pendingDelete.Name, white, panel, true)
 	a.put(x+3, y+6, w-6, "将清除全部会话、题目原件、工作区、报告与数据库。", text, panel, false)
-	a.put(x+3, y+8, 14, " Esc 取消 ", white, active, true)
+	a.put(x+3, y+8, 14, " Enter 取消 ", white, active, true)
 	a.put(x+w-18, y+8, 15, " Y 永久删除 ", white, red, true)
 	a.hits = []hit{{x + 3, y + 8, 14, 1, func() { a.finishDelete(false) }}, {x + w - 18, y + 8, 15, 1, func() { a.finishDelete(true) }}}
-	a.footer("仅删除本地项目，保留全局配置。此操作不可撤销。", gold)
+	a.footer("Y 永久删除   Enter / Esc 取消   保留全局配置", gold)
 }
 
 func (a *app) dialog() {
