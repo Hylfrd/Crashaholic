@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"syscall"
 
 	"golang.org/x/sys/unix"
@@ -43,9 +44,15 @@ func Command(ctx context.Context, workDir string, executable string, args ...str
 	cmd.Dir = workDir
 	// Keep user-installed toolchains discoverable without copying the
 	// supervisor's provider and contest credentials into every process.
-	cmd.Env = []string{"CTF_WORK_DIR=" + workDir, "TMPDIR=" + filepath.Join(workDir, ".tmp"),
-		"XDG_CACHE_HOME=" + filepath.Join(workDir, ".cache"), "PYTHONDONTWRITEBYTECODE=1"}
-	for _, k := range []string{"HOME", "USER", "LOGNAME", "PATH", "LANG", "LC_ALL", "TZ", "JAVA_HOME", "VIRTUAL_ENV", "PYTHONPATH", "GOROOT", "GOPATH", "CARGO_HOME", "RUSTUP_HOME", "ANDROID_HOME", "ANDROID_SDK_ROOT", "DOTNET_ROOT", "LD_LIBRARY_PATH"} {
+	cmd.Env = []string{
+		"CTF_WORK_DIR=" + workDir,
+		"HOME=" + filepath.Join(workDir, ".home"),
+		"TMPDIR=" + filepath.Join(workDir, ".tmp"),
+		"XDG_CACHE_HOME=" + filepath.Join(workDir, ".cache"),
+		"XDG_RUNTIME_DIR=" + filepath.Join(workDir, ".run"),
+		"PYTHONDONTWRITEBYTECODE=1",
+	}
+	for _, k := range []string{"USER", "LOGNAME", "PATH", "LANG", "LC_ALL", "TZ", "JAVA_HOME", "VIRTUAL_ENV", "PYTHONPATH", "GOROOT", "GOPATH", "CARGO_HOME", "RUSTUP_HOME", "ANDROID_HOME", "ANDROID_SDK_ROOT", "DOTNET_ROOT", "LD_LIBRARY_PATH"} {
 		if value, ok := os.LookupEnv(k); ok {
 			cmd.Env = append(cmd.Env, k+"="+value)
 		}
@@ -109,14 +116,24 @@ func prepare(work string) error {
 	if err := unix.Chdir(work); err != nil {
 		return err
 	}
-	for _, name := range []string{".research", "cmd-output", "uploads", ".tmp", ".cache"} {
+	aliases := map[string]string{
+		".tmp": "/tmp", ".var-tmp": "/var/tmp",
+		".run": fmt.Sprintf("/run/user/%d", os.Getuid()),
+	}
+	for _, name := range []string{".research", "cmd-output", "uploads", ".home", ".cache", ".tmp", ".var-tmp", ".run"} {
 		if err := os.Mkdir(name, 0700); err != nil && !errors.Is(err, os.ErrExist) {
 			return err
 		}
 		if fi, err := os.Lstat(name); err != nil || !fi.IsDir() {
 			return fmt.Errorf("invalid session directory %s", name)
 		}
-		if name == ".tmp" || name == ".cache" {
+		if name == ".home" || name == ".cache" {
+			continue
+		}
+		if target := aliases[name]; target != "" {
+			if err := mapRuntimeDir(work, name, target); err != nil {
+				return fmt.Errorf("session runtime %s: %w", target, err)
+			}
 			continue
 		}
 		if err := unix.Mount(name, name, "", unix.MS_BIND, ""); err != nil {
@@ -136,4 +153,25 @@ func prepare(work string) error {
 	// No namespace setup capability may reach the actual command.
 	var caps [2]unix.CapUserData
 	return unix.Capset(&unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}, &caps[0])
+}
+
+// Programs that ignore TMPDIR or XDG_RUNTIME_DIR still write inside the
+// session. Do not hide a workspace created under a temporary directory.
+func mapRuntimeDir(work, name, target string) error {
+	if work == target || strings.HasPrefix(work, target+"/") {
+		return nil
+	}
+	if _, err := os.Lstat(target); errors.Is(err, os.ErrNotExist) {
+		// A headless host need not have a login runtime directory.
+		return nil
+	} else if err != nil {
+		return err
+	}
+	// Pin the directory without following a link swapped in by another job.
+	fd, err := unix.OpenTree(unix.AT_FDCWD, name, unix.OPEN_TREE_CLONE|unix.OPEN_TREE_CLOEXEC|unix.AT_SYMLINK_NOFOLLOW)
+	if err != nil {
+		return err
+	}
+	defer unix.Close(fd)
+	return unix.MoveMount(fd, "", unix.AT_FDCWD, target, unix.MOVE_MOUNT_F_EMPTY_PATH)
 }

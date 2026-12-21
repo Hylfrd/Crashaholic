@@ -43,9 +43,7 @@ func (a *app) openProjectPanel() {
 		a.note = "项目时区无效"
 		return
 	}
-	if a.board.Mode == "auto" {
-		p.servers = append([]string{""}, slices.Sorted(maps.Keys(a.cfg.Servers))...)
-	}
+	p.servers = append([]string{""}, slices.Sorted(maps.Keys(a.cfg.Servers))...)
 	a.note = ""
 	a.panelOptions = p
 }
@@ -90,6 +88,9 @@ func (a *app) projectSummary(x, bottom int) {
 		if a.board.Mode == "auto" {
 			a.put(x+2, 16, 22, "手动启停", dim, panel, false)
 			a.put(x+2, 17, 22, "重开项目后需按 P", text, panel, false)
+		} else if o.Server != "" {
+			a.put(x+2, 16, 22, "项目 MCP", dim, panel, false)
+			a.put(x+2, 17, 22, o.Server, text, panel, false)
 		}
 		return
 	}
@@ -208,9 +209,6 @@ func (a *app) projectKey(e *tcell.EventKey) {
 			d = -1
 		}
 		p.row = (p.row + d + projectSave + 1) % (projectSave + 1)
-		if p.row == projectServer && p.servers == nil {
-			p.row += d
-		}
 	case tcell.KeyDelete:
 		switch p.row {
 		case projectStart:
@@ -226,7 +224,7 @@ func (a *app) projectKey(e *tcell.EventKey) {
 			p.next.Writeups = !p.next.Writeups
 		case projectServer:
 			if len(p.servers) <= 1 {
-				a.note = "请先在首页设置中添加 MCP 服务"
+				a.note = "可在 Main 中单独粘贴 MCP 配置"
 				return
 			}
 			d := 1
@@ -290,10 +288,7 @@ func (a *app) drawProjectPanel() {
 	}
 	a.put(x+3, y+3, w-6, modeName(a.board.Mode)+"    "+status, mint, panel, false)
 	values := p.fields()
-	for i, name := range []string{"比赛时区", "开始时间", "结束时间", "生成 Writeup", "比赛 MCP", "保存设置"} {
-		if i == projectServer && p.servers == nil {
-			continue
-		}
+	for i, name := range []string{"比赛时区", "开始时间", "结束时间", "生成 Writeup", "项目 MCP", "保存设置"} {
 		row := y + 5 + i*step
 		bg, fg := panel, text
 		if i == p.row {
@@ -324,6 +319,9 @@ func (a *app) drawProjectPanel() {
 	hints := []string{"例如 Asia/Shanghai 或 UTC，切换时区保持比赛时刻不变", clockHint, clockHint, "← → 切换是否生成解题报告", "← → 选择已配置的比赛服务", "仅保存配置，暂停和恢复请在项目内按 P"}
 	if a.board.Mode == "auto" && o.Unscheduled() {
 		hints[projectSave] = "留空时按 P 开始或停止，重开项目需再次按 P"
+	}
+	if a.board.Mode == "manual" {
+		hints[projectServer] = "← → 选择 Main 使用的 MCP，手动收题与交付保持不变"
 	}
 	a.put(x+3, y+h-2, w-6, hints[p.row], dim, panel, false)
 	if p.editing {

@@ -1,16 +1,13 @@
 package runtime
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"time"
 
-	"github.com/Autumn-27/artex/internal/contest"
 	"github.com/Autumn-27/artex/internal/project"
 	"github.com/Autumn-27/norma/tool"
 )
@@ -102,27 +99,7 @@ func (r *Runtime) tools(s project.Session) []tool.CoreTool {
 					break
 				}
 			}
-			contestTools := r.mainContestTools()
-			out = append(out, contestTools...)
-			out = append(out, ctxSpec("discover_contest", "只读核对平台能力（包括实例和容器接口）。platform_tools 是平台声明，main_contest_tools 才是本地提供给 Main 的比赛工具。目录数据另用 list_challenges、list_categories、list_contests。", nil, func(ctx context.Context, _ args) (any, error) {
-				ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-				defer cancel()
-				d, err := r.Discover(ctx)
-				if err != nil {
-					return nil, err
-				}
-				local := make([]string, 0, len(contestTools)+1)
-				local = append(local, "discover_contest")
-				for _, t := range contestTools {
-					local = append(local, t.Name())
-				}
-				return struct {
-					Platform       []string `json:"platform_tools"`
-					Local          []string `json:"main_contest_tools"`
-					DirectoryCalls []string `json:"directory_calls"`
-					contest.Discovery
-				}{d.PlatformTools(), local, []string{"list_challenges({})", "list_categories({})", "list_contests({})"}, d}, nil
-			}))
+			out = append(out, r.mainContestTools()...)
 			out = append(out, spec("set_schedule", "依据用户指示设定已配置比赛的起止时间，RFC3339", fields("start", "end"), func(a args) (any, error) {
 				return "saved", r.Schedule(a["start"], a["end"])
 			}))

@@ -21,11 +21,17 @@ import (
 // more restrictive function naming rules.
 func alias(server, method string) string {
 	name := "mcp__" + server + "__" + method
-	if len(name) <= 64 && !strings.Contains(name, ".") {
+	safe := strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' || r == '-' {
+			return r
+		}
+		return '_'
+	}, name)
+	if len(name) <= 64 && name == safe {
 		return name
 	}
 	digest := sha256.Sum256([]byte(name))
-	return fmt.Sprintf("%.51s_%x", strings.ReplaceAll(name, ".", "_"), digest[:6])
+	return fmt.Sprintf("%.51s_%x", safe, digest[:6])
 }
 
 func compileSchema(raw any) (*jsonschema.Resolved, error) {
@@ -46,6 +52,12 @@ func compileSchema(raw any) (*jsonschema.Resolved, error) {
 }
 
 func adapt(session *mcp.ClientSession, server string, def *mcp.Tool, token string) (tool.CoreTool, error) {
+	return Adapt(server, def, token, session.CallTool)
+}
+
+// Adapt keeps schema validation, provider naming and result redaction identical
+// across transports. The caller owns the session and authorizes each binding.
+func Adapt(server string, def *mcp.Tool, token string, call func(context.Context, *mcp.CallToolParams) (*mcp.CallToolResult, error)) (tool.CoreTool, error) {
 	schema, ok := def.InputSchema.(map[string]any)
 	if !ok || schema["type"] != "object" {
 		return nil, errors.New("expected an object input schema")
@@ -87,7 +99,7 @@ func adapt(session *mcp.ClientSession, server string, def *mcp.Tool, token strin
 			if err := ctx.Err(); err != nil {
 				return tool.Result{}, err
 			}
-			reply, err := session.CallTool(ctx, &mcp.CallToolParams{Name: def.Name, Arguments: args})
+			reply, err := call(ctx, &mcp.CallToolParams{Name: def.Name, Arguments: args})
 			if err != nil {
 				if ctx.Err() != nil {
 					return tool.Result{}, ctx.Err()

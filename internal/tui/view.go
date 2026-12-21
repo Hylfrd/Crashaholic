@@ -160,6 +160,16 @@ func (a *app) messages(t topic, s session, x, w int) {
 		a.put(x, divider, w, fmt.Sprintf(" ↑ %d 行 ", a.scroll), gold, ground, false)
 	}
 	if a.form != "chat" && s.ID != "" {
+		if a.expandMessages {
+			a.put(x+max(0, w-16), divider, 16, " H 收起会话消息 ", mint, ground, false)
+		} else {
+			for _, l := range a.lines {
+				if l.Label == "简讯" {
+					a.put(x+max(0, w-16), divider, 16, " H 展开会话消息 ", mint, ground, false)
+					break
+				}
+			}
+		}
 		a.fill(x, a.h-4, w, 2, panel)
 		a.put(x+1, a.h-4, w-2, "›  给 "+memberName(t, a.member)+" 发消息", text, panel, false)
 		info := "Enter 输入"

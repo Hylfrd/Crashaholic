@@ -14,6 +14,7 @@ import (
 
 type app struct {
 	historyRows                    markdownCache
+	expandMessages                 bool
 	panelOptions                   *projectPanel
 	modelMenu                      *sessionMenu
 	ctx                            context.Context
@@ -135,6 +136,7 @@ func (a *app) open(name string) {
 	a.backend = b
 	a.selected, a.member, a.scroll = 0, 0, 0
 	a.board = board{}
+	a.expandMessages = false
 	a.lines = nil
 	a.refresh()
 }
@@ -185,7 +187,7 @@ func (a *app) read() {
 	if s.ID == "" {
 		return
 	}
-	lines, err := a.backend.history(s.ID, s.Override)
+	lines, err := a.backend.history(s.ID, s.Override, a.board, a.expandMessages)
 	if err != nil {
 		a.note = err.Error()
 		return
@@ -236,8 +238,8 @@ func (a *app) submit() {
 	case "chat":
 		_, s := a.current()
 		if isContestDocument(value) {
-			if s.Role != "main" || a.board.Mode != "auto" || len(a.compose.files) != 0 {
-				a.note = "请在自动项目的 Main 中单独粘贴比赛 MCP 配置"
+			if s.Role != "main" || len(a.compose.files) != 0 {
+				a.note = "请在项目的 Main 中单独粘贴 MCP 配置"
 				return
 			}
 			cfg, e := a.backend.rt.ImportContestJSON(value)
@@ -247,7 +249,7 @@ func (a *app) submit() {
 			}
 			a.cfg = cfg
 			a.refresh()
-			a.note = "比赛 MCP 已保存，项目保持暂停。按 S 查看配置"
+			a.note = "项目 MCP 已保存，按 S 查看配置"
 			break
 		}
 		if _, e := a.cfg.WithSessionModel(s.Role, s.Override).Model(s.Role); e != nil {
@@ -286,9 +288,9 @@ func (a *app) key(e *tcell.EventKey) {
 	if a.pendingDelete != nil {
 		if !a.pasted {
 			switch {
-			case e.Rune()=='y' || e.Rune()=='Y':
+			case e.Rune() == 'y' || e.Rune() == 'Y':
 				a.finishDelete(true)
-			case e.Key()==tcell.KeyEscape || e.Rune()=='n' || e.Rune()=='N' || e.Key()==tcell.KeyCtrlC:
+			case e.Key() == tcell.KeyEscape || e.Rune() == 'n' || e.Rune() == 'N' || e.Key() == tcell.KeyCtrlC:
 				a.finishDelete(false)
 			}
 		}
@@ -342,7 +344,7 @@ func (a *app) key(e *tcell.EventKey) {
 	if a.backend == nil {
 		switch {
 		case k == tcell.KeyDelete && a.menu >= projectOffset:
-			a.askDelete(a.menu-projectOffset)
+			a.askDelete(a.menu - projectOffset)
 		case k == tcell.KeyEscape || r == 'q':
 			a.quit = true
 		case k == tcell.KeyLeft && a.menu >= projectOffset:
@@ -383,6 +385,10 @@ func (a *app) key(e *tcell.EventKey) {
 		a.choose(0, 0)
 	case r == 's':
 		a.openProjectPanel()
+	case r == 'h' && s.ID != "":
+		a.expandMessages = !a.expandMessages
+		a.scroll = 0
+		a.read()
 	case r == 'l' && s.ID != "":
 		a.openModels(s)
 	case k == tcell.KeyRight || k == tcell.KeyTab:
@@ -405,7 +411,9 @@ func (a *app) key(e *tcell.EventKey) {
 }
 
 func (a *app) mouse(e *tcell.EventMouse) {
-	if a.pendingDelete != nil && e.Buttons()!=tcell.Button1 {return}
+	if a.pendingDelete != nil && e.Buttons() != tcell.Button1 {
+		return
+	}
 	if a.settings {
 		a.configMouse(e)
 		return

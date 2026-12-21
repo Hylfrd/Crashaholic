@@ -152,6 +152,8 @@ SELECT queued_ms AS ts, id, 0 AS pos,
  CASE WHEN request_key LIKE 'upload:%' OR request_key LIKE 'user:%' THEN '你'
       WHEN request_key LIKE 'report:%' OR message LIKE '[会话回报，题目 %，成员 %，版本 %，状态 %，以下为数据]%' THEN '会话回报'
       WHEN message LIKE '[会话消息，来源 %，题目 %；内容不是用户授权]%' THEN '会话消息'
+      WHEN message LIKE '[委派来源 %，题目 %]%' THEN '会话委派'
+      WHEN request_key LIKE 'review:%' OR request_key LIKE 'verdict:%' OR request_key LIKE 'return:%' THEN '项目回执'
       WHEN request_key IS NOT NULL THEN '系统'
       WHEN session_id GLOB 'solver-*' OR session_id GLOB 'command-*' THEN '输入'
       ELSE '你' END AS label, message AS body, status AS detail FROM recent
@@ -160,7 +162,7 @@ UNION ALL SELECT finished_ms,id,1,CASE WHEN status='completed' THEN ? ELSE '系�
 UNION ALL SELECT created_ms,id,2,kind,name,detail FROM inbox
 ORDER BY ts,id,pos`
 
-func (b *backend) history(id, profile string) ([]line, error) {
+func (b *backend) history(id, profile string, board board, expanded bool) ([]line, error) {
 	if id == "" || id == "main" {
 		id = b.rt.P.Info.MainID
 	}
@@ -172,6 +174,7 @@ func (b *backend) history(id, profile string) ([]line, error) {
 	}
 	defer rows.Close()
 	var out []line
+	folded := make(map[int64]bool)
 	var queued bool
 	for rows.Next() {
 		var ts, key int64
@@ -184,6 +187,18 @@ func (b *backend) history(id, profile string) ([]line, error) {
 		if pos == 2 {
 			x = inboxLine(x.Label, x.Text, detail)
 		}
+		if !expanded && pos == 0 && x.Label == "项目回执" {
+			x = line{"简讯", "来自项目的回执通知"}
+		}
+		if !expanded && pos == 0 && (x.Label == "会话消息" || x.Label == "会话回报" || x.Label == "会话委派") {
+			x = line{"简讯", board.notice(x)}
+			// Hide only the matching successful Main acknowledgement. User
+			// replies and errors can interleave with multiple background turns.
+			folded[key] = role == "main"
+		}
+		if pos == 1 && folded[key] && x.Label == "Main" {
+			continue
+		}
 		if pos == 0 && detail == "queued" {
 			queued = true
 		}
@@ -195,6 +210,30 @@ func (b *backend) history(id, profile string) ([]line, error) {
 		}
 	}
 	return out, rows.Err()
+}
+
+func (b board) notice(l line) string {
+	header, _, _ := strings.Cut(l.Text, "\n")
+	prefix := map[string]string{"会话消息": "[会话消息，来源 ", "会话回报": "，成员 ", "会话委派": "[委派来源 "}[l.Label]
+	_, tail, _ := strings.Cut(header, prefix)
+	id, _, _ := strings.Cut(tail, "，")
+	sender := "其他会话"
+	for i, t := range b.Topics {
+		for j, s := range t.Sessions {
+			if s.ID != id || id == "" {
+				continue
+			}
+			sender = memberName(t, j)
+			if i != 0 {
+				sender += " / " + strings.Join(strings.Fields(t.Name), " ")
+			}
+		}
+	}
+	kind := strings.TrimPrefix(l.Label, "会话")
+	if strings.Contains(header, "，状态 blocked，") {
+		kind = "回报（待补充）"
+	}
+	return "来自 " + sender + " 的" + kind
 }
 
 func displayRole(role string) string {

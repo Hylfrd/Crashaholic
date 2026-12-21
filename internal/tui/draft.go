@@ -111,7 +111,7 @@ func (a *app) drawDraft(x, w int, recipient string) int {
 	if isContestDocument(string(a.draft.text)) {
 		top := a.h - 6
 		a.fill(x, top, w, 4, panel)
-		a.put(x+2, top, w-4, "比赛 MCP 配置", mint, panel, true)
+		a.put(x+2, top, w-4, "项目 MCP 配置", mint, panel, true)
 		a.put(x+2, top+2, w-4, "凭据已隐藏，Enter 本地导入，Esc 取消", white, panel, false)
 		a.compose.pickCaret = nil
 		return top - 1

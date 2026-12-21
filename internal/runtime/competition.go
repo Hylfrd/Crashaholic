@@ -79,14 +79,11 @@ func (r *Runtime) SaveOptions(before, after Options) error {
 		return errors.New("请填写完整赛程，结束时间须晚于开始时间")
 	}
 	if after.Server != "" {
-		if r.P.Info.Mode != "auto" {
-			return errors.New("手动项目无需比赛服务器")
-		}
 		if _, ok := r.Config.Servers[after.Server]; !ok {
 			return errors.New("请选择有效的 MCP 服务")
 		}
 	}
-	if after.Server != before.Server && before.Server != "" {
+	if r.P.Info.Mode == "auto" && after.Server != before.Server && before.Server != "" {
 		cs, err := r.P.Challenges()
 		if err != nil {
 			return err
@@ -157,14 +154,14 @@ func (r *Runtime) ImportContestJSON(document string) (settings.Config, error) {
 	if err != nil {
 		return r.Config, err
 	}
-	if r.P.Info.Mode != "auto" || !o.Paused || !o.Unscheduled() {
+	if r.P.Info.Mode == "auto" && (!o.Paused || !o.Unscheduled()) {
 		return r.Config, errors.New("请在已暂停且没有赛程的自动项目里导入比赛配置")
 	}
 	var input struct{ MCPServers map[string]json.RawMessage }
 	if json.Unmarshal([]byte(document), &input) != nil || len(input.MCPServers) != 1 {
 		return r.Config, errors.New("请单独粘贴一份完整的 mcpServers JSON")
 	}
-	if o.Server != "" && input.MCPServers[o.Server] == nil {
+	if r.P.Info.Mode == "auto" && o.Server != "" && input.MCPServers[o.Server] == nil {
 		return r.Config, errors.New("请先在项目设置中取消现有服务绑定")
 	}
 	id, err := r.Config.ImportContest(strings.NewReader(document))

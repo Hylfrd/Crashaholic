@@ -21,7 +21,7 @@ type extensions struct {
 	availability map[string]settings.Availability
 }
 
-func (r *Runtime) attachExtensions(ctx context.Context, s project.Session, turn *agent.LocalTurn) func() {
+func (r *Runtime) attachExtensions(ctx context.Context, s project.Session, turn *agent.LocalTurn, key string) func() {
 	var cleanup []func()
 	reg := skill.NewRegistry()
 	var deferred []tool.CoreTool
@@ -30,6 +30,13 @@ func (r *Runtime) attachExtensions(ctx context.Context, s project.Session, turn 
 	names := map[string]bool{}
 	for _, t := range turn.Tools {
 		names[t.Name()] = true
+	}
+	if s.Role == "main" {
+		added, close := r.projectTools(ctx, s, turn, key, names)
+		deferred = append(deferred, added...)
+		if close != nil {
+			cleanup = append(cleanup, close)
+		}
 	}
 	for _, p := range r.ext.packs {
 		for _, e := range p.Entries {

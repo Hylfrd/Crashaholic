@@ -49,7 +49,7 @@ func (r *Runtime) SendFiles(id, msg string, files []project.Upload) (int64, erro
 }
 
 func (r *Runtime) runTurn(ctx context.Context, cfg agent.Config, turn agent.LocalTurn, s project.Session, key, profile string) (string, error) {
-	closeTools := r.attachExtensions(ctx, s, &turn)
+	closeTools := r.attachExtensions(ctx, s, &turn, key)
 	defer closeTools()
 	id, ok := strings.CutPrefix(key, "upload:")
 	if !ok {

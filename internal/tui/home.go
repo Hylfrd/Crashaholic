@@ -60,55 +60,63 @@ func (a *app) home() {
 	}
 	for i := from; i < min(len(a.projects), from+slots); i++ {
 		p := a.projects[i]
-		top:=y+2*(i-from)
+		top := y + 2*(i-from)
 		row(i+projectOffset, right, top, rw-6, fmt.Sprintf("%02d", i+1), p.Name, modeName(p.Mode))
-		a.put(right+rw-5,top,4,"删除",red,ground,false)
-		a.hits=append(a.hits,hit{right+rw-6,top,6,1,func(){a.askDelete(i)}})
+		a.put(right+rw-5, top, 4, "删除", red, ground, false)
+		a.hits = append(a.hits, hit{right + rw - 6, top, 6, 1, func() { a.askDelete(i) }})
 	}
 	a.footer("↑↓ 选择   ←→ 切栏   Enter 打开   Del 删除   R 刷新   Q 退出", text)
-	if a.pendingDelete!=nil {a.deleteDialog()}
+	if a.pendingDelete != nil {
+		a.deleteDialog()
+	}
 }
 
 func (a *app) askDelete(i int) {
-	if a.backend!=nil || i<0 || i>=len(a.projects) {return}
-	selected:=a.projects[i]
-	a.menu=projectOffset+i
-	a.pendingDelete=&selected
-	a.note=""
-	a.hits=nil
+	if a.backend != nil || i < 0 || i >= len(a.projects) {
+		return
+	}
+	selected := a.projects[i]
+	a.menu = projectOffset + i
+	a.pendingDelete = &selected
+	a.note = ""
+	a.hits = nil
 }
 
 func (a *app) finishDelete(confirm bool) {
-	selected:=a.pendingDelete
-	a.pendingDelete=nil
-	a.hits=nil
-	if !confirm || selected==nil {return}
-	err:=project.Delete(a.cfg.Root,*selected)
+	selected := a.pendingDelete
+	a.pendingDelete = nil
+	a.hits = nil
+	if !confirm || selected == nil {
+		return
+	}
+	err := project.Delete(a.cfg.Root, *selected)
 	switch {
-	case errors.Is(err,project.ErrBusy): a.note="项目仍在使用中，请先关闭该项目"
-	case err!=nil: a.note=err.Error()
+	case errors.Is(err, project.ErrBusy):
+		a.note = "项目仍在使用中，请先关闭该项目"
+	case err != nil:
+		a.note = err.Error()
 	default:
-		a.note="已删除项目 "+selected.Name
-		a.board=board{}
-		a.lines=nil
-		a.historyRows=markdownCache{}
+		a.note = "已删除项目 " + selected.Name
+		a.board = board{}
+		a.lines = nil
+		a.historyRows = markdownCache{}
 	}
 	a.list()
 }
 
-func (a *app) deleteDialog(){
-	a.hits=nil
-	w:=min(66,a.w-6)
-	x,y:=(a.w-w)/2,(a.h-11)/2
-	a.fill(x,y,w,11,panel)
-	a.put(x,y,w,strings.Repeat("━",w),red,panel,false)
-	a.put(x+3,y+2,w-6,"永久删除项目？",red,panel,true)
-	a.put(x+3,y+4,w-6,a.pendingDelete.Name,white,panel,true)
-	a.put(x+3,y+6,w-6,"将清除全部会话、题目原件、工作区、报告与数据库。",text,panel,false)
-	a.put(x+3,y+8,14," Esc 取消 ",white,active,true)
-	a.put(x+w-18,y+8,15," Y 永久删除 ",white,red,true)
-	a.hits=[]hit{{x+3,y+8,14,1,func(){a.finishDelete(false)}},{x+w-18,y+8,15,1,func(){a.finishDelete(true)}}}
-	a.footer("仅删除本地项目，保留全局配置。此操作不可撤销。",gold)
+func (a *app) deleteDialog() {
+	a.hits = nil
+	w := min(66, a.w-6)
+	x, y := (a.w-w)/2, (a.h-11)/2
+	a.fill(x, y, w, 11, panel)
+	a.put(x, y, w, strings.Repeat("━", w), red, panel, false)
+	a.put(x+3, y+2, w-6, "永久删除项目？", red, panel, true)
+	a.put(x+3, y+4, w-6, a.pendingDelete.Name, white, panel, true)
+	a.put(x+3, y+6, w-6, "将清除全部会话、题目原件、工作区、报告与数据库。", text, panel, false)
+	a.put(x+3, y+8, 14, " Esc 取消 ", white, active, true)
+	a.put(x+w-18, y+8, 15, " Y 永久删除 ", white, red, true)
+	a.hits = []hit{{x + 3, y + 8, 14, 1, func() { a.finishDelete(false) }}, {x + w - 18, y + 8, 15, 1, func() { a.finishDelete(true) }}}
+	a.footer("仅删除本地项目，保留全局配置。此操作不可撤销。", gold)
 }
 
 func (a *app) dialog() {
@@ -117,7 +125,7 @@ func (a *app) dialog() {
 	a.fill(x, y, w, 12, panel)
 	a.put(x, y, w, strings.Repeat("━", w), brand, panel, false)
 	a.put(x+3, y+2, w-6, "创建"+modeName(a.form), white, panel, true)
-	hint := "打开项目后，将题目发给 Main。"
+	hint := "打开项目后可直接发题，或按 S 选配项目 MCP。"
 	if a.form == "auto" {
 		hint = "创建后选择比赛 MCP 和赛程。"
 	}

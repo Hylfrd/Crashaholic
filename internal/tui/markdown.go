@@ -46,6 +46,10 @@ func (c *markdownCache) render(lines []line, w int) []mdRow {
 	c.lines = slices.Clone(lines)
 	c.rows = nil
 	for _, l := range lines {
+		if l.Label == "简讯" {
+			c.rows = append(c.rows, mdRow{{rw.Truncate("  ↳ "+l.Text, w, "…"), mdMuted}})
+			continue
+		}
 		color := mint
 		switch l.Label {
 		case "你", "输入":

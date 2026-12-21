@@ -216,7 +216,7 @@ func handle(ctx context.Context, r *rt.Runtime, c command) (any, error) {
 		v, changed, err := r.Import(in)
 		return map[string]any{"challenge": v, "changed": changed}, err
 	case "message":
-		return r.Send(c.Session, c.Message)
+		return r.SendFiles(c.Session, c.Message, nil)
 	case "delegate":
 		return r.Delegate(c.Session, c.Role, c.Message)
 	case "stop":

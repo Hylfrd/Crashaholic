@@ -46,6 +46,48 @@ printf '%s:%s:%s' "$(id -u)" "$1" "$line"
 	}
 }
 
+func TestTaskRuntimePrivateDirs(t *testing.T) {
+	base := t.TempDir()
+	// Exercise /tmp even when the normal Go test root is inside /tmp.
+	if strings.HasPrefix(base, "/tmp/") {
+		var err error
+		base, err = os.MkdirTemp("/var/tmp", "ctf-runtime-")
+		check(t, err)
+		defer os.RemoveAll(base)
+	}
+	work := filepath.Join(base, "session")
+	other := filepath.Join(base, "other")
+	check(t, os.Mkdir(work, 0700))
+	check(t, os.Mkdir(other, 0700))
+	run := func(dir, script string) {
+		t.Helper()
+		cmd, err := hostexec.Command(t.Context(), dir, "sh", "-ec", script)
+		check(t, err)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("session runtime: %v: %s", err, out)
+		}
+	}
+	const write = `
+test "$HOME" -ef "$PWD/.home"
+test /tmp -ef "$TMPDIR"
+test ! -w "$PWD/.."
+if [ "$PWD" != "${PWD#/var/tmp/}" ]; then test -w "$PWD"; else test /var/tmp -ef "$PWD/.var-tmp"; fi
+if [ -d "/run/user/$(id -u)" ]; then test "/run/user/$(id -u)" -ef "$XDG_RUNTIME_DIR"; fi
+for d in "$HOME" /tmp "$XDG_RUNTIME_DIR"; do
+    test ! -e "$d/fixture"
+    printf '%s' "$PWD" > "$d/fixture"
+done`
+	run(work, write)
+	run(other, write)
+	run(work, `for d in "$HOME" /tmp "$XDG_RUNTIME_DIR"; do test "$(cat "$d/fixture")" = "$PWD"; done`)
+	check(t, os.Symlink(other, filepath.Join(base, ".run")))
+	cmd, err := hostexec.Command(t.Context(), base, "true")
+	check(t, err)
+	if err = cmd.Run(); err == nil {
+		t.Fatal("accepted a symlink as a runtime directory")
+	}
+}
+
 // Keep the SDK turn alive for tool calls. Completing one solver turn allows
 // the next one to open against the same persistent session.
 func shellFixture(t *testing.T) (*rt.Runtime, agent.LocalTurn, <-chan agent.LocalTurn, chan<- struct{}) {

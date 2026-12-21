@@ -2,6 +2,7 @@ package contest
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -9,10 +10,11 @@ import (
 )
 
 type Tool struct {
-	Name        string         `json:"name"`
-	Description string         `json:"description"`
-	InputSchema map[string]any `json:"inputSchema"`
-	Annotations map[string]any `json:"annotations,omitempty"`
+	Name         string         `json:"name"`
+	Description  string         `json:"description"`
+	InputSchema  map[string]any `json:"inputSchema"`
+	OutputSchema map[string]any `json:"outputSchema,omitempty"`
+	Annotations  map[string]any `json:"annotations,omitempty"`
 }
 
 // Params maps canonical keys (id, flag, request_id) to MCP argument names.
@@ -170,6 +172,12 @@ func (c *Client) Discover(ctx context.Context) (Discovery, error) {
 			return Discovery{}, errors.New("MCP tool count limit")
 		}
 		for _, tool := range result.Tools {
+			if c.token != "" {
+				data, _ := json.Marshal(tool)
+				if strings.Contains(string(data), c.token) {
+					return Discovery{}, errors.New("MCP metadata contained credentials")
+				}
+			}
 			if tool.Name == "" || seen[tool.Name] {
 				return Discovery{}, errors.New("empty or duplicate MCP tool name")
 			}
