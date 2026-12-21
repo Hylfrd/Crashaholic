@@ -20,11 +20,12 @@ import (
 )
 
 type Config struct {
-	URL      string             `json:"url,omitempty" toml:"url,omitempty"`
-	Command  string             `json:"command,omitempty" toml:"command,omitempty"`
-	Args     []string           `json:"args,omitempty" toml:"args,omitempty"`
-	TokenEnv string             `json:"token_env,omitempty" toml:"token_env,omitempty"`
-	Mapping  map[string]Binding `json:"mapping,omitempty" toml:"mapping,omitempty"`
+	FileOrigins []string           `json:"file_origins,omitempty" toml:"file_origins,omitempty"`
+	URL         string             `json:"url,omitempty" toml:"url,omitempty"`
+	Command     string             `json:"command,omitempty" toml:"command,omitempty"`
+	Args        []string           `json:"args,omitempty" toml:"args,omitempty"`
+	TokenEnv    string             `json:"token_env,omitempty" toml:"token_env,omitempty"`
+	Mapping     map[string]Binding `json:"mapping,omitempty" toml:"mapping,omitempty"`
 }
 
 type Client struct {

@@ -19,9 +19,17 @@ func (r *Runtime) Import(in project.Input) (project.Challenge, bool, error) {
 	if in.Source == "" && in.ID == "" {
 		in.Source = "manual"
 	}
+	if err := checkManifest(in); err != nil {
+		return project.Challenge{}, false, err
+	}
 	c, changed, err := r.P.Import(in)
 	if err != nil {
 		return c, false, err
+	}
+	if len(in.Manifest) > 0 {
+		if _, err = r.P.DB.Exec("DELETE FROM material_drafts WHERE server=? AND external_id=?", in.Source, in.ExternalID); err != nil {
+			return c, changed, err
+		}
 	}
 	err = r.intake(c)
 	return c, changed, err
@@ -49,6 +57,19 @@ func (r *Runtime) intake(c project.Challenge) error {
 	var seen int
 	if e := r.P.DB.QueryRow("SELECT count(*) FROM turns WHERE request_key=?", key).Scan(&seen); e != nil || seen > 0 {
 		return e
+	}
+	// A recovered publication may have lost files before its first intake.
+	// Verify the whole snapshot before creating the first reader.
+	if c.ExternalID != "" {
+		in, e := r.P.Input(c.ID)
+		if e == nil {
+			e = checkManifest(in)
+		}
+		if e != nil {
+			r.progress(c.ID, c.Name+" · 原件校验失败，未派发")
+			_, e = r.P.DB.Exec("UPDATE challenge_control SET reason='needs_human',detail='原件校验失败' WHERE challenge_id=? AND reason=''", c.ID)
+			return e
+		}
 	}
 	sessions, err := r.P.Sessions(c.ID)
 	if err != nil {
@@ -82,6 +103,9 @@ func (r *Runtime) intake(c project.Challenge) error {
 			}
 		}
 	}
-	_, err = r.enqueue(s, msg, key)
+	turn, err := r.enqueue(s, msg, key)
+	if err == nil && turn != 0 {
+		r.progress(c.ID, fmt.Sprintf("%s · v%d 已入队", c.Name, c.Version))
+	}
 	return err
 }

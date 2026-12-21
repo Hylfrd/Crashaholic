@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -20,7 +21,7 @@ const autoMainInstructions = `
 - 比赛暂停、未设时间、项目内题目为空，都不妨碍查询目录。无需先解除暂停。查询失败时报告实际调用和错误，不要根据历史报错推断，也不要要求用户代查 ID。
 - discover_contest 只查工具定义；project_status 只查本地项目；inbox 包含历史记录。附件解析错误与目录查询是两件事。
 - 比赛起止时间和服务由用户在 S 设置，按 P 启用赛程或暂停。向 Main 发消息不会启用赛程。切换界面不改变状态，后台重启后项目暂停。即使不能开赛也应完成用户要求的只读查询。
-- 仅查看或挑选时列出候选，不能导入。用户明确要求开始指定题目时才用 contest_import，按逐题结果汇报。external_id 是平台题号，conversation_control 只接受已登记的本地 challenge_id。
+- 仅查看或挑选时列出候选，不能导入。用户指定题目或委托你选题并开始时才用 contest_import，按逐题结果汇报。external_id 是平台题号，conversation_control 只接受已登记的本地 challenge_id。
 `
 
 // Only the project owner gets competition operations. Keep the MCP client
@@ -71,6 +72,7 @@ func (r *Runtime) catalog(ctx context.Context, a args) (any, error) {
 }
 
 type importResult struct {
+	State       string `json:"state"`
 	ExternalID  string `json:"external_id"`
 	LocalID     string `json:"challenge_id,omitempty"`
 	Name        string `json:"name,omitempty"`
@@ -81,6 +83,10 @@ type importResult struct {
 }
 
 func (r *Runtime) importSelected(ctx context.Context, a args) (any, error) {
+	return r.importBatch(ctx, a, nil)
+}
+
+func (r *Runtime) importBatch(ctx context.Context, a args, uploads map[string][]byte) (any, error) {
 	ids := strings.Split(a["external_ids"], ",")
 	if len(ids) > 50 {
 		return nil, errors.New("一次最多登记 50 道题")
@@ -106,23 +112,48 @@ func (r *Runtime) importSelected(ctx context.Context, a args) (any, error) {
 	}
 	defer c.Close()
 	results := make([]importResult, 0, len(ids))
+	var queued, pending, unchanged int
 	for _, id := range ids {
-		result := importResult{ExternalID: id}
+		result := importResult{ExternalID: id, State: "failed"}
 		if ctx.Err() != nil || !r.live(server) {
 			result.Error = "已停止或超时，未导入"
 		} else {
-			entry, err := c.ChallengeByID(ctx, id)
-			if err == nil {
+			entry, err := c.ReadMaterials(ctx, id, uploads)
+			result.Name = entry.Name
+			result.Attachments, result.Hints = len(entry.Attachments), len(entry.Hints)
+			var missing *contest.PendingMaterials
+			switch {
+			case errors.As(err, &missing):
+				if saveErr := r.saveDraft(ctx, server, entry, err.Error()); saveErr != nil {
+					err = saveErr
+				} else {
+					result.State = "pending"
+					pending++
+					r.progress("", entry.Name+" · 未派发 · "+err.Error())
+				}
+			case err == nil:
 				result.LocalID, result.Changed, err = r.importEntry(ctx, server, entry)
+				if err == nil {
+					if result.Changed {
+						result.State = "queued"
+						queued++
+					} else {
+						result.State = "unchanged"
+						unchanged++
+					}
+				}
 			}
 			if err != nil {
 				result.Error = err.Error()
-			} else {
-				result.Name = entry.Name
-				result.Attachments, result.Hints = len(entry.Attachments), len(entry.Hints)
 			}
 		}
+		if result.State == "failed" {
+			r.progress("", id+" · 导入失败 · "+result.Error)
+		}
 		results = append(results, result)
+	}
+	if len(ids) > 1 {
+		r.progress("", fmt.Sprintf("%d 题 · 入队 %d · 待补 %d · 未变 %d · 失败 %d", len(ids), queued, pending, unchanged, len(ids)-queued-pending-unchanged))
 	}
 	return results, nil
 }
@@ -130,7 +161,14 @@ func (r *Runtime) importEntry(ctx context.Context, server string, v contest.Chal
 	if ctx.Err() != nil {
 		return "", false, ctx.Err()
 	}
-	ch, changed, err := r.Import(project.Input{Source: server, ExternalID: v.ID, Name: v.Name, Category: v.Category, Description: v.Description, Attachments: v.Attachments, Hints: v.Hints})
+	if gaps := v.Manifest.Missing(); len(gaps) != 0 {
+		return "", false, &contest.PendingMaterials{Missing: gaps}
+	}
+	b, err := json.Marshal(v.Manifest)
+	if err != nil {
+		return "", false, err
+	}
+	ch, changed, err := r.Import(project.Input{Manifest: b, Source: server, ExternalID: v.ID, Name: v.Name, Category: v.Category, Description: v.Description, Attachments: v.Attachments, Hints: v.Hints})
 	return ch.ID, changed, err
 }
 

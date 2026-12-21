@@ -176,7 +176,7 @@ func memberName(t topic, j int) string {
 	return fmt.Sprintf("Solver %d", n)
 }
 func (a *app) messages(t topic, s session, x, w int) {
-	rows := a.historyRows.render(a.lines, w)
+	rows := a.historyRows.render(a.lines, w, a.expandTools)
 	divider := a.h - 4
 	if a.form == "chat" {
 		divider = a.drawDraft(x, w, memberName(t, a.member))
@@ -199,10 +199,21 @@ func (a *app) messages(t topic, s session, x, w int) {
 		r.draw(a.screen, x, 6+i)
 	}
 	a.rule(x, divider, w)
-	if a.scroll > 0 {
-		a.put(x, divider, w, fmt.Sprintf(" ↑ %d 行 ", a.scroll), gold, ground, false)
-	}
 	if a.form != "chat" && s.ID != "" {
+		left := x
+		if a.progress.actions > 0 {
+			label := " T 展开工具 "
+			if a.expandTools {
+				label = " T 收起工具 "
+			}
+			n := rw.StringWidth(label)
+			a.put(left, divider, n, label, mint, ground, true)
+			a.hits = append(a.hits, hit{left, divider, n, 1, a.toggleTools})
+			left += n
+		}
+		if a.scroll > 0 {
+			a.put(left, divider, w-(left-x)-16, fmt.Sprintf(" ↑ %d 行 ", a.scroll), gold, ground, false)
+		}
 		if a.expandMessages {
 			a.put(x+max(0, w-16), divider, 16, " H 收起会话消息 ", mint, ground, false)
 		} else {

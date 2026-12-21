@@ -22,6 +22,7 @@ func (r *Runtime) mainReads() []tool.CoreTool {
 	}
 	files := []field{{name: "challenge_id"}, choice("area", "source", "shared"), {name: "path"}}
 	return []tool.CoreTool{
+		spec("material_drafts", "分页查看待补材料的平台题，按题号用 contest_import 复查。", paging(), r.draftList),
 		spec("project_status", "项目开关、运行窗口、题目与队列计数。题目详情用 conversation_get。", nil, r.summary),
 		spec("project_usage", "项目或单题累计 Token。", []field{optionalID}, r.usageSummary),
 		spec("conversation_list", "分页列出本地题目、版本及判定，非远端目录。", paging(), r.listConversations),
@@ -49,12 +50,16 @@ func (r *Runtime) summary(args) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	var drafts int64
+	if err = r.P.DB.QueryRow("SELECT count(*) FROM material_drafts WHERE server=?", o.Server).Scan(&drafts); err != nil {
+		return nil, err
+	}
 	var total, running, queued, accepted, delivered, unknown, last int64
 	err = r.P.DB.QueryRow(`SELECT (SELECT count(*) FROM challenges),
  (SELECT count(*) FROM turns WHERE status='running'),(SELECT count(*) FROM turns WHERE status='queued'),
  count(*) FILTER(WHERE status='ACCEPTED'),count(*) FILTER(WHERE status='DELIVERED'),count(*) FILTER(WHERE status='UNKNOWN'),
  (SELECT coalesce(max(id),0) FROM events) FROM current_flags`).Scan(&total, &running, &queued, &accepted, &delivered, &unknown, &last)
-	return map[string]any{"inbox_unread": unread, "platform_watch": watch, "name": r.P.Info.Name, "mode": r.P.Info.Mode, "options": o, "in_window": o.InWindow(r.P.Info.Mode), "conversations": total, "running_turns": running, "queued_turns": queued, "accepted": accepted, "delivered_local": delivered, "unknown": unknown, "latest_event": last}, err
+	return map[string]any{"pending_materials": drafts, "inbox_unread": unread, "platform_watch": watch, "name": r.P.Info.Name, "mode": r.P.Info.Mode, "options": o, "in_window": o.InWindow(r.P.Info.Mode), "conversations": total, "running_turns": running, "queued_turns": queued, "accepted": accepted, "delivered_local": delivered, "unknown": unknown, "latest_event": last}, err
 }
 
 func (r *Runtime) usageSummary(a args) (any, error) {
@@ -167,10 +172,17 @@ func (r *Runtime) feed(a args, query string, params ...any) (any, error) {
 }
 
 func (r *Runtime) listConversations(a args) (any, error) {
-	return r.feed(a, `SELECT c.rowid,json_object('challenge_id',c.id,'name',substr(c.name,1,240),'version',c.version,
+	return r.feed(a, `WITH topics AS (
+ SELECT rowid AS seq,*,coalesce(nullif(lower(trim(category)),''),'未分类') AS grp FROM challenges
+), groups AS (
+ SELECT *,min(seq) OVER (PARTITION BY grp) AS first_seq FROM topics
+), numbered AS (
+ SELECT *,row_number() OVER (ORDER BY first_seq,seq) AS display_number FROM groups
+)
+ SELECT c.seq,json_object('display_number',c.display_number,'challenge_id',c.id,'name',substr(c.name,1,240),'version',c.version,
  'category',substr(c.category,1,80),'source',c.source,'paused',k.paused,'reason',k.reason,'verdict',f.status)
- FROM challenges c LEFT JOIN challenge_control k ON k.challenge_id=c.id
- LEFT JOIN current_flags f ON f.challenge_id=c.id WHERE c.rowid<?`)
+ FROM numbered c LEFT JOIN challenge_control k ON k.challenge_id=c.id
+ LEFT JOIN current_flags f ON f.challenge_id=c.id WHERE c.seq<?`)
 }
 
 func (r *Runtime) sessionList(a args) (any, error) {

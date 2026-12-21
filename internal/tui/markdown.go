@@ -19,9 +19,10 @@ import (
 // Cache only the active viewport's history. Editing a draft or moving the
 // scroll position does not require parsing or wrapping the transcript again.
 type markdownCache struct {
-	width int
-	lines []line
-	rows  []mdRow
+	width    int
+	expanded bool
+	lines    []line
+	rows     []mdRow
 }
 
 type mdSpan struct {
@@ -38,14 +39,31 @@ var (
 	mdCode   = mdBody.Foreground(gold).Background(panel)
 )
 
-func (c *markdownCache) render(lines []line, w int) []mdRow {
-	if c.width == w && slices.Equal(c.lines, lines) {
+func (c *markdownCache) render(lines []line, w int, expanded bool) []mdRow {
+	if c.width == w && c.expanded == expanded && slices.Equal(c.lines, lines) {
 		return c.rows
 	}
 	c.width = w
+	c.expanded = expanded
 	c.lines = slices.Clone(lines)
 	c.rows = nil
-	for _, l := range lines {
+	for i := 0; i < len(lines); i++ {
+		l := lines[i]
+		if l.tool.turn != 0 {
+			end := i + 1
+			for end < len(lines) && lines[end].tool.turn == l.tool.turn {
+				end++
+			}
+			c.rows = append(c.rows, toolRows(lines[i:end], w, expanded)...)
+			i = end - 1
+			continue
+		}
+		if l.Label == "项目进度" {
+			m := mdRenderer{width: w}
+			m.write("  ", mdRow{{"进度  ", mdBody.Foreground(mint)}, {l.Text, mdBody}})
+			c.rows = append(c.rows, m.rows...)
+			continue
+		}
 		if l.Label == "简讯" {
 			c.rows = append(c.rows, mdRow{{rw.Truncate("  ↳ "+l.Text, w, "…"), mdMuted}})
 			continue

@@ -15,13 +15,12 @@ type runTrace struct {
 	startedAt time.Time
 	id        string
 	name      string
-	input     string
 	at        time.Time
 	pending   bool
 }
 
-func (t *runTrace) start(id, name, input string) {
-	t.id, t.name, t.input, t.at, t.pending = id, name, input, time.Now(), true
+func (t *runTrace) start(id, name string) {
+	t.id, t.name, t.at, t.pending = id, name, time.Now(), true
 }
 
 func (t *runTrace) done(id string) {
@@ -110,8 +109,8 @@ func terminalText(ctx context.Context, term *harness.Terminal, tr *runTrace) (st
 	if tr.name == "" {
 		b.WriteString("- **工具调用**: 本次运行还没有发出工具调用就结束了\n")
 	} else if tr.pending {
-		fmt.Fprintf(&b, "- **中断时正在执行的工具**: `%s`（已运行 %s，**未返回结果**）\n\n  ```json\n  %s\n  ```\n",
-			tr.name, roundDur(time.Since(tr.at)), firstLine(tr.input, 300))
+		fmt.Fprintf(&b, "- **中断时正在执行的工具**: `%s`（已运行 %s，**未返回结果**）\n",
+			tr.name, roundDur(time.Since(tr.at)))
 	} else {
 		fmt.Fprintf(&b, "- **中断前最后一个工具**: `%s`（已正常返回）\n", tr.name)
 	}

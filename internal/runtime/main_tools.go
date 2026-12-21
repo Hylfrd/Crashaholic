@@ -32,9 +32,12 @@ func (r *Runtime) mainTools(s project.Session) []tool.CoreTool {
 }
 
 // Only direct user turns can change local materials or conversation switches.
-func (r *Runtime) mainEdits() []tool.CoreTool {
+func (r *Runtime) mainEdits(server, userText string) []tool.CoreTool {
 	out := []tool.CoreTool{
 		spec("conversation_create", "登记用户明确提供的本地新题，返回题号和版本。已排队不表示已经运行。", fields("name", "description", "category"), func(a args) (any, error) {
+			if err := r.checkLocalInput(server, userText, a, nil); err != nil {
+				return nil, err
+			}
 			c, _, err := r.Import(project.Input{Source: "manual", Name: a["name"], Description: a["description"], Category: a["category"]})
 			return c, err
 		}),
@@ -51,15 +54,15 @@ func (r *Runtime) mainEdits() []tool.CoreTool {
 
 // A turn receives one capability snapshot, regardless of how the project
 // was created. Internal reports never acquire the operator's edit tools.
-func (r *Runtime) mainTurnTools(o Options, direct bool) []tool.CoreTool {
+func (r *Runtime) mainTurnTools(o Options, direct bool, userText string) []tool.CoreTool {
 	var out []tool.CoreTool
 	if direct {
-		out = r.mainEdits()
+		out = r.mainEdits(o.Server, userText)
 	}
 	if o.Server != "" {
 		out = append(out, r.mainContestTools()...)
 		if direct {
-			out = append(out, ctxSpec("contest_import", "仅按用户明确指定的平台题号导入，保留材料及平台来源。逐题核对结果。", fields("server", "external_ids"), r.importSelected))
+			out = append(out, ctxSpec("contest_import", "导入用户指定或委托你选定的平台题，external_ids 用逗号分隔。原件不完整时保存草稿，不派发。", fields("server", "external_ids"), r.importSelected))
 		}
 	}
 	return out

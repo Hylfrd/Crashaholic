@@ -4,6 +4,7 @@ package project
 
 import (
 	"database/sql"
+	"encoding/json"
 	"os"
 	"sync"
 )
@@ -25,6 +26,7 @@ type Project struct {
 }
 
 type Input struct {
+	Manifest    json.RawMessage   `json:"manifest,omitempty"`
 	ID          string            `json:"id,omitempty"`
 	Name        string            `json:"name"`
 	ExternalID  string            `json:"external_id,omitempty"`

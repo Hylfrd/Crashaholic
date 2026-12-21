@@ -145,6 +145,7 @@ func (p *preferences) fields(c settings.Config) []preference {
 			}
 			if srv.URL != v {
 				srv.TokenEnv = ""
+				srv.FileOrigins = nil
 			}
 			srv.URL = v
 			c.Servers[profile] = srv
@@ -171,7 +172,18 @@ func (p *preferences) fields(c settings.Config) []preference {
 			}
 			return nil
 		}}
-		return []preference{endpoint, token}
+		origins := preference{label: "附件来源", section: "mcp", value: strings.Join(srv.FileOrigins, " "), hint: "额外允许的 HTTPS 来源，空格分隔", set: func(c *settings.Config, v string) error {
+			items := strings.Fields(v)
+			for _, item := range items {
+				if !contest.ValidFileOrigin(item) {
+					return fmt.Errorf("仅填写 https://域名，可带端口")
+				}
+			}
+			srv.FileOrigins = items
+			c.Servers[profile] = srv
+			return nil
+		}}
+		return []preference{endpoint, token, origins}
 	}
 	return nil
 }

@@ -67,7 +67,7 @@ UPDATE turns SET status='interrupted',result='上次运行中断，未重放原�
 CREATE TABLE IF NOT EXISTS usage(challenge_id TEXT PRIMARY KEY, calls INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS session_models(session_id TEXT PRIMARY KEY REFERENCES sessions(id),profile TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS platform_targets(challenge_id TEXT PRIMARY KEY REFERENCES challenges(id),server TEXT NOT NULL,external_id TEXT NOT NULL,UNIQUE(server,external_id));
-`
+` + activitySchema + draftSchema
 
 func Open(parent context.Context, p *project.Project, c settings.Config, run Runner) (*Runtime, error) {
 	return openRuntime(parent, p, c, run, false)
@@ -162,6 +162,14 @@ func (r *Runtime) execute(ctx context.Context, s project.Session, cfg agent.Conf
 	before, err := r.publication(s)
 	var result string
 	var attemptedPublication bool
+	recordTool := func(a agent.ToolActivity) {
+		if a.Status == "running" && a.Name == "publish_writeup" {
+			attemptedPublication = true
+		}
+		if err := r.recordTool(s, q.preview, a); err != nil {
+			r.mainEvent("storage_error", s, "工具活动保存失败")
+		}
+	}
 	if err == nil {
 		turn := agent.LocalTurn{
 			ID: s.ID, Role: s.Role, WorkDir: s.WorkDir, TranscriptDir: s.TranscriptDir,
@@ -170,12 +178,16 @@ func (r *Runtime) execute(ctx context.Context, s project.Session, cfg agent.Conf
 			Noa: r.Config.Limits.Noa, Tools: r.tools(s), Inbox: r.turnInbox(s, q),
 			CanWait:   func() bool { return r.hasActiveChild(s) },
 			OnHandoff: func(detail string) { q.handoff = detail },
+			OnTool:    recordTool,
 			Emit: func(kind, detail string) {
-				q.preview.observe(kind, detail)
-				if kind == "tool_use" && detail == "publish_writeup" {
-					attemptedPublication = true
-				}
-				if kind == "usage" || kind == "tool_use" {
+				switch kind {
+				case "visible_delta":
+					q.preview.observe(kind, detail)
+				case "tool_use":
+					recordTool(agent.ToolActivity{Name: detail, Status: "running"})
+				case "tool_result":
+					recordTool(agent.ToolActivity{Name: detail, Status: "completed"})
+				case "usage":
 					r.mainEvent(kind, s, detail)
 				}
 			},
@@ -204,6 +216,9 @@ func (r *Runtime) execute(ctx context.Context, s project.Session, cfg agent.Conf
 		} else {
 			result, err = r.runTurn(ctx, cfg, turn, s, q.key, q.profile)
 		}
+	}
+	if err := r.finishTools(q.preview); err != nil {
+		r.mainEvent("storage_error", s, "未完成的工具状态保存失败")
 	}
 	status := "completed"
 	if err != nil {

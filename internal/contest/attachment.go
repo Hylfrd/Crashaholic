@@ -76,13 +76,9 @@ func (c *Client) attachmentContent(ctx context.Context, d Discovery, id, name st
 		if ref, actual := field(meta, "attachment_id", "id"), field(obj, "attachment_id"); ref != "" && actual != "" && ref != actual {
 			return nil, errors.New("附件编号与清单不符")
 		}
-		if content, ok := obj["content"].(string); ok {
-			switch field(obj, "encoding") {
-			case "base64":
-				obj["base64"] = content
-			case "text", "utf-8":
-				obj["text"] = content
-			}
+		normalizeEncoding(obj)
+		if obj["requires_auth"] == false && obj["download_url"] != nil {
+			return obj, nil
 		}
 		if obj["text"] == nil && field(obj, "base64", "data", "content_base64") == "" {
 			return nil, errors.New("平台未提供内联内容，未访问下载链接")
@@ -90,4 +86,21 @@ func (c *Client) attachmentContent(ctx context.Context, d Discovery, id, name st
 		return obj, nil
 	}
 	return nil, errors.New("只有附件引用，平台没有可用的只读附件接口")
+}
+
+func normalizeEncoding(obj map[string]any) {
+	if content, ok := obj["content"].(string); ok {
+		switch field(obj, "encoding") {
+		case "base64":
+			obj["base64"] = content
+		case "text", "utf-8":
+			obj["text"] = content
+		}
+	}
+
+}
+
+func inline(m map[string]any) bool {
+	_, text := m["text"].(string)
+	return text || field(m, "base64", "data", "content_base64") != ""
 }

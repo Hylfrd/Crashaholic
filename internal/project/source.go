@@ -159,6 +159,11 @@ func materialize(dir string, in Input) error {
 	if err := os.WriteFile(filepath.Join(dir, "description.md"), []byte(in.Description), 0600); err != nil {
 		return err
 	}
+	if len(in.Manifest) > 0 {
+		if err := os.WriteFile(filepath.Join(dir, "manifest.json"), in.Manifest, 0600); err != nil {
+			return err
+		}
+	}
 	hints := map[string][]byte{}
 	for i, text := range in.Hints {
 		hints[fmt.Sprintf("%03d.md", i+1)] = []byte(text)
@@ -325,6 +330,11 @@ func (p *Project) Input(id string) (Input, error) {
 		return Input{}, err
 	}
 	in.Description = string(b)
+	if raw, e := root.ReadFile("manifest.json"); e == nil {
+		in.Manifest = raw
+	} else if !errors.Is(e, fs.ErrNotExist) {
+		return Input{}, e
+	}
 	for _, group := range []string{"attachments", "images", "hints"} {
 		entries, err := fs.ReadDir(root.FS(), group)
 		if err != nil {

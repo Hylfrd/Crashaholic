@@ -15,6 +15,9 @@ import (
 // activity carries one session event to the project progress callback.
 type activity struct {
 	Kind, Tool, Detail string
+	CallID, Public     string
+	TextBytes          int
+	Interrupted        bool
 	IsError            bool
 	Usage              *llm.Usage
 }
@@ -82,17 +85,29 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 				continue
 			}
 			flush()
-			toolNames[ev.ToolUse.ID] = ev.ToolUse.Name
-			in := string(ev.ToolUse.Input)
-			lastTool.start(ev.ToolUse.ID, ev.ToolUse.Name, in)
-			rec(activity{Kind: "tool_use", Tool: ev.ToolUse.Name})
+			name, params := researchTarget(ev.ToolUse.Name, ev.ToolUse.Input)
+			toolNames[ev.ToolUse.ID] = name
+			lastTool.start(ev.ToolUse.ID, name)
+			rec(activity{Kind: "tool_use", CallID: ev.ToolUse.ID, Tool: name, Public: publicAction(name, params)})
 		case harness.KindToolResult:
 			if ev.ToolResult == nil {
 				continue
 			}
 			flush()
 			lastTool.done(ev.ToolResult.ToolUseID)
-			rec(activity{Kind: "tool_result", Tool: toolNames[ev.ToolResult.ToolUseID], IsError: ev.ToolResult.IsError})
+			a := activity{Kind: "tool_result", CallID: ev.ToolResult.ToolUseID, Tool: toolNames[ev.ToolResult.ToolUseID], IsError: ev.ToolResult.IsError}
+			for _, block := range ev.ToolResult.Content {
+				if block.Type == llm.BlockText {
+					a.TextBytes += len(block.Text)
+					if !a.IsError && a.Public == "" {
+						a.Public = publicResult(a.Tool, block.Text)
+					}
+					if a.IsError && (ctx.Err() != nil || block.Text == "tool execution interrupted") {
+						a.Interrupted = true
+					}
+				}
+			}
+			rec(a)
 			delete(toolNames, ev.ToolResult.ToolUseID)
 		case harness.KindText:
 			addDelta("text", ev.Text)

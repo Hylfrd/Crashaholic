@@ -15,6 +15,8 @@ type livePreview struct {
 	id, started int64
 	text        []byte
 	tool        string
+	version     int64
+	pending     []pendingTool
 }
 
 func (p *livePreview) observe(kind, detail string) {
@@ -22,7 +24,9 @@ func (p *livePreview) observe(kind, detail string) {
 	defer p.mu.Unlock()
 	switch kind {
 	case "visible_delta":
-		p.tool = ""
+		if len(p.pending) == 0 {
+			p.tool = ""
+		}
 		p.text = append(p.text, detail...)
 		if len(p.text) > 16384 {
 			tail := p.text[len(p.text)-12288:]
@@ -31,17 +35,15 @@ func (p *livePreview) observe(kind, detail string) {
 			}
 			p.text = append([]byte("…"), tail...)
 		}
-	case "tool_use":
-		p.text = p.text[:0]
-		p.tool = detail
-	case "tool_result":
-		if p.tool == detail {
-			p.tool = ""
-		}
 	}
 }
 
 func (r *Runtime) Preview(id string) (turnID, startedMS int64, text, tool string) {
+	turnID, startedMS, text, tool, _ = r.ActivityPreview(id)
+	return
+}
+
+func (r *Runtime) ActivityPreview(id string) (turnID, startedMS int64, text, tool string, version int64) {
 	r.mu.Lock()
 	p := r.active[id].preview
 	r.mu.Unlock()
@@ -49,7 +51,7 @@ func (r *Runtime) Preview(id string) (turnID, startedMS int64, text, tool string
 		return
 	}
 	p.mu.Lock()
-	text, tool = string(p.text), p.tool
+	text, tool, version = string(p.text), p.tool, p.version
 	p.mu.Unlock()
-	return p.id, p.started, agent.RedactResearchText(strings.ToValidUTF8(text, "")), tool
+	return p.id, p.started, agent.RedactResearchText(strings.ToValidUTF8(text, "")), tool, version
 }

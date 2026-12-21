@@ -9,6 +9,9 @@ import (
 type HistoryEntry struct {
 	ID                  int64
 	StartedMS           int64
+	EndedMS             int64
+	ActivityID          int64
+	ActivityVersion     int64
 	Position            int
 	Label, Text, Detail string
 }
@@ -18,11 +21,11 @@ func preview(r *rt.Runtime, id string) HistoryEntry {
 	if id == "" || id == "main" {
 		id = r.P.Info.MainID
 	}
-	turn, started, text, tool := r.Preview(id)
+	turn, started, text, tool, version := r.ActivityPreview(id)
 	if turn == 0 {
 		return HistoryEntry{}
 	}
-	return HistoryEntry{ID: turn, Position: 3, Label: "输出中", Text: text, Detail: tool, StartedMS: started}
+	return HistoryEntry{ID: turn, Position: 3, Label: "输出中", Text: text, Detail: tool, StartedMS: started, ActivityVersion: version}
 }
 
 func history(r *rt.Runtime, id string) ([]HistoryEntry, error) {
@@ -36,7 +39,7 @@ func history(r *rt.Runtime, id string) ([]HistoryEntry, error) {
 	// Include the live request even if a burst of newer queued messages has
 	// pushed it out of the recent window. The DB confirms its status below.
 	live := preview(r, id)
-	rows, err := r.P.DB.Query(historyQuery, id, live.ID, id == r.P.Info.MainID, r.P.Info.Mode == "auto", role)
+	rows, err := r.P.DB.Query(historyQuery, id, live.ID, id == r.P.Info.MainID, r.P.Info.Mode == "auto", id == r.P.Info.MainID, role)
 	if err != nil {
 		return nil, err
 	}
@@ -45,8 +48,11 @@ func history(r *rt.Runtime, id string) ([]HistoryEntry, error) {
 	for rows.Next() {
 		var x HistoryEntry
 		var ts int64
-		if err := rows.Scan(&ts, &x.ID, &x.Position, &x.Label, &x.Text, &x.Detail); err != nil {
+		if err := rows.Scan(&ts, &x.ID, &x.Position, &x.Label, &x.Text, &x.Detail, &x.ActivityID, &x.EndedMS); err != nil {
 			return nil, err
+		}
+		if x.Position == 4 || x.Position == 5 {
+			x.StartedMS = ts
 		}
 		out = append(out, x)
 	}
@@ -76,7 +82,14 @@ WITH recent_ids AS (
  WHERE ? AND (e.kind GLOB 'flag_*' OR e.kind IN ('writeup_ready','mapping_required','mcp_error','delivery_error')
    OR (? AND e.kind IN ('platform_update','platform_error','platform_recovered')))
  ORDER BY e.id DESC LIMIT 20
+), receipts AS (
+ SELECT id,created_ms,detail,challenge_id FROM events
+ WHERE ? AND kind='progress' ORDER BY id DESC LIMIT 100
+), actions AS (
+ SELECT * FROM tool_activity WHERE turn_id IN (SELECT id FROM recent)
+ ORDER BY id DESC LIMIT 100
 )
+SELECT * FROM (
 SELECT queued_ms AS ts, id, 0 AS pos,
  CASE WHEN request_key LIKE 'upload:%' OR request_key LIKE 'user:%' THEN '你'
       WHEN request_key LIKE 'report:%' OR message LIKE '[会话回报，题目 %，成员 %，版本 %，状态 %，以下为数据]%' THEN '会话回报'
@@ -85,10 +98,12 @@ SELECT queued_ms AS ts, id, 0 AS pos,
       WHEN request_key LIKE 'review:%' OR request_key LIKE 'verdict:%' OR request_key LIKE 'return:%' THEN '项目回执'
       WHEN request_key IS NOT NULL THEN '系统'
       WHEN session_id GLOB 'solver-*' OR session_id GLOB 'command-*' THEN '输入'
-      ELSE '你' END AS label, CASE WHEN request_key GLOB 'watch:*' THEN '平台更新摘要' ELSE message END AS body, status AS detail FROM recent
+      ELSE '你' END AS label, CASE WHEN request_key GLOB 'watch:*' THEN '平台更新摘要' ELSE message END AS body, status AS detail, 0 AS activity_id, 0 AS ended FROM recent
 UNION ALL SELECT finished_ms,id,1,CASE WHEN status='completed' THEN ? ELSE '系统' END,
  CASE WHEN status='interrupted' AND (result='' OR instr(lower(result),'context canceled')>0) THEN '上次运行中断，未重放原请求。'
       WHEN status='cancelled' AND (result='' OR instr(lower(result),'context canceled')>0) THEN '本轮已取消，详情见题目状态。'
-      WHEN result='' THEN status ELSE result END, '' FROM recent WHERE finished_ms IS NOT NULL
-UNION ALL SELECT created_ms,id,2,kind,name,detail FROM inbox
-ORDER BY ts,id,pos`
+      WHEN result='' THEN status ELSE result END, '', 0, 0 FROM recent WHERE finished_ms IS NOT NULL
+UNION ALL SELECT created_ms,id,2,kind,name,detail,0,0 FROM inbox
+UNION ALL SELECT created_ms,id,5,'项目回执',detail,challenge_id,id,0 FROM receipts
+UNION ALL SELECT started_ms,turn_id,4,name,summary,status,id,ended_ms FROM actions
+) ORDER BY ts,id,pos=1,pos,activity_id`

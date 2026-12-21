@@ -16,6 +16,7 @@ import (
 )
 
 type Challenge struct {
+	Manifest    Manifest          `json:"manifest"`
 	ID          string            `json:"id"`
 	Name        string            `json:"name"`
 	Category    string            `json:"category,omitempty"`
@@ -148,9 +149,10 @@ func hints(payload any) []string {
 // A detail response may keep its files next to the challenge rather than
 // inside it. Never treat a conflicting manifest as an empty file list.
 type detailEnvelope struct {
-	body  map[string]any
-	files any
-	hints []string
+	manifest Manifest
+	body     map[string]any
+	files    any
+	hints    []string
 }
 
 func detailFields(obj map[string]any, id string) (*detailEnvelope, error) {
@@ -167,27 +169,21 @@ func detailFields(obj map[string]any, id string) (*detailEnvelope, error) {
 		obj = inner
 		parts = append(parts, obj)
 	}
-	out := &detailEnvelope{body: obj}
+	out := &detailEnvelope{body: obj, manifest: Manifest{Environment: environment(parts), Files: []FileState{}}}
 	fileCount := 0
 	for _, part := range parts {
 		if key := field(part, "challenge_id", "problem_id", "task_id"); key != "" && key != id {
 			return nil, errors.New("MCP challenge id mismatch")
 		}
-		for _, k := range []string{"attachments", "files"} {
+		for _, k := range []string{"attachments", "files", "file_list", "attachment_list"} {
 			raw, exists := part[k]
 			if !exists {
 				continue
 			}
 			switch v := raw.(type) {
 			case []any:
-				if len(v) == 0 {
-					continue
-				}
 				fileCount = len(v)
 			case map[string]any:
-				if len(v) == 0 {
-					continue
-				}
 				fileCount = len(v)
 			default:
 				return nil, errors.New("附件清单格式无效")
@@ -196,11 +192,21 @@ func detailFields(obj map[string]any, id string) (*detailEnvelope, error) {
 				return nil, errors.New("题目包含不一致的附件清单")
 			}
 			out.files = raw
+			out.manifest.Known = true
 		}
 		out.hints = mergeHints(out.hints, hints(part))
 	}
 	for _, part := range parts {
-		if n := field(part, "attachment_count", "attachments_count"); n != "" {
+		for _, k := range []string{"has_attachments", "has_files"} {
+			if has, ok := part[k].(bool); ok {
+				if has != (fileCount > 0) {
+					return nil, errors.New("附件清单与平台声明不符")
+				}
+				out.manifest.Known = true
+			}
+		}
+		if n := field(part, "attachment_count", "attachments_count", "file_count", "files_count"); n != "" {
+			out.manifest.Known = true
 			count, err := strconv.Atoi(n)
 			if err != nil || count != fileCount {
 				return nil, errors.New("附件清单与平台声明数量不符")
@@ -219,78 +225,100 @@ func mergeHints(dst, src []string) []string {
 	return dst
 }
 
-// Only materialize inline files. An arbitrary URL supplied by a challenge
-// must never become a credentialed request by this client.
-func (c *Client) attachments(ctx context.Context, d Discovery, id string, raw any) (map[string][]byte, error) {
+// Prefer inline files. A missing reference is recorded separately from a verified file.
+func (c *Client) attachments(ctx context.Context, d Discovery, id string, raw any, manifest *Manifest, uploads map[string][]byte) (map[string][]byte, error) {
 	if raw == nil {
 		return nil, nil
 	}
 	out := map[string][]byte{}
 	total := 0
-	add := func(name string, entry any) error {
-		if !filepath.IsLocal(name) || name == "." || strings.ContainsAny(name, "/\\:\x00") {
-			return errors.New("invalid inline attachment name")
-		}
-		if _, ok := out[name]; ok {
-			return errors.New("duplicate attachment name")
-		}
-		if len(out) >= 128 {
-			return errors.New("附件数量超过限制")
-		}
+	resolve := func(name string, entry any) ([]byte, error) {
 		meta, _ := entry.(map[string]any)
+		data := meta
 		encoded, _ := entry.(string)
-		if data, ok := entry.(map[string]any); ok {
-			if ref := field(data, "challenge_id"); ref != "" && ref != id {
-				return errors.New("附件所属题号不符")
+		if meta != nil {
+			if ref := field(meta, "challenge_id"); ref != "" && ref != id {
+				return nil, errors.New("附件所属题号不符")
 			}
-			if actual := field(data, "filename", "name"); actual != "" && actual != name {
-				return errors.New("附件名称与清单不符")
+			if actual := field(meta, "filename", "file_name", "name"); actual != "" && actual != name {
+				return nil, errors.New("附件名称与清单不符")
 			}
-			if _, inline := data["text"].(string); !inline && field(data, "base64", "data", "content_base64") == "" {
-				if data["inline_readable"] == false {
-					return fmt.Errorf("附件 %q 仅支持外部下载，未导入，请核对材料", name)
+			normalizeEncoding(data)
+			if !inline(data) {
+				if b, ok := uploads[name]; ok {
+					return b, nil
+				}
+				if data["inline_readable"] == false || (data["inline_readable"] == nil && data["download_url"] != nil && data["requires_auth"] == false) {
+					return c.publicFile(ctx, meta, (128<<20)-total)
 				}
 				var err error
 				data, err = c.attachmentContent(ctx, d, id, name, data)
 				if err != nil {
-					return fmt.Errorf("附件 %q: %w", name, err)
+					return nil, err
+				}
+				if !inline(data) {
+					b, err := c.publicFile(ctx, data, (128<<20)-total)
+					if err != nil {
+						return nil, err
+					}
+					return b, verifyAttachment(name, data, b)
 				}
 			}
 			if text, ok := data["text"].(string); ok {
-				total += len(text)
-				if total > 128<<20 {
-					return errors.New("附件总量超过限制")
-				}
-				out[name] = []byte(text)
-				return verifyAttachment(name, meta, out[name])
+				b := []byte(text)
+				return b, verifyAttachment(name, data, b)
 			}
 			encoded = field(data, "base64", "data", "content_base64")
 		}
 		if encoded == "" {
-			return fmt.Errorf("附件 %q 只提供了引用，未提供内联内容", name)
+			return nil, errors.New("只有引用，未提供文件")
 		}
-		content, err := base64.StdEncoding.DecodeString(encoded)
+		b, err := base64.StdEncoding.DecodeString(encoded)
 		if err != nil {
-			return errors.New("invalid inline attachment encoding")
+			return nil, errors.New("附件编码无效")
 		}
-		total += len(content)
+		return b, verifyAttachment(name, data, b)
+	}
+	seen := map[string]bool{}
+	add := func(name string, entry any) error {
+		if !filepath.IsLocal(name) || name == "." || strings.ContainsAny(name, "/\\:\x00\r\n") || len(name) > 255 {
+			return errors.New("附件名称无效")
+		}
+		key := strings.ToLower(name)
+		if seen[key] || len(seen) >= 128 {
+			return errors.New("附件名称重复或清单超限")
+		}
+		seen[key] = true
+		meta, _ := entry.(map[string]any)
+		optional := meta["optional"] == true && meta["required"] != true || meta["required"] == false
+		b, err := resolve(name, entry)
+		total += len(b)
 		if total > 128<<20 {
 			return errors.New("附件总量超过限制")
 		}
-		out[name] = content
-		return verifyAttachment(name, meta, content)
+		if err == nil {
+			err = verifyAttachment(name, meta, b)
+		}
+		if err == nil && len(b) == 0 && field(meta, "size_bytes") != "0" {
+			err = errors.New("附件为空")
+		}
+		if err == nil {
+			out[name] = b
+		}
+		manifest.record(name, optional, out[name], err)
+		return ctx.Err()
 	}
 	switch files := raw.(type) {
 	case []any:
 		for _, entry := range files {
 			file, _ := entry.(map[string]any)
-			if err := add(field(file, "name", "filename"), entry); err != nil {
+			if err := add(field(file, "filename", "file_name", "name"), entry); err != nil {
 				return nil, err
 			}
 		}
 	case map[string]any:
-		for name, entry := range files {
-			if err := add(name, entry); err != nil {
+		for _, name := range slices.Sorted(maps.Keys(files)) {
+			if err := add(name, files[name]); err != nil {
 				return nil, err
 			}
 		}
@@ -332,6 +360,11 @@ func (c *Client) VerifyTarget(ctx context.Context, id, name string) error {
 // ChallengeByID reads one explicitly chosen challenge. Never turn a catalog
 // listing into an implicit batch of local work.
 func (c *Client) ChallengeByID(ctx context.Context, id string) (Challenge, error) {
+	return c.ReadMaterials(ctx, id, nil)
+}
+
+// ReadMaterials only accepts the user's in-memory files; names never open paths.
+func (c *Client) ReadMaterials(ctx context.Context, id string, uploads map[string][]byte) (Challenge, error) {
 	var item Challenge
 	d, err := c.bindings(ctx)
 	if err != nil {
@@ -358,13 +391,20 @@ func (c *Client) ChallengeByID(ctx context.Context, id string) (Challenge, error
 		return item, errors.New("MCP challenge id mismatch")
 	}
 	item = Challenge{ID: id, Name: field(obj, "name", "title"), Category: field(obj, "category_name", "category", "type"), Description: field(obj, "description", "statement", "body")}
+	item.Manifest = detail.manifest
 	item.Hints = detail.hints
 	if strings.TrimSpace(item.Name) == "" {
 		return item, errors.New("MCP challenge missing name")
 	}
-	item.Attachments, err = c.attachments(ctx, d, id, detail.files)
+	item.Attachments, err = c.attachments(ctx, d, id, detail.files, &item.Manifest, uploads)
 	if err != nil {
 		return item, err
+	}
+	if missing := item.Manifest.Missing(); len(missing) > 0 {
+		return item, &PendingMaterials{Missing: missing}
+	}
+	if strings.TrimSpace(item.Description) == "" && len(item.Attachments) == 0 {
+		return item, errors.New("平台未提供题面或附件")
 	}
 	if _, ok := d.Mapping["hints"]; ok {
 		data, err := c.call(ctx, d, "hints", args)

@@ -263,6 +263,7 @@ func (r *Runtime) finished(s project.Session, q pendingTurn, status, result stri
 		if n == 0 {
 			return r.mainEvent("child_result", s, summary)
 		}
+		r.progress(current.ID, current.Name+" · 已暂停，等待补充信息")
 		if err = r.mainEvent("challenge_needs_human", s, summary); err != nil {
 			return err
 		}
@@ -279,6 +280,7 @@ func (r *Runtime) finished(s project.Session, q pendingTurn, status, result stri
 			if err != nil {
 				return err
 			}
+			r.progress(current.ID, current.Name+" · 本轮未完成（"+status+"）")
 			r.mainEvent("member_report", s, summary)
 			_, err = r.enqueue(main, summary+"\n请核对本题进度并说明原因。不要原样重试或重放未确认的操作。", fmt.Sprintf("report:%d", q.id))
 			return err

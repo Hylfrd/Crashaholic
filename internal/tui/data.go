@@ -45,7 +45,10 @@ type session struct {
 	Pending         int
 }
 
-type line struct{ Label, Text string }
+type line struct {
+	Label, Text string
+	tool        toolActivity
+}
 
 type backend struct {
 	client service.Client
@@ -157,7 +160,7 @@ func (b *backend) history(id, profile string, board board, expanded bool) ([]lin
 	out, progress := renderHistory(rows, role, board, expanded)
 	if progress.queued > 0 {
 		if _, err := b.cfg.WithSessionModel(role, profile).Model(role); err != nil {
-			out = append(out, line{"系统", "消息已排队，" + err.Error()})
+			out = append(out, line{Label: "系统", Text: "消息已排队，" + err.Error()})
 		}
 	}
 	return out, progress, nil
@@ -169,19 +172,32 @@ func renderHistory(rows []service.HistoryEntry, role string, board board, expand
 	var progress turnProgress
 	for _, row := range rows {
 		key, pos, detail := row.ID, row.Position, row.Detail
-		x := line{row.Label, row.Text}
+		x := line{Label: row.Label, Text: row.Text}
 		if pos == 3 {
 			progress.update(row)
 			continue
+		}
+		if pos == 4 {
+			if folded[key] {
+				continue
+			}
+			progress.actions++
+			x.tool = toolActivity{turn: key, state: detail, elapsed: toolDuration(row)}
+		}
+		if pos == 5 {
+			// These are actual dispatch/attachment receipts, not model replies
+			// or the internal receipt-review instruction at position zero.
+			x.Label = "项目进度"
 		}
 		if pos == 2 {
 			x = inboxLine(x.Label, x.Text, detail)
 		}
 		if !expanded && pos == 0 && x.Label == "项目回执" {
-			x = line{"简讯", "来自项目的回执通知"}
+			x = line{Label: "简讯", Text: "来自项目的回执通知"}
+			folded[key] = role == "main"
 		}
 		if !expanded && pos == 0 && (x.Label == "会话消息" || x.Label == "会话回报" || x.Label == "会话委派") {
-			x = line{"简讯", board.notice(x)}
+			x = line{Label: "简讯", Text: board.notice(x)}
 			// Hide only the matching successful Main acknowledgement. User
 			// replies and errors can interleave with multiple background turns.
 			folded[key] = role == "main"
@@ -247,26 +263,26 @@ func displayRole(role string) string {
 func inboxLine(kind, name, detail string) line {
 	switch kind {
 	case "platform_update":
-		return line{"平台动态", detail}
+		return line{Label: "平台动态", Text: detail}
 	case "platform_error":
-		return line{"平台检查异常", detail}
+		return line{Label: "平台检查异常", Text: detail}
 	case "platform_recovered":
-		return line{"平台检查恢复", detail}
+		return line{Label: "平台检查恢复", Text: detail}
 	case "flag_found":
-		return line{"Flag", name + "  " + detail}
+		return line{Label: "Flag", Text: name + "  " + detail}
 	case "writeup_ready":
-		return line{"Writeup", name + "  报告已发布"}
+		return line{Label: "Writeup", Text: name + "  报告已发布"}
 	case "flag_delivered":
-		return line{"Main", name + "  已交付本地，未确认平台判定"}
+		return line{Label: "Main", Text: name + "  已交付本地，未确认平台判定"}
 	case "flag_submitting":
-		return line{"Main", name + "  正在提交"}
+		return line{Label: "Main", Text: name + "  正在提交"}
 	case "flag_accepted":
-		return line{"Main", name + "  已通过"}
+		return line{Label: "Main", Text: name + "  已通过"}
 	case "flag_rejected":
-		return line{"Main", name + "  未通过"}
+		return line{Label: "Main", Text: name + "  未通过"}
 	case "flag_unknown":
-		return line{"Main", name + "  提交结果未知，未重复提交"}
+		return line{Label: "Main", Text: name + "  提交结果未知，未重复提交"}
 	default:
-		return line{"系统", kind + "  " + detail}
+		return line{Label: "系统", Text: kind + "  " + detail}
 	}
 }

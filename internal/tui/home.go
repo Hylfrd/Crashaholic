@@ -207,18 +207,13 @@ func (a *app) deleteDialog() {
 
 func (a *app) dialog() {
 	w := min(62, a.w-6)
-	x, y := (a.w-w)/2, (a.h-12)/2
-	a.fill(x, y, w, 12, panel)
+	x, y := (a.w-w)/2, (a.h-10)/2
+	a.fill(x, y, w, 10, panel)
 	a.put(x, y, w, strings.Repeat("━", w), brand, panel, false)
 	a.put(x+3, y+2, w-6, "创建"+modeName(a.form), white, panel, true)
-	hint := "创建后即可给 Main 发消息。"
-	if a.form == "auto" {
-		hint = "创建后设置比赛 MCP 与赛程，按 P 启用。"
-	}
-	a.put(x+3, y+4, w-6, hint, text, panel, false)
-	a.put(x+3, y+6, w-6, "项目名称", mint, panel, true)
-	a.put(x+3, y+7, 2, "›", mint, panel, true)
-	a.input(x+5, y+7, w-8)
-	a.put(x+3, y+8, w-6, strings.Repeat("─", w-6), edge, panel, false)
-	a.put(x+3, y+10, w-6, "Enter 创建并打开    Esc 取消", text, panel, false)
+	a.put(x+3, y+4, w-6, "项目名称", mint, panel, true)
+	a.put(x+3, y+5, 2, "›", mint, panel, true)
+	a.input(x+5, y+5, w-8)
+	a.put(x+3, y+6, w-6, strings.Repeat("─", w-6), edge, panel, false)
+	a.put(x+3, y+8, w-6, "Enter 创建并打开    Esc 取消", text, panel, false)
 }

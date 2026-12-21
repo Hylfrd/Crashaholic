@@ -30,7 +30,15 @@ type LocalTurn struct {
 	CanWait                func() bool
 	PreserveObjective      bool
 	OnHandoff              func(string)
+	OnTool                 func(ToolActivity)
 	Emit                   func(kind, detail string)
+}
+
+// CallID is an opaque, turn-local correlation key. Never display or persist
+// it, tool arguments, result text, or private reasoning in activity records.
+type ToolActivity struct {
+	CallID, Name, Status, Summary string
+	TextBytes                     int
 }
 
 // RunLocal keeps the model history separate from the session's private files.
@@ -124,7 +132,18 @@ func RunLocal(ctx context.Context, cfg Config, req LocalTurn) (string, error) {
 			opts.Tools[i] = &mailTool{CoreTool: t, mail: mail}
 		}
 	}
-	text, err := runSession(ctx, opts, req.Message, research, req.progress)
+	// Do not take arbitrary model-provided names into the activity stream.
+	// Deferred MCP aliases are supplied separately in the host tool catalog.
+	names := make(map[string]bool, len(opts.Tools))
+	for _, t := range opts.Tools {
+		names[t.Name()] = true
+	}
+	text, err := runSession(ctx, opts, req.Message, research, func(a activity) {
+		if a.Tool != "" && !names[a.Tool] && !(strings.HasPrefix(a.Tool, "mcp__") && strings.Contains(req.Prompt, "\n"+a.Tool+"\n")) {
+			a.Tool = "unknown_tool"
+		}
+		req.progress(a)
+	})
 	if research != nil && req.OnHandoff != nil {
 		research.mu.Lock()
 		status, detail := research.state.Status, research.handoff
@@ -139,6 +158,21 @@ func RunLocal(ctx context.Context, cfg Config, req LocalTurn) (string, error) {
 // Keep raw tool arguments, file contents and hidden reasoning out of the
 // shared activity feed. Detailed tool records belong to the private session.
 func (r LocalTurn) progress(a activity) {
+	if r.OnTool != nil && (a.Kind == "tool_use" || a.Kind == "tool_result") {
+		status := "running"
+		if a.Kind == "tool_result" {
+			switch {
+			case a.Interrupted:
+				status = "interrupted"
+			case a.IsError:
+				status = "failed"
+			default:
+				status = "completed"
+			}
+		}
+		r.OnTool(ToolActivity{CallID: a.CallID, Name: a.Tool, Status: status, TextBytes: a.TextBytes, Summary: a.Public})
+		return
+	}
 	if r.Emit == nil {
 		return
 	}

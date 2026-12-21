@@ -78,7 +78,7 @@ func (r *Runtime) projectTools(ctx context.Context, s project.Session, turn *age
 	interactive := userTurn(key)
 	if r.P.Info.Mode == "manual" && interactive && o.InWindow("manual") && d.Mapping["submit"].Tool != "" {
 		turn.Tools = append(turn.Tools, r.platformLink(o.Server, c))
-		turn.Prompt += "\n本项目已接入平台提交服务。用户委托从该平台选题并完成交付时，逐题登记后用 link_platform_challenge 核对并关联平台题号，确认关联结果，不能只登记本地标题。关联后交付系统自动核验该题后续候选。纯本地题目不关联。旧的本地 DELIVERED 候选仅在用户要求提交该笔时附上 flag_id。DELIVERED 仅指本地交付，不代表平台已通过。"
+		turn.Prompt += "\n本项目已接入平台提交服务。平台新题只走 contest_import。link_platform_challenge 仅用于用户明确要求关联的已有题目，不获取材料、不能用于补件。关联后交付系统自动核验该题后续候选。纯本地题目不关联。旧的本地 DELIVERED 候选仅在用户要求提交该笔时附上 flag_id。DELIVERED 仅指本地交付，不代表平台已通过。"
 	}
 	var mutations mutationGuard
 	available := map[string]string{}

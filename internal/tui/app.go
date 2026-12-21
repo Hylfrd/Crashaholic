@@ -16,6 +16,7 @@ import (
 type app struct {
 	historyRows                    markdownCache
 	expandMessages                 bool
+	expandTools                    bool
 	disconnected                   bool
 	panelOptions                   *projectPanel
 	modelMenu                      *sessionMenu
@@ -102,6 +103,10 @@ func Run(ctx context.Context, cfg settings.Config) error {
 			if entry.ID != a.progress.id {
 				// A new turn's origin must be checked before showing any text.
 				a.refresh()
+			} else if entry.ActivityVersion != a.progress.activityVersion {
+				// A short call may start and finish between preview polls.
+				// Refresh just the selected history, not every project state.
+				a.read()
 			} else if !a.progress.update(entry) {
 				continue
 			}
@@ -211,6 +216,7 @@ func (a *app) open(name string) {
 	a.selected, a.member, a.scroll = 0, 0, 0
 	a.board = board{}
 	a.expandMessages = false
+	a.expandTools = false
 	a.lines = nil
 	a.refresh()
 	if len(a.board.Topics) == 0 {
@@ -505,6 +511,14 @@ func (a *app) key(e *tcell.EventKey) {
 		a.expandMessages = !a.expandMessages
 		a.scroll = 0
 		a.read()
+	case (r == 't' || r == 'T') && s.ID != "":
+		a.toggleTools()
+	case k == tcell.KeyPgUp && s.ID != "":
+		a.scroll += max(1, a.h-12)
+	case k == tcell.KeyPgDn && s.ID != "":
+		a.scroll = max(0, a.scroll-max(1, a.h-12))
+	case k == tcell.KeyEnd && s.ID != "":
+		a.scroll = 0
 	case r == 'l' && s.ID != "":
 		a.openModels(s)
 	case k == tcell.KeyRight || k == tcell.KeyTab:

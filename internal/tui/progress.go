@@ -9,20 +9,23 @@ import (
 )
 
 type turnProgress struct {
-	id, startedMS int64
-	queued        int
-	folded        bool
-	text, tool    string
+	id, startedMS   int64
+	activityVersion int64
+	actions         int
+	queued          int
+	folded          bool
+	text, tool      string
 }
 
 func (p *turnProgress) update(row service.HistoryEntry) bool {
 	if p.folded || p.id == 0 || row.Position != 3 || row.ID != p.id || row.StartedMS != p.startedMS {
 		return false
 	}
-	if p.text == row.Text && p.tool == row.Detail {
+	if p.text == row.Text && p.tool == row.Detail && p.activityVersion == row.ActivityVersion {
 		return false
 	}
 	p.text, p.tool = row.Text, row.Detail
+	p.activityVersion = row.ActivityVersion
 	return true
 }
 
