@@ -29,7 +29,7 @@ func TestMainReceivesFlagBeforeWriteup(t *testing.T) {
 		case <-ctx.Done():
 			return "", ctx.Err()
 		}
-		if turn.Role == "solver" {
+		if turn.Role == "solver" || turn.Role == "writeup" {
 			<-ctx.Done()
 		}
 		return "", ctx.Err()

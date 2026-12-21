@@ -26,6 +26,10 @@ type LocalTurn struct {
 	MaxTurns               int
 	MaxDuration            time.Duration
 	Noa                    bool
+	Inbox                  *TurnInbox
+	CanWait                func() bool
+	PreserveObjective      bool
+	OnHandoff              func(string)
 	Emit                   func(kind, detail string)
 }
 
@@ -74,8 +78,9 @@ func RunLocal(ctx context.Context, cfg Config, req LocalTurn) (string, error) {
 	if err := f.Close(); err != nil {
 		return "", err
 	}
+	mail := newLiveMail(req.Inbox)
 	opts := agentcore.Options{
-		Provider:     meterProvider(ctx, provider),
+		Provider:     meterProvider(ctx, provider, mail),
 		SystemPrompt: []string{req.Prompt},
 		// A nil list makes norma inject its built-in tools (including shell).
 		// Only project-supplied callbacks and local research helpers may run.
@@ -101,12 +106,34 @@ func RunLocal(ctx context.Context, cfg Config, req LocalTurn) (string, error) {
 			return "", err
 		}
 	}
-	research, err := attachCTFResearch(ctx, &opts, req.Role, req.Message, req.MaxTurns)
+	seed := req.Message
+	if req.PreserveObjective {
+		seed = ""
+	}
+	research, err := attachCTFResearch(ctx, &opts, req.Role, seed, req.MaxTurns)
 	if err != nil {
 		return "", err
 	}
 	enableToolCompaction(&opts)
-	return runSession(ctx, opts, req.Message, research, req.progress)
+	if research != nil {
+		research.canWait = req.CanWait
+		research.preserveObjective = req.PreserveObjective
+	}
+	if mail != nil {
+		for i, t := range opts.Tools {
+			opts.Tools[i] = &mailTool{CoreTool: t, mail: mail}
+		}
+	}
+	text, err := runSession(ctx, opts, req.Message, research, req.progress)
+	if research != nil && req.OnHandoff != nil {
+		research.mu.Lock()
+		status, detail := research.state.Status, research.handoff
+		research.mu.Unlock()
+		if detail != "" && (status == "completed" || status == "blocked") {
+			req.OnHandoff(detail)
+		}
+	}
+	return text, err
 }
 
 // Keep raw tool arguments, file contents and hidden reasoning out of the
@@ -116,6 +143,8 @@ func (r LocalTurn) progress(a activity) {
 		return
 	}
 	switch a.Kind {
+	case "visible_delta":
+		r.Emit(a.Kind, a.Detail)
 	case "tool_use", "tool_result":
 		r.Emit(a.Kind, a.Tool)
 	case "usage":

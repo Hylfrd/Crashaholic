@@ -1,0 +1,100 @@
+package service
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/internal/project"
+	rt "github.com/Autumn-27/artex/internal/runtime"
+	"github.com/Autumn-27/artex/internal/settings"
+)
+
+// A paused scheduled project can still receive Main messages. Read it from
+// a second client while an attached first client is waiting for its reply.
+func TestLiveMainAcrossClients(t *testing.T) {
+	root := t.TempDir()
+	cfg, err := settings.Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Models["default"] = settings.Model{Provider: "openai", Name: "local-fixture"}
+	db, err := project.Create(root, "fixture", "auto")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	entered := make(chan agent.LocalTurn, 1)
+	finish := make(chan struct{})
+	r, err := rt.OpenPaused(t.Context(), db, cfg, func(ctx context.Context, _ agent.Config, turn agent.LocalTurn) (string, error) {
+		turn.Emit("visible_delta", "partial")
+		entered <- turn
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-finish:
+			return "final", nil
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	h := host{ctx: t.Context(), root: root, projects: map[string]*resident{db.Info.ID: {r: r, info: db.Info}}}
+	path := filepath.Join(root, "doc.txt")
+	if err := os.WriteFile(path, []byte("fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	id, err := handle(t.Context(), r, Command{Op: "message", Files: []string{path}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case turn := <-entered:
+		if !strings.Contains(turn.Message, "doc.txt") {
+			t.Fatalf("attachment missing: %q", turn.Message)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Main did not start")
+	}
+	if err = h.remove(db.Info.ID); err == nil {
+		t.Fatal("deleted a project with a live client turn")
+	}
+	for range 32 {
+		if _, err := r.Send("main", "backlog"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	get := func(action string) any {
+		t.Helper()
+		v, err := h.handle(Request{Project: db.Info.ID, Action: action, Command: Command{Session: "main"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	live := get("preview").(HistoryEntry)
+	if live.ID != id || live.StartedMS == 0 || live.Position != 3 || live.Text != "partial" {
+		t.Fatalf("unexpected preview: %+v", live)
+	}
+	rows := get("history").([]HistoryEntry)
+	if len(rows) < 2 || rows[0].StartedMS != live.StartedMS || rows[len(rows)-1] != live {
+		t.Fatalf("missing running turn or preview: %+v", rows)
+	}
+	close(finish)
+	deadline := time.Now().Add(5 * time.Second)
+	for get("preview").(HistoryEntry).ID != 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("preview persisted past completion")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	var result string
+	if err = db.DB.QueryRow("SELECT result FROM turns WHERE id=?", id).Scan(&result); err != nil || result != "final" {
+		t.Fatalf("unexpected persisted reply: %q %v", result, err)
+	}
+}

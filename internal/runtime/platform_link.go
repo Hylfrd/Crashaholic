@@ -39,7 +39,7 @@ func (r *Runtime) platformLink(server string, client *contest.Client) tool.CoreT
 		if err != nil {
 			return nil, err
 		}
-		if o.Server != server || !o.live() || r.P.Info.Mode != "manual" {
+		if o.Server != server || !o.connectedWindow(r.P.Info.Mode) || r.P.Info.Mode != "manual" {
 			return nil, errors.New("项目已暂停或来源已变更")
 		}
 		tx, err := r.P.DB.BeginTx(ctx, nil)
@@ -61,7 +61,7 @@ func (r *Runtime) platformLink(server string, client *contest.Client) tool.CoreT
 			return "已关联，未重新提交", nil
 		}
 		if flag != a["flag_id"] || (flag != "" && status != "DELIVERED") {
-			return nil, errors.New("请用 project_status 核对当前交付；只能指定现有 DELIVERED 记录进行首次核验")
+			return nil, errors.New("请用 conversation_get 核对当前交付；只能指定现有 DELIVERED 记录进行首次核验")
 		}
 		if _, err = tx.ExecContext(ctx, "INSERT INTO platform_targets(challenge_id,server,external_id) VALUES(?,?,?)", id, server, external); err != nil {
 			return nil, errors.New("无法关联，请检查平台题号是否已绑定其他本地题目")

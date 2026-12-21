@@ -57,7 +57,10 @@ func previewPackage(a *app, path string) error {
 		if e.Server != nil {
 			detail = e.Server.Command + " " + e.Server.URL + " · " + detail
 		}
-		rows = append(rows, e.Kind+"  "+e.Name+"   "+strings.Join(e.Roles, ",")+"   "+detail)
+		if e.Guide != nil {
+			detail = "教学 " + e.Guide.Name + " · " + detail
+		}
+		rows = append(rows, e.Kind+"  "+e.Name+"   "+detail)
 	}
 	a.showEdit(preference{label: "预览 · 选「导入」保存，选择条目查看详情", value: rows[0], options: rows, submit: func(a *app, v string) error {
 		if v == rows[0] {
@@ -85,12 +88,13 @@ type toolInput struct {
 
 func (a *app) editTool(p settings.Package, old *settings.Extension, kind string) {
 	var id, detail, entry, args, token, exposure string
-	roles := "triage,command,solver"
+	var guide string
 	python := "python3"
 	if old != nil {
-		roles = strings.Join(old.Roles, ",")
+
 		id, detail, entry = old.Name, old.Description, old.Path
 		if c := old.Capability; c != nil {
+			guide = c.Guide
 			entry = strings.Join(c.Commands, ",")
 			if kind == "Python" {
 				python = c.Python
@@ -98,6 +102,8 @@ func (a *app) editTool(p settings.Package, old *settings.Extension, kind string)
 			}
 		}
 		if s := old.Server; s != nil {
+			guide = s.Guide
+			detail = strings.Join(s.Allow, ",")
 			token, exposure, entry = s.TokenEnv, s.Exposure, s.URL
 			if s.Command != "" {
 				entry = s.Command
@@ -131,12 +137,14 @@ func (a *app) editTool(p settings.Package, old *settings.Extension, kind string)
 			fields = append(fields, toolInput{"解释器", "使用 Python 3.11 以上的解释器名或绝对路径", &python})
 		}
 	}
-	fields = append(fields, toolInput{"角色", "英文逗号分隔 main,triage,command,solver,writeup", &roles})
+	if kind != "Skill" {
+		fields = append(fields, toolInput{"绑定教学 SKILL.md", "填写绝对路径；留空时根据入口和用途自动生成", &guide})
+	}
 	var step func(int)
 	step = func(i int) {
 		f := fields[i]
 		a.showEdit(preference{label: fmt.Sprintf("%s · %d/%d   %s", kind, i+1, len(fields), f.label), hint: f.hint, value: *f.value, submit: func(a *app, v string) error {
-			if f.value != &args && f.value != &token && v == "" {
+			if f.value != &args && f.value != &token && f.value != &guide && v == "" {
 				return errors.New("此项不能为空")
 			}
 			if f.value == &args && v != "" {
@@ -150,13 +158,13 @@ func (a *app) editTool(p settings.Package, old *settings.Extension, kind string)
 				step(i + 1)
 				return nil
 			}
-			selected := splitList(roles)
+
 			return a.saveToolRow(p, old, func(next *settings.Package) {
 				switch kind {
 				case "Skill":
-					next.Skills = append(next.Skills, settings.SkillRef{Path: entry, Roles: selected})
+					next.Skills = append(next.Skills, settings.SkillRef{Path: entry})
 				case "MCP":
-					srv := toolmcp.Server{Name: id, TokenEnv: token, Exposure: exposure, Roles: selected, Allow: splitList(detail)}
+					srv := toolmcp.Server{Name: id, TokenEnv: token, Exposure: exposure, Guide: guide, Allow: splitList(detail)}
 					if strings.HasPrefix(entry, "http://") || strings.HasPrefix(entry, "https://") {
 						srv.URL = entry
 					} else {
@@ -167,10 +175,10 @@ func (a *app) editTool(p settings.Package, old *settings.Extension, kind string)
 					}
 					next.Servers = append(next.Servers, srv)
 				default:
-					c := settings.Capability{ID: id, Summary: detail, Roles: selected}
+					c := settings.Capability{ID: id, Summary: detail, Guide: guide}
 					if kind == "Python" {
 						c.Python = python
-						c.Modules = splitList(entry)
+						c.Modules = []string{entry}
 					} else {
 						c.Commands = []string{entry}
 					}
@@ -227,7 +235,7 @@ func (a *app) checkTools(e *settings.Extension) {
 		return
 	}
 	if e != nil && e.Skill != nil {
-		a.showEdit(preference{label: "Skill 正文预览 · Esc 关闭", options: strings.Split(e.Skill.Instructions, "\n"), submit: func(*app, string) error { return nil }})
+		a.openGuide(e, "")
 		return
 	}
 	ctx, cancel := context.WithTimeout(a.ctx, 10*time.Second)

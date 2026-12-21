@@ -17,12 +17,12 @@ func (r *Runtime) sourceTool(files []project.Upload, batch string) tool.CoreTool
 		{name: "challenge_id"},
 		{name: "append_description", optional: true, description: "追加到题面末尾的用户原文"},
 		{name: "hint", optional: true, description: "用户新增的提示"},
-		{name: "expected_version", optional: true, min: 1, max: 1<<53 - 1, description: "project_status 中的材料版本。替换同名文件时必填"},
+		{name: "expected_version", optional: true, min: 1, max: 1<<53 - 1, description: "conversation_get 中的材料版本。替换同名文件时必填"},
 	}
 	if len(files) > 0 {
 		params = append(params, field{name: "upload", optional: true, description: "本条消息中的一个完整附件名，或 * 表示本条消息全部附件。省略则不导入附件"})
 	}
-	return spec("update_source", "按用户明确要求补充已有手动题目材料，保留历史版本。仅在用户明确要求替换同名文件时指定 expected_version。", params, func(a args) (any, error) {
+	return spec("conversation_update", "按用户明确要求补充已有本地题目材料，保留历史版本。仅在用户明确要求替换同名文件时指定 expected_version。", params, func(a args) (any, error) {
 		c, err := r.updateSource(a, files)
 		if err == nil && batch != "" && a["upload"] != "" && (a["upload"] == "*" || len(files) == 1) {
 			main, e := r.P.Session(r.P.Info.MainID)
@@ -41,9 +41,6 @@ func (r *Runtime) sourceTool(files []project.Upload, batch string) tool.CoreTool
 // Only this turn's staged bytes are eligible. A file name never opens a path.
 func (r *Runtime) updateSource(a args, files []project.Upload) (project.Challenge, error) {
 	var c project.Challenge
-	if r.P.Info.Mode != "manual" {
-		return c, errors.New("自动题目仅由比赛接口更新")
-	}
 	text, hint, upload := a["append_description"], a["hint"], a["upload"]
 	if strings.TrimSpace(text) == "" && strings.TrimSpace(hint) == "" && upload == "" {
 		return c, errors.New("请指定要补充的材料")
@@ -53,6 +50,9 @@ func (r *Runtime) updateSource(a args, files []project.Upload) (project.Challeng
 	c, e := r.P.Challenge(a["challenge_id"])
 	if e != nil {
 		return c, e
+	}
+	if c.Source != "manual" || (r.P.Info.Mode == "auto" && c.ExternalID != "") {
+		return c, errors.New("平台原件由比赛接口维护，不可在本地覆盖")
 	}
 	version := a["expected_version"]
 	if version != "" && version != strconv.Itoa(c.Version) {

@@ -96,6 +96,7 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 			delete(toolNames, ev.ToolResult.ToolUseID)
 		case harness.KindText:
 			addDelta("text", ev.Text)
+			rec(activity{Kind: "visible_delta", Detail: ev.Text})
 		case harness.KindThinking:
 			addDelta("thinking", ev.Text)
 		case harness.KindUsage:

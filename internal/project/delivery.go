@@ -57,6 +57,14 @@ func (p *Project) CurrentFlags() ([]Flag, error) {
 	return p.readFlags("SELECT * FROM current_flags ORDER BY challenge_id")
 }
 
+// Only receipts already in flight survive a revision change. These rows
+// remain queryable but never drive a new submission, report or handoff.
+func (p *Project) DeliveryFlags() ([]Flag, error) {
+	return p.readFlags(`SELECT * FROM current_flags UNION ALL
+ SELECT * FROM flags WHERE status IN ('SUBMITTING','UNKNOWN')
+ AND id NOT IN (SELECT id FROM current_flags) ORDER BY challenge_id`)
+}
+
 func (p *Project) readFlags(query string) ([]Flag, error) {
 	rows, err := p.DB.Query(query)
 	if err != nil {
@@ -88,9 +96,23 @@ func (p *Project) ReportFlag(sessionID, value string) (Flag, bool, error) {
 	}
 	defer tx.Rollback()
 	var cid string
-	var version int
-	if err = tx.QueryRow("SELECT challenge_id,version FROM sessions WHERE id=? AND role='solver'", sessionID).Scan(&cid, &version); err != nil {
+	var version, current int
+	if err = tx.QueryRow("SELECT c.id,s.version,c.version FROM sessions s JOIN challenges c ON c.id=s.challenge_id WHERE s.id=? AND s.role='solver'", sessionID).Scan(&cid, &version, &current); err != nil {
 		return f, false, err
+	}
+	if version != current {
+		return f, false, fmt.Errorf("材料已换版：本会话 v%d，当前 v%d，未登记旧版结果", version, current)
+	}
+	var conflict bool
+	err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM flags WHERE challenge_id=?
+ AND id NOT IN (SELECT id FROM current_flags)
+ AND (status IN ('UNKNOWN','SUBMITTING') OR (value=? AND status IN ('ACCEPTED','REJECTED')))
+ AND NOT EXISTS(SELECT 1 FROM flag_sources fs WHERE fs.flag_id=flags.id AND fs.version=?))`, cid, value, current).Scan(&conflict)
+	if err != nil {
+		return f, false, err
+	}
+	if conflict {
+		return f, false, errors.New("旧版尚有未决回执或该候选已有历史判定，不能作为新版提交")
 	}
 	// The immediate transaction serializes this check with concurrent reports.
 	// Even a late duplicate of a rejected value keeps its provenance, but
@@ -138,9 +160,16 @@ func (p *Project) SetFlagStatus(id, status, receipt string) error {
 		return err
 	}
 	defer tx.Rollback()
-	f, err := readFlag(tx.QueryRow("SELECT * FROM current_flags WHERE id=?", id))
+	f, err := readFlag(tx.QueryRow(flagSelect+" WHERE id=?", id))
 	if err != nil {
 		return err
+	}
+	var current bool
+	if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM current_flags WHERE id=?)", id).Scan(&current); err != nil {
+		return err
+	}
+	if !current && f.Status != "SUBMITTING" && f.Status != "UNKNOWN" {
+		return errors.New("candidate is not current for this revision")
 	}
 	// The notification and recovery loop can both acknowledge a local
 	// delivery. They must not enqueue another event or overwrite its receipt.
@@ -164,10 +193,14 @@ func (p *Project) SetFlagStatus(id, status, receipt string) error {
 	if _, err = tx.Exec("UPDATE flags SET status=?,receipt=? WHERE id=?", status, receipt, id); err != nil {
 		return err
 	}
-	if err = emit(tx, "flag_"+strings.ToLower(status), f.ChallengeID, f.SessionID, id); err != nil {
+	kind := "flag_" + strings.ToLower(status)
+	if !current {
+		kind = "historical_receipt"
+	}
+	if err = emit(tx, kind, f.ChallengeID, f.SessionID, id); err != nil {
 		return err
 	}
-	if err = tx.Commit(); err != nil || status != "REJECTED" {
+	if err = tx.Commit(); err != nil || status != "REJECTED" || !current {
 		return err
 	}
 	// A filesystem failure must never roll back a platform receipt.
@@ -181,7 +214,7 @@ func (p *Project) SetFlagStatus(id, status, receipt string) error {
 // If the process was lost between send and response the outcome is uncertain.
 // Never automatically turn a pending submission back into a fresh one.
 func (p *Project) recoverFlags() error {
-	flags, err := p.CurrentFlags()
+	flags, err := p.DeliveryFlags()
 	if err != nil {
 		return err
 	}
@@ -244,7 +277,7 @@ func (p *Project) Publish(sessionID, path string) (string, error) {
 	if err = os.Mkdir(filepath.Join(dir, id), 0700); err != nil {
 		return "", err
 	}
-	rel := filepath.Join(s.ID, id, filepath.Base(path))
+	rel := filepath.ToSlash(filepath.Join(s.ID, id, filepath.Base(path)))
 	err = p.publishArtifact(s, id, rel, filepath.Join(s.SharedDir, rel), file, "artifact_shared")
 	return rel, err
 }

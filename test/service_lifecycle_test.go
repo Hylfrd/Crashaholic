@@ -47,10 +47,14 @@ func TestServiceColdStartHoldsQueue(t *testing.T) {
 				t.Fatalf("replayed old queue while paused: %q", v.Message)
 			}
 			if mode == "manual" {
-				check(t, r.PauseFromUI(false))
+				if o, err := r.Options(); err != nil || o.Paused {
+					t.Fatal("operator message did not start manual project", err)
+				}
 				if v := receiveTurn(t, turns); v.Message != "old" {
 					t.Fatal("lost queued message")
 				}
+			} else if o, err := r.Options(); err != nil || !o.Paused {
+				t.Fatal("automatic project started from message", err)
 			}
 		})
 	}

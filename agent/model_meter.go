@@ -20,9 +20,13 @@ type modelObserverKey struct{}
 func WithModelObserver(ctx context.Context, observer *ModelObserver) context.Context {
 	return context.WithValue(ctx, modelObserverKey{}, observer)
 }
-func meterProvider(ctx context.Context, provider llm.Provider) llm.Provider {
-	if observer, ok := ctx.Value(modelObserverKey{}).(*ModelObserver); ok && observer != nil {
-		meter := &modelMeterProvider{Provider: provider, observer: observer}
+func meterProvider(ctx context.Context, provider llm.Provider, mail *liveMail) llm.Provider {
+	observer, _ := ctx.Value(modelObserverKey{}).(*ModelObserver)
+	if observer == nil && mail != nil {
+		observer = &ModelObserver{}
+	}
+	if observer != nil {
+		meter := &modelMeterProvider{Provider: provider, observer: observer, mail: mail}
 		if source, ok := provider.(interface{ ResearchModel() string }); ok {
 			return &modelMeterResearchProvider{modelMeterProvider: meter, source: source}
 		}
@@ -41,6 +45,7 @@ func (p *modelMeterResearchProvider) ResearchModel() string { return p.source.Re
 type modelMeterProvider struct {
 	llm.Provider
 	observer *ModelObserver
+	mail     *liveMail
 }
 
 func (p *modelMeterProvider) Complete(ctx context.Context, r llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
@@ -50,12 +55,16 @@ func (p *modelMeterProvider) Complete(ctx context.Context, r llm.CompletionReque
 	if p.observer.Started != nil {
 		p.observer.Started()
 	}
+	ack := p.mail.prepare(ctx, &r)
 	m, stop, usage, err := p.Provider.Complete(ctx, r)
 	if p.observer.Usage != nil {
 		p.observer.Usage(usage)
 	}
 	if err == nil && stop == "" {
 		err = ErrIncompleteRun
+	}
+	if err == nil && ack != nil {
+		ack()
 	}
 	return m, stop, usage, err
 }
@@ -75,6 +84,7 @@ func (p *modelMeterProvider) Stream(ctx context.Context, r llm.CompletionRequest
 			p.observer.Started()
 		}
 		var received llm.Usage
+		ack := p.mail.prepare(ctx, &r)
 		finished, failed := false, false
 		for event, err := range p.Provider.Stream(ctx, r) {
 			finished = finished || event.StopReason != ""
@@ -85,6 +95,9 @@ func (p *modelMeterProvider) Stream(ctx context.Context, r llm.CompletionRequest
 			if !yield(event, err) {
 				return
 			}
+		}
+		if finished && !failed && ack != nil {
+			ack()
 		}
 		// Some adapters synthesize message_stop at EOF. Require the provider's
 		// actual finish reason so a truncated SSE body is never a completed turn.

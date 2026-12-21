@@ -84,6 +84,10 @@ func (a *app) draw() {
 		a.deleteDialog()
 		return
 	}
+	if a.confirmStop {
+		a.stopDialog()
+		return
+	}
 	if a.note != "" {
 		a.footer(a.note, gold)
 	}
@@ -121,6 +125,14 @@ func state(s string) (string, tcell.Color) {
 		return "失败", red
 	case "blocked":
 		return "待补充", gold
+	case "waiting":
+		return "等回报", dim
+	case "unpublished":
+		return "未发布", gold
+	case "stalled":
+		return "已停滞", gold
+	case "budget_exhausted":
+		return "达到上限", gold
 	case "paused":
 		return "已暂停", gold
 	case "outside_window":
@@ -167,7 +179,18 @@ func (a *app) messages(t topic, s session, x, w int) {
 	if a.form == "chat" {
 		divider = a.drawDraft(x, w, memberName(t, a.member))
 	}
-	visible := max(0, divider-6)
+	end := divider
+	if !a.disconnected && a.form != "chat" && (a.progress.id != 0 || a.progress.queued > 0) {
+		end--
+		a.activity(x, end, w, s)
+		if a.progress.text != "" {
+			// Live text is transient and may contain incomplete Markdown. Render
+			// it literally until the final reply replaces it in history.
+			rows = append(rows, mdRow{{displayRole(s.Role), mdBody.Foreground(mint).Bold(true)}})
+			rows = append(rows, wrapSpans(mdRow{{a.progress.text, mdBody}}, w)...)
+		}
+	}
+	visible := max(0, end-6)
 	a.scroll = min(a.scroll, max(0, len(rows)-visible))
 	start := max(0, len(rows)-visible-a.scroll)
 	for i, r := range rows[start:min(start+visible, len(rows))] {
@@ -192,7 +215,12 @@ func (a *app) messages(t topic, s session, x, w int) {
 		a.put(x+1, a.h-4, w-2, "›  给 "+memberName(t, a.member)+" 发消息", text, panel, false)
 		info := "Enter 输入"
 		if a.selected == 0 && a.board.Mode == "manual" {
-			info = "将题面发给 Main"
+			info = "Enter 输入 · 可添加题面或附件"
+			if a.board.Paused {
+				info = "发送后自动恢复项目，单题暂停不变"
+			}
+		} else if a.selected == 0 && a.board.Mode == "auto" && a.board.Paused {
+			info = "可对话；按 S 设赛程，按 P 启用"
 		}
 		if _, err := a.cfg.WithSessionModel(s.Role, s.Override).Model(s.Role); err != nil {
 			info = "按 L 选择可用模型，或返回首页设置"

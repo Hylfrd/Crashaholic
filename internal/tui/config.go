@@ -10,6 +10,8 @@ import (
 )
 
 type preferences struct {
+	manager   bool
+	reader    *toolReader
 	category  int
 	tools     *toolMenu
 	page, row int
@@ -24,8 +26,8 @@ type preferences struct {
 	cancel    func()
 }
 
-var prefTabs = []string{"运行", "角色", "模型", "比赛 MCP", "提供商", "工具管理"}
-var prefOrder = []int{0, providerPage, 1, 3, toolsPage}
+var prefTabs = []string{"运行", "角色", "模型", "比赛 MCP", "提供商"}
+var prefOrder = []int{0, providerPage, 1, 3}
 
 func (p *preferences) tab() int {
 	if p.page == 2 {
@@ -64,16 +66,12 @@ func (p *preferences) profiles(c settings.Config) []string {
 
 func (a *app) configView() {
 	p := &a.prefs
-	if p.page == toolsPage {
-		a.toolManager()
-		return
-	}
 	ids := p.profiles(a.cfg)
 	fields := p.fields(a.cfg)
 	p.row = min(p.row, max(0, len(fields)-1))
 	w := min(a.w-6, 90)
 	x, y := (a.w-w)/2, max(2, (a.h-25)/2)
-	a.top("设置", "T 工具管理")
+	a.top("设置", "Esc 返回主页")
 	for ix, i := range prefOrder {
 		tab := prefTabs[i]
 		left := x + ix*w/len(prefOrder)
@@ -256,11 +254,7 @@ func (a *app) configKey(e *tcell.EventKey) {
 		}
 		return
 	}
-	if p.page != toolsPage && (r == 't' || r == 'T') {
-		*p = preferences{page: toolsPage}
-		return
-	}
-	if p.page == toolsPage && a.toolKey(e) {
+	if p.manager && a.toolKey(e) {
 		return
 	}
 	ids := p.profiles(a.cfg)

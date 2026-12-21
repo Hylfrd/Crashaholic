@@ -7,6 +7,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/internal/project"
+	"github.com/google/uuid"
 )
 
 // Inbox is a durable Main view over the same committed records that drive
@@ -32,19 +33,47 @@ func (r *Runtime) Inbox(after int64) ([]project.Event, error) {
 }
 
 type SessionState struct {
-	ID      string `json:"id"`
-	Role    string `json:"role"`
-	Parent  string `json:"parent_id,omitempty"`
-	Version int    `json:"source_version"`
-	State   string `json:"state"`
-	Result  string `json:"result,omitempty"`
-	Pending int    `json:"pending"`
+	ID           string `json:"id"`
+	Role         string `json:"role"`
+	Parent       string `json:"parent_id,omitempty"`
+	Version      int    `json:"source_version"`
+	State        string `json:"state"`
+	Result       string `json:"result,omitempty"`
+	Pending      int    `json:"pending"`
+	SolverLimit  int    `json:"solver_limit,omitempty"`
+	InitialScope string `json:"initial_scope,omitempty"`
+	CurrentScope string `json:"current_scope,omitempty"`
+	ConfirmedID  string `json:"confirmed_id,omitempty"`
+	PendingScope string `json:"pending_scope,omitempty"`
+	ProposalID   string `json:"proposal_id,omitempty"`
+}
+
+// A short, explicitly shared title survives later turns. Never expose the
+// assignment body, or infer current ownership from a follow-up message.
+func initialScope(message string) string {
+	_, task, ok := strings.Cut(message, "\n")
+	if !ok {
+		return ""
+	}
+	title, _, _ := strings.Cut(task, "\n")
+	title, ok = strings.CutPrefix(strings.TrimSpace(title), "方向：")
+	title = strings.TrimSpace(title)
+	if !ok || len([]rune(title)) > 64 {
+		return ""
+	}
+	return agent.RedactResearchText(title)
 }
 
 func (r *Runtime) team(id string) ([]SessionState, error) {
-	rows, err := r.P.DB.Query(`SELECT s.id,role,coalesce(parent_id,''),version,coalesce(t.status,'idle'),substr(coalesce(t.result,''),1,2000),
- (SELECT count(*) FROM turns WHERE session_id=s.id AND status='queued')
- FROM sessions s LEFT JOIN turns t ON t.id=(SELECT id FROM turns WHERE session_id=s.id ORDER BY status='running' DESC,id DESC LIMIT 1)
+	rows, err := r.P.DB.Query(`SELECT s.id,role,coalesce(parent_id,''),s.version,coalesce(t.status,'idle'),substr(coalesce(t.result,''),1,2000),
+ (SELECT count(*) FROM turns WHERE session_id=s.id AND status='queued'),
+ coalesce(substr(a.message,1,512),''),
+ coalesce(confirmed.scope,''),coalesce(confirmed.id,''),coalesce(proposal.scope,''),coalesce(proposal.id,'')
+ FROM sessions s LEFT JOIN turns t ON t.id=(SELECT id FROM turns WHERE session_id=s.id AND status!='delivered' ORDER BY status='running' DESC,id DESC LIMIT 1)
+ LEFT JOIN turns a ON s.role='solver' AND a.session_id=s.id AND a.request_key='assignment:'||s.id
+ LEFT JOIN scope_changes confirmed ON confirmed.rowid=(SELECT max(rowid) FROM scope_changes WHERE session_id=s.id AND version=s.version AND confirmed_ms IS NOT NULL)
+ LEFT JOIN scope_changes proposal ON proposal.rowid=(SELECT max(rowid) FROM scope_changes WHERE session_id=s.id AND version=s.version)
+ AND proposal.confirmed_ms IS NULL AND EXISTS(SELECT 1 FROM turns WHERE request_key='scope:'||proposal.id AND status NOT IN ('cancelled','superseded'))
  WHERE coalesce(s.challenge_id,'')=? ORDER BY s.rowid`, id)
 	if err != nil {
 		return nil, err
@@ -53,9 +82,11 @@ func (r *Runtime) team(id string) ([]SessionState, error) {
 	out := []SessionState{}
 	for rows.Next() {
 		var st SessionState
-		if err = rows.Scan(&st.ID, &st.Role, &st.Parent, &st.Version, &st.State, &st.Result, &st.Pending); err != nil {
+		var assignment string
+		if err = rows.Scan(&st.ID, &st.Role, &st.Parent, &st.Version, &st.State, &st.Result, &st.Pending, &assignment, &st.CurrentScope, &st.ConfirmedID, &st.PendingScope, &st.ProposalID); err != nil {
 			return nil, err
 		}
+		st.InitialScope = initialScope(assignment)
 		out = append(out, st)
 	}
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
@@ -74,6 +105,9 @@ func (r *Runtime) team(id string) ([]SessionState, error) {
 	}
 	for i := range out {
 		st := &out[i]
+		if st.Role == "triage" || st.Role == "command" {
+			st.SolverLimit = control.Solvers
+		}
 		if st.State == "cancelled" && control.Reason == "needs_human" {
 			st.State = "blocked"
 		}
@@ -119,45 +153,68 @@ func (r *Runtime) Status() (map[string]any, error) {
 	}
 	items := []map[string]any{}
 	for _, c := range cs {
-		team, err := r.team(c.ID)
+		item, err := r.conversationState(c, opts)
 		if err != nil {
 			return nil, err
-		}
-		path, err := r.P.CurrentWriteup(c.ID)
-		if err != nil {
-			return nil, err
-		}
-		var calls int64
-		if err = r.P.DB.QueryRow("SELECT coalesce(sum(calls),0) FROM usage WHERE challenge_id=?", c.ID).Scan(&calls); err != nil {
-			return nil, err
-		}
-		wp := "not_started"
-		for _, st := range team {
-			if st.Role == "writeup" {
-				wp = st.State
-			}
-		}
-		if path != "" {
-			wp = "delivered"
-		}
-		state, err := r.control(c.ID)
-		if err != nil {
-			return nil, err
-		}
-		if state.Verdict == "REJECTED" {
-			wp = "invalidated"
-		}
-		item := map[string]any{"control": state, "challenge": c, "sessions": team, "writeup": path, "writeup_state": wp, "model_calls": calls}
-		if r.P.Info.Mode == "manual" && opts.Server != "" {
-			var external string
-			if err := r.P.DB.QueryRow("SELECT coalesce((SELECT external_id FROM platform_targets WHERE challenge_id=? AND server=?),'')", c.ID, opts.Server).Scan(&external); err != nil {
-				return nil, err
-			}
-			item["platform_target"] = external
 		}
 		items = append(items, item)
 	}
-	return map[string]any{"project": r.P.Info, "main": main, "options": opts, "in_window": opts.InWindow(r.P.Info.Mode), "manual_switch": r.P.Info.Mode == "auto" && opts.Unscheduled(), "challenges": items, "flags": flags}, nil
+	return map[string]any{"project": r.P.Info, "main": main, "options": opts, "in_window": opts.InWindow(r.P.Info.Mode), "manual_switch": r.P.Info.Mode == "manual", "challenges": items, "flags": flags}, nil
+}
+
+func (r *Runtime) conversationState(c project.Challenge, opts Options) (map[string]any, error) {
+	team, err := r.team(c.ID)
+	if err != nil {
+		return nil, err
+	}
+	path, err := r.P.CurrentWriteup(c.ID)
+	if err != nil {
+		return nil, err
+	}
+	var calls int64
+	if err = r.P.DB.QueryRow("SELECT coalesce(sum(calls),0) FROM usage WHERE challenge_id=?", c.ID).Scan(&calls); err != nil {
+		return nil, err
+	}
+	wp := "not_started"
+	var writerID string
+	if err = r.P.DB.QueryRow(`SELECT coalesce((SELECT w.session_id FROM writeup_sessions w JOIN current_flags f ON f.id=w.flag_id WHERE f.challenge_id=? AND w.version=? AND f.status<>'REJECTED' ORDER BY w.rowid DESC LIMIT 1),'')`, c.ID, c.Version).Scan(&writerID); err != nil {
+		return nil, err
+	}
+	for _, st := range team {
+		if st.ID == writerID && st.Version == c.Version {
+			wp = st.State
+			if wp == "completed" {
+				wp = "unpublished"
+				if path != "" {
+					wp = "delivered"
+				}
+			}
+		}
+	}
+	attempt := wp
+	if path != "" {
+		wp = "delivered"
+	}
+	state, err := r.control(c.ID)
+	if err != nil {
+		return nil, err
+	}
+	if state.Verdict == "REJECTED" {
+		wp = "invalidated"
+	}
+	item := map[string]any{"control": state, "challenge": c, "sessions": team, "writeup": path, "writeup_state": wp, "model_calls": calls}
+	if writerID != "" {
+		item["writeup_session"] = writerID
+		item["writeup_last_attempt"] = attempt
+	}
+	if r.P.Info.Mode == "manual" && opts.Server != "" {
+		var external string
+		if err := r.P.DB.QueryRow("SELECT coalesce((SELECT external_id FROM platform_targets WHERE challenge_id=? AND server=?),'')", c.ID, opts.Server).Scan(&external); err != nil {
+			return nil, err
+		}
+		item["platform_target"] = external
+	}
+	return item, nil
 }
 
 func (r *Runtime) Delegate(id, role, msg string) (project.Session, error) {
@@ -199,8 +256,23 @@ func (r *Runtime) Delegate(id, role, msg string) (project.Session, error) {
 	if e = r.mainEvent("delegated", child, marshal(map[string]string{"parent": id, "role": role})); e != nil {
 		return child, e
 	}
-	_, e = r.enqueue(child, "[委派来源 "+parent.ID+"，题目 "+c.ID+"]\n"+msg, "")
+	// Solver sessions are new per assignment. Command can be reused, so
+	// its successive instructions must not share a deduplication key.
+	key := "command:" + uuid.NewString()
+	if role == "solver" {
+		key = "assignment:" + child.ID
+	}
+	_, e = r.enqueue(child, "[委派来源 "+parent.ID+"，题目 "+c.ID+"]\n"+msg, key)
 	return child, e
+}
+
+// A local upload has no remote destination, even in a scheduled project.
+func (r *Runtime) localDelivery(id string) (bool, error) {
+	if r.P.Info.Mode == "manual" {
+		return true, nil
+	}
+	c, err := r.P.Challenge(id)
+	return c.Source == "manual" && c.ExternalID == "", err
 }
 
 func (r *Runtime) Report(sid, value string) (project.Flag, bool, error) {
@@ -222,7 +294,11 @@ func (r *Runtime) Report(sid, value string) (project.Flag, bool, error) {
 		return f, false, e
 	}
 	// The flag_found event is the durable notification in Main's inbox.
-	if r.P.Info.Mode == "manual" && newFlag {
+	local, e := r.localDelivery(f.ChallengeID)
+	if e != nil {
+		return f, newFlag, e
+	}
+	if local && newFlag {
 		e = r.P.SetFlagStatus(f.ID, "DELIVERED", "main inbox")
 		if e == nil {
 			f.Status = "DELIVERED"
@@ -233,7 +309,7 @@ func (r *Runtime) Report(sid, value string) (project.Flag, bool, error) {
 }
 
 func (r *Runtime) deliverLocal() error {
-	flags, e := r.P.CurrentFlags()
+	flags, e := r.P.DeliveryFlags()
 	if e != nil {
 		return e
 	}
@@ -245,13 +321,20 @@ func (r *Runtime) deliverLocal() error {
 		return nil
 	}
 	for _, f := range flags {
+		if f.Status == "SUBMITTING" {
+			continue
+		}
 		if f.Status == "UNKNOWN" {
 			if err := r.requestReview(f); err != nil {
 				return err
 			}
 			continue
 		}
-		if r.P.Info.Mode == "manual" && f.Status == "FOUND" {
+		local, e := r.localDelivery(f.ChallengeID)
+		if e != nil {
+			return e
+		}
+		if local && f.Status == "FOUND" {
 			if e := r.P.SetFlagStatus(f.ID, "DELIVERED", "main inbox"); e != nil {
 				return e
 			}
@@ -264,7 +347,7 @@ func (r *Runtime) deliverLocal() error {
 		if !opts.Writeups || f.Status == "REJECTED" {
 			continue
 		}
-		if r.P.Info.Mode == "auto" && f.Status != "ACCEPTED" {
+		if !local && f.Status != "ACCEPTED" {
 			continue
 		}
 		if err := r.writeup(f); err != nil {
@@ -289,7 +372,7 @@ func (r *Runtime) writeup(f project.Flag) error {
 	if err != nil {
 		return err
 	}
-	msg := fmt.Sprintf("整理本题报告。Solver %s 报告的候选值为 %q，状态为 %s。仅引用已保存的依据，使用 publish_writeup。", f.SessionID, f.Value, f.Status)
+	msg := fmt.Sprintf("整理本题 v%d 报告。Solver %s 报告的候选值为 %q，派发时状态为 %s。用 report_evidence 核对最新状态和共享依据。缺件只通知 Main，正文用 publish_writeup 发布。", c.Version, f.SessionID, f.Value, f.Status)
 	_, err = r.enqueue(s, msg, key)
 	return err
 }

@@ -39,7 +39,7 @@ func grouped(b board) board {
 func flagState(t topic) (string, tcell.Color) {
 	switch t.FlagStatus {
 	case "DELIVERED":
-		return "已交付", green
+		return "本地交付", blue
 	case "ACCEPTED":
 		return "已通过", green
 	case "SUBMITTING":
@@ -173,18 +173,29 @@ func (a *app) navigation() {
 
 func (a *app) dashboard() {
 	b := a.board
-	flags, reports := 0, 0
+	accepted, local, reports := 0, 0, 0
 	for _, t := range b.Topics {
-		if t.FlagStatus == "ACCEPTED" || b.Mode == "manual" && t.FlagStatus == "DELIVERED" {
-			flags++
+		switch t.FlagStatus {
+		case "ACCEPTED":
+			accepted++
+		case "DELIVERED":
+			local++
 		}
 		if t.Writeup == "delivered" {
 			reports++
 		}
 	}
-	badge := fmt.Sprintf("Flag %d/%d   WP %d   总 Token %s", flags, max(0, len(b.Topics)-1), reports, tokens(b.Tokens))
+	badge := fmt.Sprintf("通过 %d/%d", accepted, max(0, len(b.Topics)-1))
+	if local > 0 {
+		badge += fmt.Sprintf("  本地 %d", local)
+	}
+	badge += fmt.Sprintf("  WP %d  总 Token %s", reports, tokens(b.Tokens))
 	if b.Phase != "" {
-		badge = b.Phase + "   " + badge
+		badge = b.Phase + "  " + badge
+	}
+	if rw.StringWidth(badge) > a.w-27 {
+		badge = strings.Replace(badge, "总 Token ", "Tk ", 1)
+		badge = strings.ReplaceAll(badge, "  ", " ")
 	}
 	a.top(b.Name, badge)
 	a.navigation()
@@ -234,11 +245,8 @@ func (a *app) dashboard() {
 	if b.Paused {
 		pause = "继续"
 	}
-	if b.Mode == "auto" && b.Options.Unscheduled() {
-		pause = "停止"
-		if b.Paused {
-			pause = "开始"
-		}
+	if b.Paused && b.Mode == "auto" {
+		pause = "启用赛程"
 	}
 	hint := "↑↓ 题目   ←→ 会话   Enter " + action + "   M 总控   P " + pause + "   Esc " + back
 	if s.ID != "" {
@@ -258,7 +266,12 @@ func (a *app) dashboard() {
 			hint = "↑↓ 选择   Tab 补全   Enter 添加文件   Esc 返回"
 		}
 	}
-	a.footer(hint, text)
+	if a.sending != nil {
+		a.screen.HideCursor()
+		a.footer(activityIcon()+" 正在发送给 "+memberName(t, a.member)+"…", mint)
+	} else {
+		a.footer(hint, text)
+	}
 }
 
 func (a *app) team(t topic, s session) {

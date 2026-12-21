@@ -88,7 +88,6 @@ func (p *preferences) fields(c settings.Config) []preference {
 		return []preference{parallel, solvers,
 			integer("轮询间隔（秒）", "settings", l.Poll, 1, 86400, func(c *settings.Config, v int) { c.Limits.Poll = v }),
 			toggle("NOA", "settings", l.Noa, func(c *settings.Config, v bool) { c.Limits.Noa = v }),
-			{label:"工具管理",display:"工具包 · 命令 · Skills · MCP · 环境  →",hint:"Enter 进入工具管理，或按 T",action:func(a *app){a.prefs=preferences{page:toolsPage}}},
 		}
 	case 1:
 		r := c.Agents[profile]

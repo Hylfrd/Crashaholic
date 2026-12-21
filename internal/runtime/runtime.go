@@ -40,6 +40,7 @@ type Runtime struct {
 }
 
 type runningTurn struct {
+	preview *livePreview
 	session project.Session
 	cancel  context.CancelCauseFunc
 	profile string
@@ -54,6 +55,12 @@ CREATE TABLE IF NOT EXISTS turns(
  status TEXT NOT NULL DEFAULT 'queued', result TEXT NOT NULL DEFAULT '', queued_ms INTEGER NOT NULL,
  started_ms INTEGER, finished_ms INTEGER, request_key TEXT UNIQUE);
 CREATE INDEX IF NOT EXISTS pending ON turns(status,id);
+CREATE INDEX IF NOT EXISTS session_pending ON turns(session_id,id) WHERE status='queued';
+CREATE TABLE IF NOT EXISTS scope_changes(
+ id TEXT PRIMARY KEY,session_id TEXT NOT NULL REFERENCES sessions(id),version INTEGER NOT NULL,
+ scope TEXT NOT NULL,objective TEXT NOT NULL,confirmed_ms INTEGER);
+CREATE INDEX IF NOT EXISTS scopes_by_session ON scope_changes(session_id,version);
+CREATE TABLE IF NOT EXISTS turn_versions(turn_id INTEGER PRIMARY KEY REFERENCES turns(id),version INTEGER NOT NULL);
 UPDATE turns SET status='interrupted',result='上次运行中断，未重放原请求。',finished_ms=unixepoch()*1000 WHERE status='running';
 CREATE TABLE IF NOT EXISTS usage(challenge_id TEXT PRIMARY KEY, calls INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS session_models(session_id TEXT PRIMARY KEY REFERENCES sessions(id),profile TEXT NOT NULL);
@@ -143,7 +150,7 @@ func (r *Runtime) mainEvent(kind string, s project.Session, detail string) error
 func (r *Runtime) Import(in project.Input) (project.Challenge, bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.P.Info.Mode == "auto" && !r.live(in.Source) {
+	if r.P.Info.Mode == "auto" && !(in.Source == "manual" && in.ExternalID == "") && !r.live(in.Source) {
 		return project.Challenge{}, false, errors.New("contest is not live or source changed")
 	}
 	c, changed, err := r.P.Import(in)
@@ -196,8 +203,11 @@ func (r *Runtime) intake(c project.Challenge) error {
 	}
 	msg := fmt.Sprintf("题目 %s (%s) 已收到第 %d 版材料。请盘点 source，按需求分派。", c.Name, c.Category, c.Version)
 	if c.Version > 1 {
-		// Newer snapshots supersede unstarted intake, not running sessions.
-		if _, err = r.P.DB.Exec("UPDATE turns SET status='superseded',finished_ms=? WHERE session_id=? AND status='queued' AND request_key LIKE 'intake:%'", time.Now().UnixMilli(), s.ID); err != nil {
+		// A version change never replays old queued assignments or reports.
+		if _, err = r.P.DB.Exec(`UPDATE challenge_control SET reason='',detail='' WHERE challenge_id=? AND reason IN ('complete','needs_human') AND NOT EXISTS(SELECT 1 FROM current_flags WHERE challenge_id=? AND status='ACCEPTED')`, c.ID, c.ID); err != nil {
+			return err
+		}
+		if _, err = r.P.DB.Exec(`UPDATE turns SET status='superseded',finished_ms=? WHERE status='queued' AND session_id IN (SELECT id FROM sessions WHERE challenge_id=? AND version<>?) AND coalesce(request_key,'') NOT LIKE 'user:%' AND coalesce(request_key,'') NOT LIKE 'upload:%'`, time.Now().UnixMilli(), c.ID, c.Version); err != nil {
 			return err
 		}
 		for _, other := range sessions {
@@ -210,6 +220,39 @@ func (r *Runtime) intake(c project.Challenge) error {
 	return err
 }
 
+const insertTurn = "INSERT INTO turns(session_id,message,queued_ms,request_key) VALUES(?,?,?,NULLIF(?,'')) ON CONFLICT(request_key) DO NOTHING"
+
+func (r *Runtime) resumeWithMessage(s project.Session, msg, key string) (int64, error) {
+	o, err := r.Options()
+	if err != nil {
+		return 0, err
+	}
+	tx, err := r.P.DB.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	now := time.Now().UnixMilli()
+	var id int64
+	if err = tx.QueryRow(insertTurn+" RETURNING id", s.ID, msg, now, key).Scan(&id); err != nil {
+		return 0, err
+	}
+	if _, err = tx.Exec("UPDATE options SET paused=0 WHERE id=1"); err != nil {
+		return 0, err
+	}
+	if _, err = tx.Exec("INSERT INTO events(created_ms,kind,challenge_id,session_id,detail) VALUES(?, 'pause_changed','',?,'false'),(?,'queued','',?,'main')", now, s.ID, now, s.ID); err != nil {
+		return 0, err
+	}
+	if err = tx.Commit(); err != nil {
+		return 0, err
+	}
+	o.Paused = false
+	r.paused = false
+	r.syncSchedule(o)
+	r.signal()
+	return id, nil
+}
+
 func (r *Runtime) enqueue(s project.Session, msg, key string) (int64, error) {
 	if strings.TrimSpace(msg) == "" || len(msg) > 1<<20 {
 		return 0, errors.New("empty or oversized message")
@@ -217,7 +260,16 @@ func (r *Runtime) enqueue(s project.Session, msg, key string) (int64, error) {
 	if r.ctx.Err() != nil {
 		return 0, r.ctx.Err()
 	}
-	res, err := r.P.DB.Exec("INSERT INTO turns(session_id,message,queued_ms,request_key) VALUES(?,?,?,NULLIF(?,'')) ON CONFLICT(request_key) DO NOTHING", s.ID, msg, time.Now().UnixMilli(), key)
+	// Only a fresh, valid client message to manual Main acts like pressing P.
+	// Persist both changes together; a failed upload or insert must not resume anything.
+	if s.Role == "main" && r.P.Info.Mode == "manual" && userTurn(key) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if r.paused {
+			return r.resumeWithMessage(s, msg, key)
+		}
+	}
+	res, err := r.P.DB.Exec(insertTurn, s.ID, msg, time.Now().UnixMilli(), key)
 	if err != nil {
 		return 0, err
 	}
@@ -261,17 +313,15 @@ func (r *Runtime) setPaused(pause, user bool) error {
 	if r.managed && !pause && !user {
 		return errors.New("项目暂停中，请由用户按 P 启动")
 	}
-	if !pause && r.managed && o.Server != "" {
-		if _, ok := r.Config.Servers[o.Server]; !ok {
-			return errors.New("项目 MCP 配置已失效，请检查项目设置")
-		}
-	}
-	if !pause && r.P.Info.Mode == "auto" && o.Unscheduled() {
-		if !user {
-			return errors.New("空赛程由用户按 P 启动。当前仍暂停，开关未改变。可直接调用 list_challenges 查询远端目录。")
-		}
+	if !pause && r.P.Info.Mode == "auto" {
 		if _, ok := r.Config.Servers[o.Server]; o.Server == "" || !ok {
-			return errors.New("请按 S 选择有效的比赛 MCP 服务后再开始")
+			return errors.New("请按 S 选择有效的比赛 MCP 服务")
+		}
+		if o.Unscheduled() {
+			return errors.New("请按 S 设置比赛起止时间")
+		}
+		if time.Now().UnixMilli() >= o.End {
+			return errors.New("赛程已结束，请按 S 核对时间")
 		}
 	}
 	if _, e := r.P.DB.Exec("UPDATE options SET paused=?", pause); e != nil {
@@ -329,7 +379,9 @@ func (r *Runtime) loop() {
 }
 
 type pendingTurn struct {
+	preview           *livePreview
 	id                int64
+	handoff           string
 	session, msg, key string
 	profile           string
 }
@@ -344,11 +396,14 @@ func (r *Runtime) dispatch() error {
 	r.syncSchedule(o)
 	// Defer automatic receipt review while paused, without blocking chat.
 	rows, e := r.P.DB.Query(`SELECT t.id,t.session_id,t.message,coalesce(t.request_key,''),coalesce(m.profile,'')
- FROM turns t JOIN (SELECT min(id) id FROM turns WHERE status='queued'
+ FROM turns t JOIN (
+ SELECT coalesce(min(id) FILTER(WHERE session_id=? AND id>? AND
+ (request_key LIKE 'user:%' OR request_key LIKE 'upload:%')),min(id)) id
+ FROM turns WHERE status='queued'
  AND (? OR coalesce(request_key,'') NOT LIKE 'review:%')
  AND (? OR (id>? AND (request_key LIKE 'user:%' OR request_key LIKE 'upload:%')))
  GROUP BY session_id) q ON q.id=t.id
- LEFT JOIN session_models m ON m.session_id=t.session_id ORDER BY t.id`, r.windowOpen, !r.managed || r.windowOpen, r.startupCursor)
+ LEFT JOIN session_models m ON m.session_id=t.session_id ORDER BY t.id`, r.P.Info.MainID, r.startupCursor, r.windowOpen, !r.managed || r.windowOpen, r.startupCursor)
 	if e != nil {
 		return e
 	}
@@ -412,11 +467,17 @@ func (r *Runtime) dispatch() error {
 			continue
 		}
 		ctx := agent.WithModelObserver(r.ctx, r.tokenObserver(s, cfg))
+		if s.ChallengeID != "" {
+			if _, err = r.P.DB.Exec("INSERT OR REPLACE INTO turn_versions VALUES(?,?)", q.id, s.Version); err != nil {
+				return err
+			}
+		}
 		if _, err = r.P.DB.Exec("UPDATE turns SET status='running', started_ms=? WHERE id=?", time.Now().UnixMilli(), q.id); err != nil {
 			return err
 		}
 		ctx, cancel := context.WithCancelCause(ctx)
-		r.active[s.ID] = runningTurn{s, cancel, q.profile}
+		q.preview = &livePreview{id: q.id, started: time.Now().UnixMilli()}
+		r.active[s.ID] = runningTurn{session: s, cancel: cancel, profile: q.profile, preview: q.preview}
 		r.wg.Add(1)
 		go r.execute(ctx, s, cfg, q)
 	}
@@ -429,11 +490,48 @@ func (r *Runtime) execute(ctx context.Context, s project.Session, cfg agent.Conf
 	ctx, cancel := context.WithTimeoutCause(ctx, time.Duration(role.Timeout)*time.Second, agent.AbortRunHardTimeout)
 	defer cancel()
 	r.mainEvent("started", s, s.Role)
-	result, err := r.runTurn(ctx, cfg, agent.LocalTurn{ID: s.ID, Role: s.Role, WorkDir: s.WorkDir, TranscriptDir: s.TranscriptDir, Message: q.msg, Prompt: r.prompt(s) + "\n" + role.Instructions, MaxTurns: role.Turns, MaxDuration: time.Duration(role.Timeout) * time.Second, Noa: r.Config.Limits.Noa, Tools: r.tools(s), Emit: func(kind, detail string) {
-		if kind == "usage" || kind == "tool_use" {
-			r.mainEvent(kind, s, detail)
+	before, err := r.publication(s)
+	var result string
+	var attemptedPublication bool
+	if err == nil {
+		turn := agent.LocalTurn{
+			ID: s.ID, Role: s.Role, WorkDir: s.WorkDir, TranscriptDir: s.TranscriptDir,
+			Message: q.msg, Prompt: r.prompt(s) + "\n" + role.Instructions,
+			MaxTurns: role.Turns, MaxDuration: time.Duration(role.Timeout) * time.Second,
+			Noa: r.Config.Limits.Noa, Tools: r.tools(s), Inbox: r.turnInbox(s, q),
+			CanWait:   func() bool { return r.hasActiveChild(s) },
+			OnHandoff: func(detail string) { q.handoff = detail },
+			Emit: func(kind, detail string) {
+				q.preview.observe(kind, detail)
+				if kind == "tool_use" && detail == "publish_writeup" {
+					attemptedPublication = true
+				}
+				if kind == "usage" || kind == "tool_use" {
+					r.mainEvent(kind, s, detail)
+				}
+			},
 		}
-	}}, s, q.key, q.profile)
+		if agent.RequiresResearchMemory(s.Role) {
+			origin, _, _ := strings.Cut(q.key, ":")
+			switch origin {
+			case "user", "upload":
+				switch strings.ToLower(strings.Trim(strings.TrimSpace(q.msg), "。.!！ ")) {
+				case "继续", "继续吧", "continue", "resume":
+					turn.PreserveObjective = true
+				default:
+					turn.Prompt += "\n本轮是用户直接输入。仅在用户明确修正时更新原目标与验收条件。"
+				}
+			case "intake", "assignment", "command":
+				turn.Prompt += "\n本轮是本版收题或上级委派，仅在项目原有范围内处理。"
+			default:
+				turn.PreserveObjective = true
+			}
+			if turn.PreserveObjective {
+				turn.Prompt += "\n本轮是续接或内部消息，沿用已有目标。不要向 research_record 传 objective 或 completion_criteria。确认正式改派后以新记录为准。"
+			}
+		}
+		result, err = r.runTurn(ctx, cfg, turn, s, q.key, q.profile)
+	}
 	status := "completed"
 	if err != nil {
 		status = "failed"
@@ -441,6 +539,9 @@ func (r *Runtime) execute(ctx context.Context, s project.Session, cfg agent.Conf
 		var incomplete *agent.ResearchIncompleteError
 		if errors.As(err, &incomplete) {
 			status = incomplete.Status
+			if status == "waiting" {
+				result = incomplete.Detail
+			}
 		} else if errors.Is(err, agent.ErrIncompleteRun) {
 			status = "interrupted"
 		}
@@ -473,7 +574,21 @@ func (r *Runtime) execute(ctx context.Context, s project.Session, cfg agent.Conf
 			}
 		}
 	}
+	if s.Role == "writeup" && ctx.Err() == nil {
+		after, e := r.publication(s)
+		switch {
+		case e != nil:
+			status, result = "failed", e.Error()
+		case after != "" && after != before:
+			status, result = "completed", "报告已发布。"
+		case status == "completed" && attemptedPublication:
+			status, result = "failed", "未找到本轮有效发布记录，请核对候选、材料版本和发布错误。"
+		case status == "completed":
+			status, result = "unpublished", "报告未发布。请补充依据或让 Main 通知本会话修订。"
+		}
+	}
 	if cfg.APIKey != "" {
+		q.handoff = strings.ReplaceAll(q.handoff, cfg.APIKey, "[redacted]")
 		result = strings.ReplaceAll(result, cfg.APIKey, "[redacted]")
 	}
 	if _, e := r.P.DB.Exec("UPDATE turns SET status=?,result=?,finished_ms=? WHERE id=?", status, result, time.Now().UnixMilli(), q.id); e != nil {

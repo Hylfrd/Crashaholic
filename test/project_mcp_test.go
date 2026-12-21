@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/internal/contest"
@@ -74,16 +75,20 @@ func TestProjectMCPDynamicSchema(t *testing.T) {
 			defer r.Close()
 			check(t, r.Configure("fixture", "", "", nil))
 			if mode == "auto" {
+				if r.PauseFromUI(false) == nil {
+					t.Fatal("automatic start without schedule")
+				}
+				check(t, r.Schedule(time.Now().Add(-time.Hour).Format(time.RFC3339), time.Now().Add(time.Hour).Format(time.RFC3339)))
 				check(t, r.PauseFromUI(false))
 			}
 			_, err = r.SendFiles("main", "save a note", nil)
 			check(t, err)
 			main := receiveTurn(t, turns)
 			before := calls.Load()
-			var got, manual bool
+			var got, localCreate bool
 			for _, tool := range main.Tools {
-				if tool.Name() == "receive_challenge" {
-					manual = true
+				if tool.Name() == "conversation_create" {
+					localCreate = true
 				}
 				if !strings.HasPrefix(tool.Name(), "mcp__project_fixture__room_note-v2_") {
 					continue
@@ -111,8 +116,8 @@ func TestProjectMCPDynamicSchema(t *testing.T) {
 					t.Fatal("stale tool usable while paused")
 				}
 			}
-			if !got || manual != (mode == "manual") || calls.Load() != before+1 {
-				t.Fatalf("tool missing, delivery mode changed or duplicate request: %v %v %v", got, manual, calls.Load())
+			if !got || !localCreate || calls.Load() != before+1 {
+				t.Fatalf("tool missing, delivery mode changed or duplicate request: %v %v %v", got, localCreate, calls.Load())
 			}
 		})
 	}

@@ -12,9 +12,10 @@ import (
 )
 
 type pendingReceipt struct {
-	FlagID      string `json:"flag_id"`
-	ChallengeID string `json:"challenge_id"`
-	Feedback    string `json:"platform_feedback"`
+	FlagID          string `json:"flag_id"`
+	ChallengeID     string `json:"challenge_id"`
+	Feedback        string `json:"platform_feedback"`
+	PreviousVersion bool   `json:"previous_version"`
 }
 
 // A substring is not sufficient: it may omit a negation. Allow the
@@ -83,7 +84,7 @@ func (r *Runtime) receiptTool() tool.CoreTool {
 // Only Main receives this tool. It can interpret platform evidence, not
 // supply a flag, resubmit a request, or override an existing verdict.
 func (r *Runtime) reviewReceipt(a args) (any, error) {
-	flags, err := r.P.CurrentFlags()
+	flags, err := r.P.DeliveryFlags()
 	if err != nil {
 		return nil, err
 	}
@@ -98,7 +99,11 @@ func (r *Runtime) reviewReceipt(a args) (any, error) {
 		}
 		switch a["action"] {
 		case "list":
-			list = append(list, pendingReceipt{f.ID, f.ChallengeID, rec.Feedback})
+			var previous bool
+			if err := r.P.DB.QueryRow("SELECT NOT EXISTS(SELECT 1 FROM current_flags WHERE id=?)", f.ID).Scan(&previous); err != nil {
+				return nil, err
+			}
+			list = append(list, pendingReceipt{f.ID, f.ChallengeID, rec.Feedback, previous})
 			continue
 		case "unknown":
 			if a["flag_id"] == "" {
@@ -107,7 +112,7 @@ func (r *Runtime) reviewReceipt(a args) (any, error) {
 			// Retain the evidence for later inspection, but don't present an
 			// inconclusive review as if Main hadn't read it yet.
 			rec.ReviewedBy = "main"
-			res, err := r.P.DB.Exec("UPDATE flags SET receipt=? WHERE id=? AND status='UNKNOWN' AND receipt=? AND id IN (SELECT id FROM current_flags)", marshal(rec), f.ID, f.Receipt)
+			res, err := r.P.DB.Exec("UPDATE flags SET receipt=? WHERE id=? AND status='UNKNOWN' AND receipt=?", marshal(rec), f.ID, f.Receipt)
 			if err != nil {
 				return nil, err
 			}

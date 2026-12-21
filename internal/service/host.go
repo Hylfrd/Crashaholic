@@ -26,6 +26,8 @@ type Request struct {
 }
 type ProjectState struct {
 	project.Info
+	Running int        `json:"running_turns"`
+	Queued  int        `json:"queued_messages"`
 	Options rt.Options `json:"options"`
 	Error   string     `json:"error,omitempty"`
 }
@@ -140,6 +142,10 @@ func (h *host) list() ([]ProjectState, error) {
 				state.Error = err.Error()
 			} else {
 				state.Options = o
+				err = p.r.P.DB.QueryRow("SELECT (SELECT count(*) FROM turns WHERE status='running'),(SELECT count(*) FROM turns WHERE status='queued')").Scan(&state.Running, &state.Queued)
+				if err != nil {
+					state.Error = err.Error()
+				}
 			}
 		}
 		p.mu.Unlock()
@@ -184,6 +190,15 @@ func (h *host) remove(id string) error {
 	}
 	if !opts.Paused {
 		return errors.New("请先暂停项目再删除")
+	}
+	// Main remains available for direct user messages while a scheduled
+	// project is paused. Another client may still be reading its reply.
+	var running bool
+	if err = p.r.P.DB.QueryRow("SELECT EXISTS(SELECT 1 FROM turns WHERE status='running')").Scan(&running); err != nil {
+		return err
+	}
+	if running {
+		return errors.New("项目仍有运行中的会话，请等待结束后再删除")
 	}
 	p.close()
 	if err = project.Delete(h.root, p.info); err != nil {
@@ -269,6 +284,8 @@ func (h *host) handle(q Request) (any, error) {
 		return state, err
 	case "history":
 		return history(r, q.Command.Session)
+	case "preview":
+		return preview(r, q.Command.Session), nil
 	case "send":
 		return r.SendFiles(q.Command.Session, q.Command.Message, q.Uploads)
 	case "options":

@@ -3,7 +3,6 @@ package test
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"strings"
 	"testing"
 
@@ -19,10 +18,10 @@ func TestToolContract(t *testing.T) {
 		<-ctx.Done()
 		return "", ctx.Err()
 	})
-	c, _, err := r.Import(project.Input{Name: "sample", Description: "first\n第二行\nlast"})
+	_, _, err := r.Import(project.Input{Name: "sample", Description: "first\n第二行\nlast"})
 	check(t, err)
 	topic := receiveTurn(t, turns)
-	_, err = r.Send("main", "sample")
+	_, err = r.SendFiles("main", "sample", nil)
 	check(t, err)
 	main := receiveTurn(t, turns)
 	get := func(s agent.LocalTurn, name string) tool.CoreTool {
@@ -64,13 +63,22 @@ func TestToolContract(t *testing.T) {
 	if res.IsError || !strings.Contains(res.Flatten(), "L2: 第二行") || !strings.Contains(res.Flatten(), `"next_offset":3`) {
 		t.Fatalf("wrong page: %s", res.Flatten())
 	}
-	limit := get(main, "solver_limit")
-	for _, v := range []string{"0", "5", `"2"`, "2"} {
-		input := fmt.Sprintf(`{"challenge_id":%q,"count":%s}`, c.ID, v)
-		result, e := limit.Call(t.Context(), json.RawMessage(input), nil)
+	for _, v := range main.Tools {
+		switch v.Name() {
+		case "solver_limit", "project_control", "stop_session", "set_schedule":
+			t.Fatalf("operator command leaked to Main: %s", v.Name())
+		}
+	}
+	get(main, "conversation_control")
+	readHistory := get(main, "session_history")
+	if !readHistory.IsReadOnly(nil) {
+		t.Fatal("history must be read-only")
+	}
+	for _, v := range []string{`{"session_id":"x","limit":0}`, `{"session_id":"x","limit":51}`, `{"session_id":"x","limit":"2"}`} {
+		result, e := readHistory.Call(t.Context(), json.RawMessage(v), nil)
 		check(t, e)
-		if result.IsError == (v == "2") {
-			t.Errorf("unexpected result for %s: %s", input, result.Flatten())
+		if !result.IsError || !strings.Contains(result.Flatten(), "invalid arguments") {
+			t.Error(result.Flatten())
 		}
 	}
 }

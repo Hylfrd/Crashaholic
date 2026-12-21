@@ -27,13 +27,15 @@ type Package struct {
 	ID           string           `toml:"id"`
 	Version      string           `toml:"version,omitempty"`
 	Platform     string           `toml:"platform,omitempty"`
-	Roles        []string         `toml:"roles"`
+	Roles        []string         `toml:"roles,omitempty"`
 	Python       string           `toml:"python,omitempty"`
 	Capabilities []Capability     `toml:"capability,omitempty"`
 	Skills       []SkillRef       `toml:"skill,omitempty"`
 	Servers      []toolmcp.Server `toml:"mcp,omitempty"`
 }
 type Capability struct {
+	Guide    string   `toml:"guide,omitempty"`
+	Version  string   `toml:"version,omitempty"`
 	ID       string   `toml:"id"`
 	Summary  string   `toml:"summary"`
 	Commands []string `toml:"commands,omitempty"`
@@ -48,7 +50,8 @@ type SkillRef struct {
 type Extension struct {
 	Key, Kind, Name, Description, Path string
 	Problem                            string
-	Roles                              []string
+	Guide                              *skill.Skill
+	MethodGuides                       map[string]skill.Skill
 	Disabled                           bool
 	Capability                         *Capability
 	Skill                              *skill.Skill
@@ -119,25 +122,10 @@ func readSkill(dir, file string, local bool) (skill.Skill, error) {
 	return s, nil
 }
 
-func rolesOf(roles, parent []string) ([]string, error) {
-	if roles == nil {
-		roles = parent
-	}
-	if len(roles) == 0 {
-		return nil, errors.New("角色不能为空")
-	}
-	for _, r := range roles {
-		if !slices.Contains(parent, r) {
-			return nil, fmt.Errorf("未授权角色 %q", r)
-		}
-	}
-	return roles, nil
-}
-
 func (c Config) LocalPackage() (Package, error) {
 	path := c.ExtensionPath(LocalTools)
 	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
-		return Package{Schema: 1, ID: "local", Roles: []string{"main", "triage", "command", "solver", "writeup"}}, nil
+		return Package{Schema: 2, ID: "local"}, nil
 	}
 	return readPackage(path)
 }
@@ -161,17 +149,11 @@ func readPackage(path string) (Package, error) {
 func (c Config) bundle(file string, p Package, allowMissing bool) (Bundle, error) {
 	b := Bundle{File: file, Package: p}
 	local := file == LocalTools
-	if p.Schema != 1 || !validID.MatchString(p.ID) || local != (p.ID == "local") {
+	if (p.Schema != 1 && p.Schema != 2) || !validID.MatchString(p.ID) || local != (p.ID == "local") {
 		return b, errors.New("清单版本或包名无效，local 为保留名称")
 	}
 	if p.Platform != "" && p.Platform != runtime.GOOS+"-"+runtime.GOARCH {
 		return b, fmt.Errorf("仅适用于 %s", p.Platform)
-	}
-	if len(p.Roles) == 0 {
-		return b, errors.New("包需要明确指定角色")
-	}
-	if _, err := rolesOf(p.Roles, []string{"main", "triage", "command", "solver", "writeup"}); err != nil {
-		return b, err
 	}
 	dir := filepath.Dir(c.ExtensionPath(file))
 	seen := map[string]bool{}
@@ -183,10 +165,12 @@ func (c Config) bundle(file string, p Package, allowMissing bool) (Bundle, error
 		e.Key = p.ID + "/" + e.Key
 		e.Disabled = slices.Contains(c.Tools.Disabled, e.Key) || slices.Contains(c.Tools.Disabled, p.ID)
 		e.Disabled = e.Disabled || (e.Skill != nil && c.Tools.DisableSkills) || (e.Server != nil && c.Tools.DisableMCP) || (e.Capability != nil && c.Tools.DisableShell)
-		var err error
-		e.Roles, err = rolesOf(e.Roles, p.Roles)
-		if err != nil {
-			return err
+		if err := bindGuides(&e, dir, local, p.Schema); err != nil {
+			if !local || !allowMissing {
+				return fmt.Errorf("%s: %w", e.Name, err)
+			}
+			e.Problem = err.Error()
+			e.Disabled = true
 		}
 		b.Entries = append(b.Entries, e)
 		return nil
@@ -221,7 +205,7 @@ func (c Config) bundle(file string, p Package, allowMissing bool) (Bundle, error
 		if len(v.Modules) > 0 {
 			kind = "Python"
 		}
-		if err := add(Extension{Key: "cap/" + v.ID, Name: v.ID, Description: v.Summary, Kind: kind, Roles: v.Roles, Capability: &v}); err != nil {
+		if err := add(Extension{Key: "cap/" + v.ID, Name: v.ID, Description: v.Summary, Kind: kind, Capability: &v}); err != nil {
 			return b, err
 		}
 	}
@@ -229,29 +213,26 @@ func (c Config) bundle(file string, p Package, allowMissing bool) (Bundle, error
 		s, err := readSkill(dir, ref.Path, local)
 		if err != nil {
 			if allowMissing && local {
-				if e := add(Extension{Key: fmt.Sprintf("missing/%d", index), Kind: "Skill", Name: filepath.Base(filepath.Dir(ref.Path)), Path: ref.Path, Roles: ref.Roles, Problem: err.Error()}); e != nil {
+				if e := add(Extension{Key: fmt.Sprintf("missing/%d", index), Kind: "Skill", Name: filepath.Base(filepath.Dir(ref.Path)), Path: ref.Path, Problem: err.Error()}); e != nil {
 					return b, e
 				}
 				continue
 			}
 			return b, fmt.Errorf("%s: %w", ref.Path, err)
 		}
-		if err = add(Extension{Key: "skill/" + s.Name, Kind: "Skill", Name: s.Name, Description: s.Description, Roles: ref.Roles, Skill: &s, Path: ref.Path}); err != nil {
+		if err = add(Extension{Key: "skill/" + s.Name, Kind: "Skill", Name: s.Name, Description: s.Description, Skill: &s, Path: ref.Path}); err != nil {
 			return b, err
 		}
 	}
 	for _, v := range p.Servers {
-		if v.Roles == nil {
-			v.Roles = p.Roles
-		}
 		if err := v.Validate(); err != nil {
 			return b, err
 		}
-		if err := add(Extension{Key: "mcp/" + v.Name, Kind: "MCP", Name: v.Name, Description: strings.Join(v.Allow, ", "), Roles: v.Roles, Server: &v}); err != nil {
+		if err := add(Extension{Key: "mcp/" + v.Name, Kind: "MCP", Name: v.Name, Description: fmt.Sprintf("%d 个方法", len(v.Allow)), Server: &v}); err != nil {
 			return b, err
 		}
 	}
-	return b, nil
+	return b, checkNames(nil, b)
 }
 
 func (c Config) Bundles() []Bundle {
@@ -280,24 +261,11 @@ func (c Config) Bundles() []Bundle {
 
 func conflict(all []Bundle, b Bundle) error {
 	for _, prev := range all {
-		if prev.Problem != "" {
-			continue
-		}
-		if prev.ID == b.ID {
+		if prev.Problem == "" && prev.ID == b.ID {
 			return fmt.Errorf("已存在同名包 %s", b.ID)
 		}
-		for _, x := range prev.Entries {
-			if x.Capability != nil || x.Problem != "" {
-				continue
-			}
-			for _, y := range b.Entries {
-				if x.Kind == y.Kind && x.Name == y.Name {
-					return fmt.Errorf("%s 名称冲突 %s", x.Kind, x.Name)
-				}
-			}
-		}
 	}
-	return nil
+	return checkNames(all, b)
 }
 
 // Preview never launches an interpreter, script or MCP server.
@@ -329,7 +297,7 @@ func (c Config) SaveLocal(before, next Package) error {
 		return err
 	}
 	for _, e := range b.Entries {
-		if e.Problem != "" && !slices.ContainsFunc(before.Skills, func(old SkillRef) bool { return old.Path == e.Path }) {
+		if e.Problem != "" && (e.Kind != "Skill" || !slices.ContainsFunc(before.Skills, func(old SkillRef) bool { return old.Path == e.Path })) {
 			return errors.New(e.Problem)
 		}
 	}

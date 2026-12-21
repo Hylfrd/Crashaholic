@@ -23,10 +23,16 @@ type app struct {
 	cfg                            settings.Config
 	screen                         tcell.Screen
 	projects                       []service.ProjectState
+	servicePID                     int
+	confirmStop                    bool
+	stopping                       chan error
 	pendingDelete                  *project.Info
 	backend                        *backend
 	board                          board
 	lines                          []line
+	progress                       turnProgress
+	sending                        chan error
+	preview                        chan service.HistoryEntry
 	settings, pasted, quit         bool
 	prefs                          preferences
 	compose                        composer
@@ -65,11 +71,45 @@ func Run(ctx context.Context, cfg settings.Config) error {
 	go s.ChannelEvents(events, done)
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
+	animation := time.NewTicker(125 * time.Millisecond)
+	defer animation.Stop()
+	var skipPaste bool
 	a.draw()
 	for !a.quit {
 		select {
 		case <-ctx.Done():
 			return nil
+		case err := <-a.stopping:
+			a.stopping = nil
+			a.confirmStop = false
+			if err == nil {
+				return nil
+			}
+			a.note = "未确认后台停止：" + err.Error()
+		case err := <-a.sending:
+			a.sending = nil
+			if err != nil {
+				a.note = "草稿已保留，重发前请核对会话。" + err.Error()
+				break
+			}
+			a.resetComposer()
+			a.form, a.draft, a.scroll = "", editor{}, 0
+			a.refresh()
+		case entry := <-a.preview:
+			a.preview = nil
+			if a.form != "" || a.panelOptions != nil || a.modelMenu != nil || entry.Position < 0 {
+				continue
+			}
+			if entry.ID != a.progress.id {
+				// A new turn's origin must be checked before showing any text.
+				a.refresh()
+			} else if !a.progress.update(entry) {
+				continue
+			}
+		case <-animation.C:
+			if a.stopping == nil && !a.animate() {
+				continue
+			}
 		case result := <-a.clip:
 			a.applyClip(result)
 		case result := <-a.prefs.pending:
@@ -84,25 +124,36 @@ func Run(ctx context.Context, cfg settings.Config) error {
 		case <-tick.C:
 			// The terminal owns uncommitted IME text and does not send a
 			// composition-start event. Avoid moving its cursor on timer ticks.
-			if a.form != "" || a.pendingDelete != nil || a.settings || (a.panelOptions != nil && a.panelOptions.editing) {
+			if a.form != "" || a.pendingDelete != nil || a.confirmStop || a.settings || (a.panelOptions != nil && a.panelOptions.editing) {
 				continue
 			}
 			if a.backend == nil {
-				previous, note := a.projects, a.note
+				previous, note, pid := a.projects, a.note, a.servicePID
 				a.list()
-				if reflect.DeepEqual(previous, a.projects) && note == a.note {
+				if reflect.DeepEqual(previous, a.projects) && note == a.note && pid == a.servicePID {
 					continue
 				}
 				break
 			}
-			previous, lines, note := a.board, a.lines, a.note
+			previous, lines, note, progress := a.board, a.lines, a.note, a.progress
 			a.refresh()
-			if note == a.note && reflect.DeepEqual(previous, a.board) && reflect.DeepEqual(lines, a.lines) && a.panelOptions == nil {
+			if note == a.note && progress == a.progress && reflect.DeepEqual(previous, a.board) && reflect.DeepEqual(lines, a.lines) && a.panelOptions == nil {
 				continue
 			}
 		case ev, ok := <-events:
 			if !ok {
 				return nil
+			}
+			if a.sending != nil || skipPaste {
+				// Freeze the submitted draft until the service accepts it. Don't
+				// submit again on Enter or change attachments mid-transfer.
+				if e, ok := ev.(*tcell.EventPaste); ok {
+					skipPaste = e.Start()
+				}
+				if e, ok := ev.(*tcell.EventKey); ok && e.Key() == tcell.KeyCtrlC {
+					return nil
+				}
+				continue
 			}
 			switch e := ev.(type) {
 			case *tcell.EventKey:
@@ -127,11 +178,13 @@ func (a *app) list() {
 	var state service.Status
 	if err := a.client().Call(service.Request{Action: "status"}, &state); err != nil {
 		a.disconnected = true
+		a.servicePID = 0
 		a.note = err.Error()
 		a.projects = nil
 		a.menu = min(a.menu, projectOffset-1)
 		return
 	}
+	a.servicePID = state.PID
 	if a.disconnected {
 		a.note = "后台已连接"
 		a.disconnected = false
@@ -152,6 +205,8 @@ func (a *app) close() {
 	a.backend = nil
 	a.board = board{}
 	a.lines = nil
+	a.progress = turnProgress{}
+	a.preview = nil
 	a.historyRows = markdownCache{}
 }
 func (a *app) open(name string) {
@@ -218,15 +273,18 @@ func (a *app) refresh() {
 func (a *app) read() {
 	_, s := a.current()
 	a.lines = nil
+	a.preview = nil
+	a.progress = turnProgress{}
 	if s.ID == "" {
 		return
 	}
-	lines, err := a.backend.history(s.ID, s.Override, a.board, a.expandMessages)
+	lines, progress, err := a.backend.history(s.ID, s.Override, a.board, a.expandMessages)
 	if err != nil {
 		a.note = err.Error()
 		return
 	}
 	a.lines = lines
+	a.progress = progress
 }
 
 func (a *app) choose(index, member int) {
@@ -255,8 +313,14 @@ func (a *app) menuAction(i int) {
 		a.begin("manual")
 	case 1:
 		a.begin("auto")
-	case 2:
+	case 2, 3:
+		a.prefs = preferences{manager: i == 3}
+		a.note = ""
 		a.settings = true
+	case homeStop:
+		a.confirmStop = true
+		a.note = ""
+		a.hits = nil
 	default:
 		a.open(a.projects[i-projectOffset].ID)
 	}
@@ -296,11 +360,16 @@ func (a *app) submit() {
 			a.note = "发送失败，草稿已保留。" + e.Error()
 			return
 		}
-		err = a.backend.call(service.Request{Action: "send", Command: service.Command{Session: s.ID, Message: value}, Uploads: a.compose.files}, nil)
-		if err == nil {
-			a.scroll = 0
-			a.refresh()
+		if a.compose.cancel != nil {
+			a.note = "请等剪贴板读取完成后再发送"
+			return
 		}
+		req := service.Request{Action: "send", Command: service.Command{Session: s.ID, Message: value}, Uploads: a.compose.files}
+		done := make(chan error, 1)
+		a.sending = done
+		b := a.backend
+		go func() { done <- b.call(req, nil) }()
+		return
 	default:
 		var p project.Info
 		err = a.client().Call(service.Request{Action: "create", Project: value, Mode: a.form}, &p)
@@ -322,6 +391,19 @@ func (a *app) submit() {
 }
 
 func (a *app) key(e *tcell.EventKey) {
+	if a.confirmStop {
+		if !a.pasted && a.stopping == nil {
+			switch {
+			case e.Rune() == 'y' || e.Rune() == 'Y':
+				a.stopBackend()
+			case e.Rune() == 'q' || e.Rune() == 'Q':
+				a.quit = true
+			case e.Key() == tcell.KeyEscape || e.Key() == tcell.KeyEnter || e.Rune() == 'n' || e.Rune() == 'N' || e.Key() == tcell.KeyCtrlC:
+				a.cancelStop()
+			}
+		}
+		return
+	}
 	if a.pendingDelete != nil {
 		if !a.pasted {
 			switch {
@@ -380,15 +462,17 @@ func (a *app) key(e *tcell.EventKey) {
 	}
 	if a.backend == nil {
 		switch {
-		case r == 'p' && a.menu >= projectOffset && a.menu-projectOffset < len(a.projects):
+		case (r == 'p' || r == 'P') && a.menu >= projectOffset && a.menu-projectOffset < len(a.projects):
 			p := a.projects[a.menu-projectOffset]
 			b := backend{client: a.client(), id: p.ID}
 			if err := b.pause(!p.Options.Paused); err != nil {
 				a.note = err.Error()
 			}
 			a.list()
-		case k == tcell.KeyEscape || r == 'q':
+		case k == tcell.KeyEscape || r == 'q' || r == 'Q':
 			a.quit = true
+		case r == 'x' || r == 'X':
+			a.menuAction(homeStop)
 		case k == tcell.KeyLeft && a.menu >= projectOffset:
 			a.menu = min(projectOffset-1, a.menu-projectOffset)
 		case k == tcell.KeyRight && len(a.projects) > 0 && a.menu < projectOffset:
@@ -403,15 +487,12 @@ func (a *app) key(e *tcell.EventKey) {
 			a.menuAction(0)
 		case r == 'a':
 			a.menuAction(1)
-		case r == 's':
+		case r == 's' || r == 'S':
 			a.menuAction(2)
-		case r == 'r':
-			if a.disconnected {
-				if err := a.client().Ensure(a.ctx); err != nil {
-					a.note = err.Error()
-					return
-				}
-			}
+		case r == 't' || r == 'T':
+			a.menuAction(3)
+		case r == 'r' || r == 'R':
+			// Refresh is read-only, including after another client stopped the service.
 			a.list()
 		}
 		return
@@ -431,9 +512,9 @@ func (a *app) key(e *tcell.EventKey) {
 		a.choose(a.selected+1, -1)
 	case k == tcell.KeyHome || r == 'm':
 		a.choose(0, 0)
-	case r == 's':
+	case r == 's' || r == 'S':
 		a.openProjectPanel()
-	case r == 'h' && s.ID != "":
+	case (r == 'h' || r == 'H') && s.ID != "":
 		a.expandMessages = !a.expandMessages
 		a.scroll = 0
 		a.read()
@@ -450,7 +531,7 @@ func (a *app) key(e *tcell.EventKey) {
 		a.attachmentKey(e)
 	case (k == tcell.KeyEnter || r == 'i') && s.ID != "":
 		a.begin("chat")
-	case r == 'p':
+	case r == 'p' || r == 'P':
 		if err := a.backend.pause(!a.board.Paused); err != nil {
 			a.note = err.Error()
 		}
@@ -459,7 +540,7 @@ func (a *app) key(e *tcell.EventKey) {
 }
 
 func (a *app) mouse(e *tcell.EventMouse) {
-	if a.pendingDelete != nil && e.Buttons() != tcell.Button1 {
+	if (a.pendingDelete != nil || a.confirmStop) && e.Buttons() != tcell.Button1 {
 		return
 	}
 	if a.settings {

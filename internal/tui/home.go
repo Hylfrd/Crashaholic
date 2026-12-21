@@ -2,15 +2,22 @@ package tui
 
 import (
 	"fmt"
-	"github.com/Autumn-27/artex/internal/service"
+	"io"
 	"strings"
+
+	"github.com/Autumn-27/artex/internal/service"
 )
 
-var homeActions = [...][2]string{{"M", "新建手动项目"}, {"A", "新建自动项目"}, {"S", "设置"}}
+var homeActions = [...][2]string{{"M", "新建手动项目"}, {"A", "新建自动项目"}, {"S", "设置"}, {"T", "工具管理"}, {"X", "停止后台…"}}
 
 const projectOffset = len(homeActions)
+const homeStop = projectOffset - 1
 
 func (a *app) home() {
+	if a.prefs.manager {
+		a.toolManager()
+		return
+	}
 	if a.settings {
 		a.configView()
 		return
@@ -23,6 +30,16 @@ func (a *app) home() {
 	a.put(center-10, y, 10, "C R A S H", white, ground, true)
 	a.put(center, y, 11, "A H O L I C", mint, ground, true)
 	a.rule(center+15, y, 7)
+	running, queued := 0, 0
+	for _, p := range a.projects {
+		running += p.Running
+		queued += p.Queued
+	}
+	if a.disconnected {
+		a.put(x, y+1, width, "后台未连接 · R 刷新状态 · 重新打开应用可启动后台", gold, ground, false)
+	} else {
+		a.put(x, y+1, width, fmt.Sprintf("后台 PID %d  ·  执行 %d  ·  排队 %d", a.servicePID, running, queued), dim, ground, false)
+	}
 	y += 3
 	col := width * 45 / 100
 	right := x + col + 4
@@ -78,7 +95,44 @@ func (a *app) home() {
 		a.put(right+rw-7, top, 7, p.State(), color, ground, true)
 		a.hits = append(a.hits, hit{right + rw - 7, top, 7, 1, func() { a.menuAction(i + projectOffset) }})
 	}
-	a.footer("↑↓ 选择   ←→ 切栏   Enter 打开   P 启停   R 刷新   Q 退出界面", text)
+	a.footer("↑↓ 选择  Enter 打开  P 启停项目  R 刷新  Q 仅退出界面  X 停止后台", text)
+}
+
+func (a *app) cancelStop() {
+	a.confirmStop = false
+	a.hits = nil
+}
+
+func (a *app) stopBackend() {
+	if !a.confirmStop || a.stopping != nil {
+		return
+	}
+	a.hits = nil
+	done := make(chan error, 1)
+	a.stopping = done
+	ctx, root := a.ctx, a.cfg.Root
+	go func() { done <- service.Manage(ctx, root, "stop", io.Discard) }()
+}
+
+func (a *app) stopDialog() {
+	a.hits = nil
+	w := min(66, a.w-6)
+	x, y := (a.w-w)/2, (a.h-12)/2
+	a.fill(x, y, w, 12, panel)
+	a.put(x, y, w, strings.Repeat("━", w), gold, panel, false)
+	a.put(x+3, y+2, w-6, "停止后台并退出？", white, panel, true)
+	a.put(x+3, y+4, w-6, "全部项目将停止，正在执行的任务会中断。", gold, panel, false)
+	a.put(x+3, y+5, w-6, "保留项目和历史记录，连接此后台的其他终端将断开。", text, panel, false)
+	if a.stopping != nil {
+		a.put(x+3, y+9, w-6, activityIcon()+" 正在等待后台停止…", mint, panel, true)
+		a.footer("停止后将退出当前界面", text)
+		return
+	}
+	a.put(x+3, y+7, w-6, "只想退出当前界面？按 Q，后台继续运行。", text, panel, false)
+	a.put(x+3, y+9, 18, " Enter 取消 ", white, active, true)
+	a.put(x+w-19, y+9, 16, " Y 停止后台 ", white, red, true)
+	a.hits = []hit{{x + 3, y + 9, 12, 1, a.cancelStop}, {x + w - 19, y + 9, 12, 1, a.stopBackend}}
+	a.footer("Enter / Esc 取消    Y 停止全部项目并退出    Q 仅退出界面", text)
 }
 
 func (a *app) askDelete() {
@@ -140,9 +194,9 @@ func (a *app) dialog() {
 	a.fill(x, y, w, 12, panel)
 	a.put(x, y, w, strings.Repeat("━", w), brand, panel, false)
 	a.put(x+3, y+2, w-6, "创建"+modeName(a.form), white, panel, true)
-	hint := "打开项目后可直接发题，或按 S 选配项目 MCP。"
+	hint := "给 Main 发消息即启动。按 P 暂停或恢复。"
 	if a.form == "auto" {
-		hint = "创建后选择比赛 MCP 和赛程。"
+		hint = "创建后设置比赛 MCP 与赛程，按 P 启用。"
 	}
 	a.put(x+3, y+4, w-6, hint, text, panel, false)
 	a.put(x+3, y+6, w-6, "项目名称", mint, panel, true)

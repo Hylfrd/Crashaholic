@@ -102,12 +102,17 @@ func (r *Runtime) launch(call context.Context, s project.Session, command string
 	if r.ctx.Err() != nil {
 		return nil, r.ctx.Err()
 	}
-	state, e := r.control(s.ChallengeID)
-	if e != nil {
-		return nil, e
+	if r.paused || !r.windowOpen {
+		return nil, errors.New("project paused or outside running window")
 	}
-	if r.paused || state.Paused || state.Reason != "" || state.waiting() {
-		return nil, errors.New("challenge not active")
+	if s.ChallengeID != "" {
+		state, e := r.control(s.ChallengeID)
+		if e != nil {
+			return nil, e
+		}
+		if !state.allows(s.Role) {
+			return nil, errors.New("challenge not active")
+		}
 	}
 	if _, ok := r.active[s.ID]; !ok {
 		return nil, errors.New("inactive session")
@@ -182,7 +187,7 @@ func (j *shellTask) finish(ctx context.Context, cmd *exec.Cmd, err error) {
 }
 
 func (r *Runtime) jobTools(s project.Session) []tool.CoreTool {
-	if r.Config.Tools.DisableShell || runtime.GOOS != "linux" || s.Role == "main" || s.Role == "writeup" {
+	if r.Config.Tools.DisableShell || runtime.GOOS != "linux" {
 		return nil
 	}
 	input := []field{{name: "command"}, {name: "timeout_ms", min: 1, max: 86400000, optional: true}}

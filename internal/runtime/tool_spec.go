@@ -143,7 +143,8 @@ func ctxSpec(name, desc string, params []field, run func(context.Context, args) 
 	// Only explicitly reviewed, independent reads may share a scheduling slot.
 	var read bool
 	switch name {
-	case "list_files", "read_file", "read_writeup", "read_attachment", "project_status", "team_status", "main_inbox",
+	case "list_files", "read_file", "read_writeup", "read_attachment", "project_status", "team_status", "inbox",
+		"project_events", "project_usage", "conversation_list", "conversation_get", "session_list", "session_status", "session_history", "delivery_history",
 		"list_challenges", "list_categories", "list_contests", "contest_catalog":
 		read = true
 	}

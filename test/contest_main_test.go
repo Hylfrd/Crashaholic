@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // Model and competition are both local fixtures. Discovery and listing must
@@ -90,8 +91,8 @@ func TestMainOwnsContestIntake(t *testing.T) {
 	})
 	check(t, e)
 	defer r.Close()
-	check(t, r.Configure("sample", "", "", nil))
-	_, e = r.Send("main", "fixture")
+	check(t, r.Configure("sample", time.Now().Add(-time.Hour).Format(time.RFC3339), time.Now().Add(time.Hour).Format(time.RFC3339), nil))
+	_, e = r.SendFiles("main", "fixture", nil)
 	check(t, e)
 	main := receiveTurn(t, starts)
 	call := func(name, input string, fail bool) string {
@@ -109,7 +110,12 @@ func TestMainOwnsContestIntake(t *testing.T) {
 		t.Fatalf("missing %s", name)
 		return ""
 	}
-	call("project_control", `{"action":"resume"}`, true)
+	for _, v := range main.Tools {
+		switch v.Name() {
+		case "solver_limit", "project_control", "set_schedule":
+			t.Fatalf("unexpected config tool %s", v.Name())
+		}
+	}
 	old := call("contest_catalog", `{"kind":"challenges","difficulty":"easy","page":2}`, false)
 	direct := call("list_challenges", `{"difficulty":"easy","page":2}`, false)
 	if old != direct || !strings.Contains(direct, `"external_id":"C"`) {
@@ -121,7 +127,6 @@ func TestMainOwnsContestIntake(t *testing.T) {
 	const selection = `{"server":"sample","external_ids":"A,B"}`
 	call("contest_import", selection, true)
 	check(t, r.PauseFromUI(false))
-	call("project_control", `{"action":"resume"}`, false)
 	got := call("contest_import", selection, false)
 	triage := receiveTurn(t, starts)
 	for _, v := range triage.Tools {
@@ -202,7 +207,7 @@ func TestMainReviewsPlatformReceipts(t *testing.T) {
 	})
 	check(t, e)
 	defer r.Close()
-	check(t, r.Configure("sample", "", "", nil))
+	check(t, r.Configure("sample", time.Now().Add(-time.Hour).Format(time.RFC3339), time.Now().Add(time.Hour).Format(time.RFC3339), nil))
 	check(t, r.PauseFromUI(false))
 	main := receiveTurn(t, starts)
 	if !strings.Contains(main.Message, f.ID) {

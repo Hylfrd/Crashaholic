@@ -17,6 +17,7 @@ type projectPanel struct {
 	zone         *time.Location
 	servers      []string
 	row          int
+	first        int
 	editing      bool
 }
 
@@ -37,6 +38,9 @@ func (a *app) openProjectPanel() {
 		return
 	}
 	p := &projectPanel{before: o, next: o}
+	if a.board.Mode == "manual" {
+		p.first, p.row = projectWriteups, projectWriteups
+	}
 	if p.next.Zone == "" {
 		p.next.Zone = "Asia/Shanghai"
 	}
@@ -57,17 +61,13 @@ func matchPhase(o runtime.Options, mode string) string {
 	switch {
 	case o.Paused:
 		return "已暂停"
-	case mode == "auto" && o.Server == "":
+	case mode == "auto" && (o.Server == "" || o.Start <= 0 || o.End <= o.Start):
 		return "待配置"
-	case mode == "auto" && o.Unscheduled():
-		return "比赛中"
-	case o.End > 0 && now >= o.End:
+	case mode == "auto" && now >= o.End:
 		return "已结束"
-	case mode == "auto" && (o.Start == 0 || o.End == 0):
-		return "待配置"
-	case o.Start > now:
-		return "未开赛"
-	case o.Start > 0:
+	case mode == "auto" && o.Start > now:
+		return "待开始"
+	case mode == "auto":
 		return "比赛中"
 	}
 	return "运行中"
@@ -83,14 +83,16 @@ func (a *app) projectSummary(x, bottom int) {
 	if bottom < 21 {
 		return
 	}
-	if o.Unscheduled() {
-		if a.board.Mode == "auto" {
-			a.put(x+2, 16, 22, "手动启停", dim, panel, false)
-			a.put(x+2, 17, 22, "后台重启后按 P 开始", text, panel, false)
-		} else if o.Server != "" {
+	if a.board.Mode == "manual" {
+		if o.Server != "" {
 			a.put(x+2, 16, 22, "项目 MCP", dim, panel, false)
 			a.put(x+2, 17, 22, o.Server, text, panel, false)
 		}
+		return
+	}
+	if o.Unscheduled() || o.Server == "" {
+		a.put(x+2, 16, 22, "等待配置", dim, panel, false)
+		a.put(x+2, 17, 22, "按 S 设置 MCP 与赛程", text, panel, false)
 		return
 	}
 	loc, err := time.LoadLocation(o.Zone)
@@ -163,6 +165,9 @@ func (a *app) saveProjectPanel() {
 	a.panelOptions = nil
 	a.note = "项目设置已保存"
 	a.refresh()
+	if a.board.Mode == "auto" && !a.disconnected && a.board.Paused && p.next.Server != "" && p.next.End > time.Now().UnixMilli() {
+		a.note = "项目设置已保存。按 P 启用赛程"
+	}
 }
 
 func (a *app) projectKey(e *tcell.EventKey) {
@@ -209,7 +214,8 @@ func (a *app) projectKey(e *tcell.EventKey) {
 		if k == tcell.KeyUp || k == tcell.KeyBacktab {
 			d = -1
 		}
-		p.row = (p.row + d + projectSave + 1) % (projectSave + 1)
+		count := projectSave - p.first + 1
+		p.row = p.first + (p.row-p.first+d+count)%count
 	case tcell.KeyDelete:
 		switch p.row {
 		case projectStart:
@@ -259,7 +265,7 @@ func (a *app) drawProjectPanel() {
 	if a.h >= 24 {
 		step = 2
 	}
-	h := 10 + 6*step
+	h := 10 + (projectSave-p.first+1)*step
 	x, y := (a.w-w)/2, (a.h-1-h)/2
 	a.fill(x, y, w, h, panel)
 	a.put(x, y, w, strings.Repeat("━", w), brand, panel, false)
@@ -268,9 +274,11 @@ func (a *app) drawProjectPanel() {
 		a.put(x+w-17, y+1, 15, "Ctrl+D 删除项目", red, panel, false)
 		a.hits = append(a.hits, hit{x + w - 17, y + 1, 15, 1, a.askDelete})
 	}
-	status := "手动启停"
+	status := "未设置赛程"
 	now := time.Now().UnixMilli()
 	switch {
+	case a.board.Mode == "manual":
+		status = "不限时"
 	case (o.Start == 0) != (o.End == 0) || o.Start > 0 && o.End <= o.Start:
 		status = "赛程不完整"
 	case a.board.Mode == "auto" && o.Server == "":
@@ -281,20 +289,21 @@ func (a *app) drawProjectPanel() {
 		status = "未开始"
 	case o.Start > 0:
 		status = "比赛中"
-	case a.board.Mode == "manual":
-		status = "不限时"
 	}
 	if a.board.Paused {
 		status += "   已暂停"
 	}
-	if o.End > o.Start && o.Start > 0 {
+	if a.board.Mode == "auto" && o.End > o.Start && o.Start > 0 {
 		minutes := (o.End - o.Start) / 60000
 		status += fmt.Sprintf("   时长 %d 小时 %d 分", minutes/60, minutes%60)
 	}
 	a.put(x+3, y+3, w-6, modeName(a.board.Mode)+"    "+status, mint, panel, false)
 	values := p.fields()
 	for i, name := range []string{"比赛时区", "开始时间", "结束时间", "生成 Writeup", "项目 MCP", "保存设置"} {
-		row := y + 5 + i*step
+		if i < p.first {
+			continue
+		}
+		row := y + 5 + (i-p.first)*step
 		bg, fg := panel, text
 		if i == p.row {
 			bg, fg = active, white
@@ -320,13 +329,11 @@ func (a *app) drawProjectPanel() {
 			a.hits = append(a.hits, hit{x + 2, row, w - 4, 1, func() { p.row = i; a.projectKey(tcell.NewEventKey(tcell.KeyEnter, 0, 0)) }})
 		}
 	}
-	clockHint := "YYYY-MM-DD HH:MM    Delete 清空    两项都留空可手动启停"
-	hints := []string{"例如 Asia/Shanghai 或 UTC，切换时区保持比赛时刻不变", clockHint, clockHint, "← → 切换是否生成解题报告", "← → 选择已配置的比赛服务", "仅保存配置，暂停和恢复请在项目内按 P"}
-	if a.board.Mode == "auto" && o.Unscheduled() {
-		hints[projectSave] = "留空时按 P 开始或停止，后台重启后需按 P"
-	}
+	clockHint := "YYYY-MM-DD HH:MM    Delete 清空    需填写完整赛程"
+	hints := []string{"例如 Asia/Shanghai 或 UTC，切换时区保持比赛时刻不变", clockHint, clockHint, "← → 切换是否生成解题报告", "← → 选择已配置的比赛服务", "保存后按 P 启用，项目仅在赛程内运行"}
 	if a.board.Mode == "manual" {
-		hints[projectServer] = "← → 选择 Main 使用的 MCP，手动收题与交付保持不变"
+		hints[projectServer] = "← → 选择可选的项目 MCP；关联平台题号后才会提交"
+		hints[projectSave] = "向 Main 发消息会恢复项目，已暂停的单题保持暂停"
 	}
 	a.put(x+3, y+h-2, w-6, hints[p.row], dim, panel, false)
 	if p.editing {

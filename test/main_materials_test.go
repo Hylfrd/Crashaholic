@@ -27,7 +27,7 @@ func TestMainSourceUpdates(t *testing.T) {
 	check(t, err)
 	triage := receiveTurn(t, starts)
 	for _, f := range triage.Tools {
-		if f.Name() == "update_source" || f.Name() == "add_hint" {
+		if f.Name() == "conversation_update" || f.Name() == "conversation_create" {
 			t.Fatal("material edit exposed to triage")
 		}
 	}
@@ -38,7 +38,7 @@ func TestMainSourceUpdates(t *testing.T) {
 	for _, f := range main.Tools {
 		tools[f.Name()] = f
 	}
-	if tools["update_source"] == nil || tools["add_hint"] == nil {
+	if tools["conversation_update"] == nil || tools["conversation_create"] == nil {
 		t.Fatal("missing Main tools")
 	}
 	update := func(wantError bool, a map[string]any) {
@@ -46,7 +46,7 @@ func TestMainSourceUpdates(t *testing.T) {
 		a["challenge_id"] = c.ID
 		raw, err := json.Marshal(a)
 		check(t, err)
-		res, err := tools["update_source"].Call(t.Context(), raw, nil)
+		res, err := tools["conversation_update"].Call(t.Context(), raw, nil)
 		check(t, err)
 		if res.IsError != wantError {
 			t.Fatalf("update %v: %s", a, res.Flatten())
@@ -73,7 +73,7 @@ func TestMainSourceUpdates(t *testing.T) {
 		t.Fatal("original was changed")
 	}
 	var wg sync.WaitGroup
-	for i, name := range []string{"add_hint", "update_source"} {
+	for i, name := range []string{"conversation_update", "conversation_update"} {
 		wg.Go(func() {
 			raw, _ := json.Marshal(map[string]string{"challenge_id": c.ID, "hint": []string{"three", "four"}[i]})
 			result, e := tools[name].Call(t.Context(), raw, nil)
@@ -95,7 +95,7 @@ func TestMainSourceUpdates(t *testing.T) {
 	}
 }
 
-func TestAutoMainSourceOwnedByAdapter(t *testing.T) {
+func TestAutoMainLocalMaterials(t *testing.T) {
 	cfg, e := settings.Load(t.TempDir())
 	check(t, e)
 	cfg.Models["default"] = settings.Model{Provider: "openai", Name: "fixture"}
@@ -111,10 +111,18 @@ func TestAutoMainSourceOwnedByAdapter(t *testing.T) {
 	defer r.Close()
 	_, e = r.SendFiles("main", "read", []project.Upload{{Name: "example", Data: []byte("data")}})
 	check(t, e)
+	seen := map[string]bool{}
 	for _, f := range receiveTurn(t, turns).Tools {
-		switch f.Name() {
-		case "update_source", "add_hint", "receive_challenge":
-			t.Fatalf("unexpected automatic project tool %s", f.Name())
+		seen[f.Name()] = true
+	}
+	for _, name := range []string{"conversation_create", "conversation_update", "read_attachment"} {
+		if !seen[name] {
+			t.Fatalf("missing local tool: %s", name)
 		}
+	}
+	o, e := r.Options()
+	check(t, e)
+	if !o.Paused {
+		t.Fatal("an automatic message must not arm the project")
 	}
 }

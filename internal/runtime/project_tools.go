@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
-	"strings"
 	"sync"
 	"time"
 
@@ -71,7 +70,7 @@ func (r *Runtime) projectTools(ctx context.Context, s project.Session, turn *age
 		close()
 		return failed()
 	}
-	interactive := strings.HasPrefix(key, "user:") || strings.HasPrefix(key, "upload:")
+	interactive := userTurn(key)
 	if r.P.Info.Mode == "manual" && interactive && o.InWindow("manual") && d.Mapping["submit"].Tool != "" {
 		turn.Tools = append(turn.Tools, r.platformLink(o.Server, c))
 		turn.Prompt += "\n本项目已接入平台提交服务。用户委托从该平台选题并完成交付时，逐题登记后用 link_platform_challenge 核对并关联平台题号，确认关联结果，不能只登记本地标题。关联后交付系统自动核验该题后续候选。纯本地题目不关联。旧的本地 DELIVERED 候选仅在用户要求提交该笔时附上 flag_id。DELIVERED 仅指本地交付，不代表平台已通过。"
@@ -84,7 +83,7 @@ func (r *Runtime) projectTools(ctx context.Context, s project.Session, turn *age
 		read := def.Annotations["readOnlyHint"] == true && def.Annotations["destructiveHint"] != true
 		switch {
 		case def.Name == d.Mapping["submit"].Tool:
-			excluded[def.Name] = "由项目交付系统负责提交；以 project_status 的题号关联和回执为准，不是平台拒绝授权"
+			excluded[def.Name] = "由项目交付系统负责提交；以 conversation_get 的题号关联和回执为准，不是平台拒绝授权"
 			continue
 		case !read && !interactive:
 			excluded[def.Name] = "本轮来源为内部通知，宿主仅开放查询；不代表用户或平台缺少权限"
@@ -130,7 +129,7 @@ func (r *Runtime) projectTools(ctx context.Context, s project.Session, turn *age
 	if interactive && o.InWindow(r.P.Info.Mode) {
 		turn.Prompt += operatorMCPGuidance
 	} else {
-		turn.Prompt += "\n本轮是内部通知或项目不在运行窗口，宿主仅开放查询。这不是平台权限错误。平台回执由交付系统单独处理。请核对 project_status 的实际关联和判定，不要把未直接暴露的提交工具说成平台不支持。"
+		turn.Prompt += "\n本轮是内部通知或项目不在运行窗口，宿主仅开放查询。这不是平台权限错误。平台回执由交付系统单独处理。请核对 conversation_get 的实际关联和判定，不要把未直接暴露的提交工具说成平台不支持。"
 	}
 	return deferred, close
 }

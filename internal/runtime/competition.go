@@ -58,7 +58,7 @@ func (r *Runtime) Configure(server, start, end string, wp *bool) error {
 }
 
 // SaveOptions never silently resumes a paused project, or overwrites a
-// concurrent schedule change from Main while the user is editing.
+// concurrent schedule change from another client while the user is editing.
 func (r *Runtime) SaveOptions(before, after Options) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -75,6 +75,9 @@ func (r *Runtime) SaveOptions(before, after Options) error {
 	if _, err = time.LoadLocation(after.Zone); err != nil {
 		return errors.New("时区无效")
 	}
+	if r.P.Info.Mode == "manual" && (after.Start != before.Start || after.End != before.End) && !after.Unscheduled() {
+		return errors.New("手动项目由用户启停，不设赛程")
+	}
 	if (after.Start != 0 || after.End != 0) && (after.Start <= 0 || after.End <= after.Start) {
 		return errors.New("请填写完整赛程，结束时间须晚于开始时间")
 	}
@@ -88,8 +91,10 @@ func (r *Runtime) SaveOptions(before, after Options) error {
 		if err != nil {
 			return err
 		}
-		if len(cs) > 0 {
-			return errors.New("已有赛题，不能更换比赛来源")
+		for _, c := range cs {
+			if c.ExternalID != "" && c.Source == before.Server {
+				return errors.New("已有平台赛题，不能更换比赛来源")
+			}
 		}
 	}
 	if r.P.Info.Mode == "manual" && before.Server != after.Server {
@@ -102,9 +107,8 @@ func (r *Runtime) SaveOptions(before, after Options) error {
 		}
 	}
 	after.Paused = current.Paused
-	// Clearing a schedule or switching the source must not implicitly
-	// enable a manually controlled contest.
-	if r.P.Info.Mode == "auto" && after.Unscheduled() && (!before.Unscheduled() || before.Server != after.Server) {
+	// Changing a schedule or its source requires the user to arm it again.
+	if r.P.Info.Mode == "auto" && (after.Start != before.Start || after.End != before.End || after.Server != before.Server) {
 		after.Paused = true
 	}
 	_, err = r.P.DB.Exec("UPDATE options SET discovery=CASE WHEN server=? THEN discovery ELSE '' END,server=?,start_ms=?,end_ms=?,writeups=?,zone=?,paused=? WHERE id=1", after.Server, after.Server, after.Start, after.End, after.Writeups, after.Zone, after.Paused)
@@ -118,11 +122,14 @@ func (r *Runtime) SaveOptions(before, after Options) error {
 }
 
 func (o Options) InWindow(mode string) bool {
-	if mode == "auto" {
-		return o.live()
+	if o.Paused {
+		return false
+	}
+	if mode == "manual" {
+		return true
 	}
 	now := time.Now().UnixMilli()
-	return !o.Paused && (o.Start == 0 || now >= o.Start) && (o.End == 0 || now < o.End)
+	return o.Server != "" && o.Start > 0 && now >= o.Start && now < o.End
 }
 
 func (o Options) Unscheduled() bool { return o.Start == 0 && o.End == 0 }
@@ -262,15 +269,15 @@ func (r *Runtime) exchange() {
 		r.mu.Lock()
 		o, e := r.Options()
 		var hasItems bool
-		if e == nil && o.live() {
+		if e == nil && o.connectedWindow(r.P.Info.Mode) {
 			if r.P.Info.Mode == "manual" {
-				e = r.P.DB.QueryRow(`SELECT EXISTS(SELECT 1 FROM platform_targets p JOIN current_flags f ON p.challenge_id=f.challenge_id
- WHERE p.server=? AND f.status IN ('DELIVERED','UNKNOWN'))`, o.Server).Scan(&hasItems)
+				e = r.P.DB.QueryRow(`SELECT EXISTS(SELECT 1 FROM platform_targets p JOIN flags f ON p.challenge_id=f.challenge_id
+ WHERE p.server=? AND (f.status='UNKNOWN' OR (f.status='DELIVERED' AND f.id IN (SELECT id FROM current_flags))))`, o.Server).Scan(&hasItems)
 			} else {
 				e = r.P.DB.QueryRow("SELECT EXISTS(SELECT 1 FROM challenges WHERE source=? AND external_id!='')", o.Server).Scan(&hasItems)
 			}
 		}
-		if e != nil || !o.live() || !hasItems {
+		if e != nil || !o.connectedWindow(r.P.Info.Mode) || !hasItems {
 			r.mu.Unlock()
 			if client != nil {
 				client.Close()
@@ -279,7 +286,7 @@ func (r *Runtime) exchange() {
 			continue
 		}
 		deadline := time.Now().Add(45 * time.Second)
-		if o.End > 0 && o.End < deadline.UnixMilli() {
+		if r.P.Info.Mode == "auto" && o.End > 0 && o.End < deadline.UnixMilli() {
 			deadline = time.UnixMilli(o.End)
 		}
 		ctx, cancel := context.WithDeadline(r.ctx, deadline)
@@ -330,17 +337,16 @@ func (r *Runtime) exchange() {
 		}
 	}
 }
-func (o Options) live() bool {
-	now := time.Now().UnixMilli()
-	return !o.Paused && o.Server != "" && (o.Unscheduled() || (o.Start > 0 && now >= o.Start && now < o.End))
+func (o Options) connectedWindow(mode string) bool {
+	return o.Server != "" && o.InWindow(mode)
 }
 func (r *Runtime) live(server string) bool {
 	o, e := r.Options()
-	return e == nil && o.Server == server && o.live()
+	return e == nil && o.Server == server && o.connectedWindow(r.P.Info.Mode)
 }
 
 func (r *Runtime) submitPending(ctx context.Context, c *contest.Client, d contest.Discovery, o Options, check bool) error {
-	flags, e := r.P.CurrentFlags()
+	flags, e := r.P.DeliveryFlags()
 	if e != nil {
 		return e
 	}
@@ -351,7 +357,7 @@ func (r *Runtime) submitPending(ctx context.Context, c *contest.Client, d contes
 		}
 	}
 	for _, f := range flags {
-		if accepted[f.ChallengeID] {
+		if accepted[f.ChallengeID] && f.Status != "UNKNOWN" {
 			continue
 		}
 		ready := f.Status == "FOUND" && r.P.Info.Mode == "auto" || f.Status == "DELIVERED" && r.P.Info.Mode == "manual"
@@ -365,7 +371,7 @@ func (r *Runtime) submitPending(ctx context.Context, c *contest.Client, d contes
 		if e != nil {
 			return e
 		}
-		if state.Paused || state.Reason != "" {
+		if state.Paused || (state.Reason != "" && f.Status != "UNKNOWN") {
 			continue
 		}
 		ch, e := r.P.Challenge(f.ChallengeID)

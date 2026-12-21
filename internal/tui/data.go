@@ -135,18 +135,32 @@ func (b *backend) pause(paused bool) error {
 	return b.call(service.Request{Action: action}, nil)
 }
 
-func (b *backend) history(id, profile string, board board, expanded bool) ([]line, error) {
+func (b *backend) history(id, profile string, board board, expanded bool) ([]line, turnProgress, error) {
 	role, _, _ := strings.Cut(id, "-")
 	var rows []service.HistoryEntry
 	if err := b.call(service.Request{Action: "history", Command: service.Command{Session: id}}, &rows); err != nil {
-		return nil, err
+		return nil, turnProgress{}, err
 	}
+	out, progress := renderHistory(rows, role, board, expanded)
+	if progress.queued > 0 {
+		if _, err := b.cfg.WithSessionModel(role, profile).Model(role); err != nil {
+			out = append(out, line{"系统", "消息已排队，" + err.Error()})
+		}
+	}
+	return out, progress, nil
+}
+
+func renderHistory(rows []service.HistoryEntry, role string, board board, expanded bool) ([]line, turnProgress) {
 	var out []line
 	folded := make(map[int64]bool)
-	var queued bool
+	var progress turnProgress
 	for _, row := range rows {
 		key, pos, detail := row.ID, row.Position, row.Detail
 		x := line{row.Label, row.Text}
+		if pos == 3 {
+			progress.update(row)
+			continue
+		}
 		if pos == 2 {
 			x = inboxLine(x.Label, x.Text, detail)
 		}
@@ -163,16 +177,15 @@ func (b *backend) history(id, profile string, board board, expanded bool) ([]lin
 			continue
 		}
 		if pos == 0 && detail == "queued" {
-			queued = true
+			progress.queued++
+		}
+		if pos == 0 && detail == "running" {
+			progress.id, progress.startedMS = key, row.StartedMS
+			progress.folded = x.Label == "简讯" && role == "main"
 		}
 		out = append(out, x)
 	}
-	if queued {
-		if _, err := b.cfg.WithSessionModel(role, profile).Model(role); err != nil {
-			out = append(out, line{"系统", "消息已排队，" + err.Error()})
-		}
-	}
-	return out, nil
+	return out, progress
 }
 
 func (b board) notice(l line) string {
@@ -213,7 +226,7 @@ func inboxLine(kind, name, detail string) line {
 	case "writeup_ready":
 		return line{"Writeup", name + "  报告已发布"}
 	case "flag_delivered":
-		return line{"Main", name + "  已交付"}
+		return line{"Main", name + "  已交付本地，未确认平台判定"}
 	case "flag_submitting":
 		return line{"Main", name + "  正在提交"}
 	case "flag_accepted":

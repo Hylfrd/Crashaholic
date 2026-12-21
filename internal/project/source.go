@@ -107,6 +107,14 @@ func (p *Project) Challenge(id string) (Challenge, error) {
 	c, _, err := p.readChallenge(p.DB.QueryRow(challengeSelect+" WHERE id=?", id))
 	return c, err
 }
+
+// SharedDir validates each component relative to the project root, even
+// when the platform uses a different canonical name for the temp directory.
+func (p *Project) SharedDir(c Challenge) (string, error) {
+	dir := filepath.Join(c.Dir, "work", "shared")
+	return dir, p.checkDirs(dir)
+}
+
 func (p *Project) Challenges() ([]Challenge, error) {
 	rows, err := p.DB.Query(challengeSelect + " ORDER BY rowid")
 	if err != nil {

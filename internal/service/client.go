@@ -125,8 +125,9 @@ func Manage(ctx context.Context, root, action string, out io.Writer) error {
 		}
 		fmt.Fprintf(out, "后台运行中  PID %d  项目 %d\n", state.PID, len(state.Projects))
 		for _, p := range state.Projects {
-			fmt.Fprintf(out, "  %s  %s\n", p.Name, p.State())
+			fmt.Fprintf(out, "  %s  %s  执行中 %d 轮  排队 %d 条消息\n", p.Name, p.State(), p.Running, p.Queued)
 		}
+		fmt.Fprintln(out, "停止整个后台：ctfagent service stop（首页 X）；Q 只退出界面")
 		return nil
 	case "start":
 	default:
@@ -149,7 +150,9 @@ func (p ProjectState) State() string {
 		return "不可用"
 	case o.Paused:
 		return "已暂停"
-	case p.Mode == "auto" && o.Server == "":
+	case p.Mode == "manual":
+		return "运行中"
+	case o.Server == "" || o.Start <= 0 || o.End <= o.Start:
 		return "待配置"
 	case o.End > 0 && time.Now().UnixMilli() >= o.End:
 		return "已结束"

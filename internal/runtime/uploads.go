@@ -49,6 +49,9 @@ func (r *Runtime) SendFiles(id, msg string, files []project.Upload) (int64, erro
 }
 
 func (r *Runtime) runTurn(ctx context.Context, cfg agent.Config, turn agent.LocalTurn, s project.Session, key, profile string) (string, error) {
+	if s.Role == "main" && userTurn(key) {
+		turn.Tools = append(turn.Tools, r.mainEdits()...)
+	}
 	closeTools := r.attachExtensions(ctx, s, &turn, key)
 	defer closeTools()
 	id, ok := strings.CutPrefix(key, "upload:")
@@ -81,43 +84,41 @@ func (r *Runtime) runTurn(ctx context.Context, cfg agent.Config, turn agent.Loca
 			}
 			return nil, errors.New("当前消息无此附件")
 		}))
-		if r.P.Info.Mode == "manual" {
-			turn.Prompt += " 登记新题时，本条消息的全部附件会自动转入原件目录。补充已有题时，用 update_source 的 upload 指定本轮附件名或 *，不要重复建题。"
-			for i, t := range turn.Tools {
-				if t.Name() == "update_source" {
-					turn.Tools[i] = r.sourceTool(files, id)
-					continue
-				}
-				if t.Name() != "receive_challenge" {
-					continue
-				}
-				var mu sync.Mutex
-				var registered *project.Challenge
-				turn.Tools[i] = spec("receive_challenge", "登记本轮题目和全部附件，自动派发。", fields("name", "description", "category"), func(a args) (any, error) {
-					mu.Lock()
-					defer mu.Unlock()
-					if registered != nil {
-						return registered, nil
-					}
-					in := project.Input{Source: "manual", Name: a["name"], Description: a["description"], Category: a["category"], Attachments: map[string][]byte{}, Images: map[string][]byte{}}
-					for _, f := range files {
-						if f.Image() {
-							in.Images[f.Name] = f.Data
-						} else {
-							in.Attachments[f.Name] = f.Data
-						}
-					}
-					c, _, err := r.Import(in)
-					if err != nil {
-						return nil, err
-					}
-					registered = &c
-					if err := r.P.Discard(s, id); err != nil {
-						r.mainEvent("cleanup_error", s, err.Error())
-					}
-					return c, nil
-				})
+		turn.Prompt += " 登记新题时，本条消息的全部附件会自动转入原件目录。补充已有题时，用 conversation_update 的 upload 指定本轮附件名或 *，不要重复建题。"
+		for i, t := range turn.Tools {
+			if t.Name() == "conversation_update" {
+				turn.Tools[i] = r.sourceTool(files, id)
+				continue
 			}
+			if t.Name() != "conversation_create" {
+				continue
+			}
+			var mu sync.Mutex
+			var registered *project.Challenge
+			turn.Tools[i] = spec("conversation_create", "登记本轮题目和全部附件，自动派发。", fields("name", "description", "category"), func(a args) (any, error) {
+				mu.Lock()
+				defer mu.Unlock()
+				if registered != nil {
+					return registered, nil
+				}
+				in := project.Input{Source: "manual", Name: a["name"], Description: a["description"], Category: a["category"], Attachments: map[string][]byte{}, Images: map[string][]byte{}}
+				for _, f := range files {
+					if f.Image() {
+						in.Images[f.Name] = f.Data
+					} else {
+						in.Attachments[f.Name] = f.Data
+					}
+				}
+				c, _, err := r.Import(in)
+				if err != nil {
+					return nil, err
+				}
+				registered = &c
+				if err := r.P.Discard(s, id); err != nil {
+					r.mainEvent("cleanup_error", s, err.Error())
+				}
+				return c, nil
+			})
 		}
 	}
 	return r.run(ctx, cfg, turn)

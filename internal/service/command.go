@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/Autumn-27/artex/internal/project"
-	rt "github.com/Autumn-27/artex/internal/runtime"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/Autumn-27/artex/internal/project"
+	rt "github.com/Autumn-27/artex/internal/runtime"
 )
 
 type Command struct {
@@ -36,14 +38,17 @@ type Command struct {
 
 func (c Command) importInput(p *project.Project) (project.Input, error) {
 	in := project.Input{Name: c.Name, Source: "manual", ExternalID: c.ExternalID}
-	if p.Info.Mode != "manual" {
-		return in, errors.New("自动项目由 MCP 同步材料")
+	if p.Info.Mode == "auto" && c.ExternalID != "" {
+		return in, errors.New("平台题号由比赛适配器维护")
 	}
 	if c.Challenge != "" {
 		var err error
 		in, err = p.Input(c.Challenge)
 		if err != nil {
 			return in, err
+		}
+		if in.Source != "manual" || (p.Info.Mode == "auto" && in.ExternalID != "") {
+			return in, errors.New("平台原件不能在本地覆盖")
 		}
 		if c.Name != "" {
 			in.Name = c.Name
@@ -62,34 +67,63 @@ func (c Command) importInput(p *project.Project) (project.Input, error) {
 	if in.Images == nil {
 		in.Images = map[string][]byte{}
 	}
-	var size int64
-	for i, files := range [][]string{c.Files, c.Images} {
+	files, err := c.readUploads()
+	if err != nil {
+		return in, err
+	}
+	for i, file := range files {
 		target := in.Attachments
-		if i == 1 {
+		if i >= len(c.Files) {
 			target = in.Images
 		}
-		seen := map[string]bool{}
-		for _, name := range files {
+		target[file.Name] = file.Data
+	}
+	return in, nil
+}
+
+// CLI paths refer to the client's filesystem view and must be absolute
+// before the command reaches the service in its own working directory.
+func (c Command) readUploads() ([]project.Upload, error) {
+	if len(c.Files)+len(c.Images) > project.MaxFiles {
+		return nil, errors.New("附件数量超出限制")
+	}
+	var uploads []project.Upload
+	left := int64(project.MaxUploadBytes)
+	seen := map[string]bool{}
+	for _, paths := range [][]string{c.Files, c.Images} {
+		for _, name := range paths {
+			if !filepath.IsAbs(name) {
+				return nil, errors.New("附件路径必须是绝对路径")
+			}
 			base := filepath.Base(name)
 			if seen[strings.ToLower(base)] {
-				return in, errors.New("duplicate file name: " + base)
+				return nil, errors.New("duplicate file name: " + base)
 			}
 			seen[strings.ToLower(base)] = true
 			st, err := os.Lstat(name)
 			if err != nil {
-				return in, err
+				return nil, err
 			}
-			size += st.Size()
-			if !st.Mode().IsRegular() || size > 128<<20 {
-				return in, errors.New("expected regular files totalling at most 128 MiB")
+			if !st.Mode().IsRegular() || st.Size() > left {
+				return nil, errors.New("expected regular files totalling at most 128 MiB")
 			}
-			target[base], err = os.ReadFile(name)
+			f, err := os.Open(name)
 			if err != nil {
-				return in, err
+				return nil, err
 			}
+			data, err := io.ReadAll(io.LimitReader(f, left+1))
+			f.Close()
+			if err != nil {
+				return nil, err
+			}
+			left -= int64(len(data))
+			if left < 0 {
+				return nil, errors.New("附件超过 128 MiB")
+			}
+			uploads = append(uploads, project.Upload{Name: base, Data: data})
 		}
 	}
-	return in, nil
+	return uploads, nil
 }
 func handle(ctx context.Context, r *rt.Runtime, c Command) (any, error) {
 	switch c.Op {
@@ -109,7 +143,11 @@ func handle(ctx context.Context, r *rt.Runtime, c Command) (any, error) {
 		v, changed, err := r.Import(in)
 		return map[string]any{"challenge": v, "changed": changed}, err
 	case "message":
-		return r.SendFiles(c.Session, c.Message, nil)
+		files, err := c.readUploads()
+		if err != nil {
+			return nil, err
+		}
+		return r.SendFiles(c.Session, c.Message, files)
 	case "delegate":
 		return r.Delegate(c.Session, c.Role, c.Message)
 	case "stop":

@@ -42,6 +42,15 @@ commands = ["cat"]
 		a.draw()
 	}
 	press(tcell.KeyLeft)
+	typeIn("t")
+	if a.prefs.page != 3 || a.prefs.manager {
+		t.Fatal("settings unexpectedly navigated to tools")
+	}
+	press(tcell.KeyEscape)
+	typeIn("t")
+	if !a.prefs.manager {
+		t.Fatal("missing homepage tools action")
+	}
 	typeIn("n")
 	enter()
 	typeIn(file)
@@ -76,6 +85,11 @@ commands = ["cat"]
 	down()
 	down()
 	enter()
+	if a.prefs.reader == nil {
+		t.Fatal("manual tool missing its guide")
+	}
+	press(tcell.KeyEscape)
+	typeIn("e")
 	enter()
 	enter()
 	typeIn(" changed")
@@ -116,7 +130,7 @@ commands = ["cat"]
 		t.Fatal("environment controls changed an unrelated setting")
 	}
 	press(tcell.KeyEscape)
-	if !a.settings || a.prefs.page != 0 {
-		t.Fatal("expected settings parent")
+	if a.settings || a.prefs.manager {
+		t.Fatal("expected homepage")
 	}
 }

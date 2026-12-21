@@ -22,14 +22,16 @@ import (
 )
 
 type Server struct {
-	Name     string   `toml:"name"`
-	Command  string   `toml:"command,omitempty"`
-	Args     []string `toml:"args,omitempty"`
-	URL      string   `toml:"url,omitempty"`
-	TokenEnv string   `toml:"token_env,omitempty"`
-	Allow    []string `toml:"allow"`
-	Roles    []string `toml:"roles"`
-	Exposure string   `toml:"exposure,omitempty"`
+	Name         string            `toml:"name"`
+	Command      string            `toml:"command,omitempty"`
+	Args         []string          `toml:"args,omitempty"`
+	URL          string            `toml:"url,omitempty"`
+	TokenEnv     string            `toml:"token_env,omitempty"`
+	Allow        []string          `toml:"allow"`
+	Roles        []string          `toml:"roles,omitempty"` // legacy manifests only
+	Guide        string            `toml:"guide,omitempty"`
+	MethodGuides map[string]string `toml:"method_guides,omitempty"`
+	Exposure     string            `toml:"exposure,omitempty"`
 }
 
 var (
@@ -59,12 +61,12 @@ func (s Server) Validate() error {
 	if s.Exposure != "" && s.Exposure != "direct" && s.Exposure != "deferred" {
 		return errors.New("MCP exposure must be direct or deferred")
 	}
-	if len(s.Roles) == 0 || len(s.Allow) == 0 {
-		return errors.New("tool MCP requires explicit roles and allowed methods")
+	if len(s.Allow) == 0 {
+		return errors.New("tool MCP requires allowed methods")
 	}
-	for i, role := range s.Roles {
-		if !slices.Contains([]string{"main", "triage", "command", "solver", "writeup"}, role) || slices.Contains(s.Roles[:i], role) {
-			return errors.New("invalid or duplicate tool MCP role")
+	for name, path := range s.MethodGuides {
+		if !slices.Contains(s.Allow, name) || path == "" {
+			return errors.New("invalid tool MCP method guide")
 		}
 	}
 	seen := map[string]bool{}
@@ -114,7 +116,7 @@ func (s Server) transport(ctx context.Context, workDir, token string) (mcp.Trans
 	return &mcp.CommandTransport{Command: cmd, TerminateDuration: time.Second, MaxLineLength: maxFrame}, nil
 }
 
-// Open binds an already role-filtered server to the current turn. Keep ctx
+// Open binds an enabled server to the current turn. Keep ctx
 // alive until the turn ends. Always call the returned cleanup on success.
 func Open(ctx context.Context, s Server, workDir string) ([]tool.CoreTool, func(), error) {
 	if err := s.Validate(); err != nil {

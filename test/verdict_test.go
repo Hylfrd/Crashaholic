@@ -104,6 +104,13 @@ func TestWriteupOwnershipAndArchives(t *testing.T) {
 	if p.PublishWriteup(writer.ID, "late") == nil {
 		t.Fatal("source refresh bypassed ownership check")
 	}
+	if _, err := p.NewWriteup(f.ID); err == nil {
+		t.Fatal("unverified previous candidate reused on new revision")
+	}
+	currentSolver, err := p.NewSession(c.ID, "", "solver")
+	check(t, err)
+	_, _, err = p.ReportFlag(currentSolver.ID, "second")
+	check(t, err)
 	revised, err := p.NewWriteup(f.ID)
 	check(t, err)
 	check(t, p.PublishWriteup(revised.ID, "final"))

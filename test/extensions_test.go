@@ -13,6 +13,15 @@ import (
 	"github.com/Autumn-27/artex/internal/settings"
 )
 
+func hasSkill(turn agent.LocalTurn) bool {
+	for _, v := range turn.Tools {
+		if v.Name() == "Skill" {
+			return true
+		}
+	}
+	return false
+}
+
 func TestExtensionVisibility(t *testing.T) {
 	cfg, err := settings.Load(t.TempDir())
 	check(t, err)
@@ -38,10 +47,8 @@ func TestExtensionVisibility(t *testing.T) {
 	_, _, err = r.Import(project.Input{Name: "scope", Description: "read example"})
 	check(t, err)
 	parent := receiveTurn(t, turns)
-	for _, v := range parent.Tools {
-		if v.Name() == "Skill" {
-			t.Fatal("solver-only skill exposed to parent")
-		}
+	if !hasSkill(parent) {
+		t.Fatal("legacy role field hid shared manual from parent")
 	}
 	_, err = r.Delegate(parent.ID, "solver", "check scope")
 	check(t, err)
@@ -83,5 +90,44 @@ func TestBrokenLocalSkillDoesNotHideOtherTools(t *testing.T) {
 	check(t, cfg.SaveLocal(rows[0].Package, next))
 	if len(cfg.Bundles()[0].Entries) != 1 {
 		t.Fatal("repair damaged unrelated command")
+	}
+}
+
+func TestToolGuideImport(t *testing.T) {
+	cfg, err := settings.Load(t.TempDir())
+	check(t, err)
+	dir := t.TempDir()
+	manifest := filepath.Join(dir, "tools.toml")
+	spec := `schema_version=2
+id="sample"
+[[capability]]
+id="text"
+summary="读取文本"
+commands=["cat"]
+guide="cat/SKILL.md"
+`
+	check(t, os.WriteFile(manifest, []byte(spec), 0600))
+	if _, err = cfg.Preview(manifest); err == nil {
+		t.Fatal("missing guide accepted")
+	}
+	check(t, os.Mkdir(filepath.Join(dir, "cat"), 0700))
+	check(t, os.WriteFile(filepath.Join(dir, "cat", "SKILL.md"), []byte("---\nname: tool-cat\ndescription: read text\n---\nOnly read local text."), 0600))
+	cfg.Tools.DisableSkills = true
+	b, err := cfg.Preview(manifest)
+	check(t, err)
+	if len(b.Entries) != 1 || len(b.Skills) != 0 || b.Entries[0].Guide == nil || b.Entries[0].Disabled {
+		t.Fatal("guide was treated as a standalone manual")
+	}
+	cfg.Tools.Disabled = []string{"sample/cap/text"}
+	b, err = cfg.Preview(manifest)
+	check(t, err)
+	if !b.Entries[0].Disabled {
+		t.Fatal("owner switch ignored")
+	}
+	for _, bad := range []string{strings.Replace(spec, "cat/SKILL.md", "../cat/SKILL.md", 1), strings.Replace(spec, `["cat"]`, `["cat","grep"]`, 1), spec + "\n[[skill]]\npath=\"cat/SKILL.md\"\n"} {
+		check(t, os.WriteFile(manifest, []byte(bad), 0600))
+		if _, err = cfg.Preview(manifest); err == nil {
+			t.Fatal("accepted invalid binding", bad)
+		}
 	}
 }

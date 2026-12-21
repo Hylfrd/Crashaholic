@@ -1,14 +1,28 @@
 package service
 
 import (
-	rt "github.com/Autumn-27/artex/internal/runtime"
 	"strings"
+
+	rt "github.com/Autumn-27/artex/internal/runtime"
 )
 
 type HistoryEntry struct {
 	ID                  int64
+	StartedMS           int64
 	Position            int
 	Label, Text, Detail string
+}
+
+// A preview belongs to a live turn, never to its durable transcript.
+func preview(r *rt.Runtime, id string) HistoryEntry {
+	if id == "" || id == "main" {
+		id = r.P.Info.MainID
+	}
+	turn, started, text, tool := r.Preview(id)
+	if turn == 0 {
+		return HistoryEntry{}
+	}
+	return HistoryEntry{ID: turn, Position: 3, Label: "输出中", Text: text, Detail: tool, StartedMS: started}
 }
 
 func history(r *rt.Runtime, id string) ([]HistoryEntry, error) {
@@ -19,7 +33,10 @@ func history(r *rt.Runtime, id string) ([]HistoryEntry, error) {
 	if role != "" {
 		role = strings.ToUpper(role[:1]) + role[1:]
 	}
-	rows, err := r.P.DB.Query(historyQuery, id, id == r.P.Info.MainID, role)
+	// Include the live request even if a burst of newer queued messages has
+	// pushed it out of the recent window. The DB confirms its status below.
+	live := preview(r, id)
+	rows, err := r.P.DB.Query(historyQuery, id, live.ID, id == r.P.Info.MainID, role)
 	if err != nil {
 		return nil, err
 	}
@@ -33,14 +50,26 @@ func history(r *rt.Runtime, id string) ([]HistoryEntry, error) {
 		}
 		out = append(out, x)
 	}
-	return out, rows.Err()
+	if err = rows.Err(); err != nil {
+		return nil, err
+	}
+	for i, row := range out {
+		if row.Position == 0 && row.Detail == "running" && row.ID == live.ID {
+			out[i].StartedMS = live.StartedMS
+			out = append(out, live)
+			break
+		}
+	}
+	return out, nil
 }
 
 // Merge the latest turns and Main deliveries chronologically. Limit reads
 // at the database so long sessions don't reload their entire transcripts.
 const historyQuery = `
-WITH recent AS (
- SELECT * FROM turns WHERE session_id=? ORDER BY id DESC LIMIT 30
+WITH recent_ids AS (
+ SELECT id FROM turns WHERE session_id=? ORDER BY id DESC LIMIT 30
+), recent AS (
+ SELECT * FROM turns WHERE id IN (SELECT id FROM recent_ids UNION ALL SELECT ?)
 ), inbox AS (
  SELECT e.id,e.created_ms,e.kind,e.detail,coalesce(c.name,'') AS name
  FROM events e LEFT JOIN challenges c ON c.id=e.challenge_id

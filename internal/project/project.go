@@ -51,10 +51,15 @@ CREATE TABLE artifacts (
 // Older projects could store competing answers. Preserve the full history,
 // preferring a verified answer or unresolved submission over a later guess.
 const deliverySchema = `
-CREATE VIEW IF NOT EXISTS current_flags AS
- SELECT f.* FROM flags f WHERE f.id=(
-  SELECT id FROM flags WHERE challenge_id=f.challenge_id
-  ORDER BY status='ACCEPTED' DESC, status IN ('SUBMITTING','UNKNOWN') DESC, rowid DESC LIMIT 1
+DROP VIEW IF EXISTS current_flags;
+CREATE VIEW current_flags AS
+ SELECT f.id,(SELECT fs.session_id FROM flag_sources fs WHERE fs.flag_id=f.id
+   AND fs.version=c.version ORDER BY fs.rowid LIMIT 1) AS session_id,
+   f.challenge_id,f.value,f.status,f.receipt
+ FROM challenges c JOIN flags f ON f.id=(
+  SELECT x.id FROM flags x WHERE x.challenge_id=c.id
+  AND EXISTS(SELECT 1 FROM flag_sources fs WHERE fs.flag_id=x.id AND fs.version=c.version)
+  ORDER BY x.status='ACCEPTED' DESC, x.status IN ('SUBMITTING','UNKNOWN') DESC, x.rowid DESC LIMIT 1
  );
 CREATE TABLE IF NOT EXISTS writeup_sessions (
  session_id TEXT PRIMARY KEY REFERENCES sessions(id),
