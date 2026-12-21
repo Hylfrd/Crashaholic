@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/internal/runtime"
+	"github.com/Autumn-27/artex/internal/service"
 	"github.com/gdamore/tcell/v2"
 )
 
@@ -29,7 +30,8 @@ const (
 )
 
 func (a *app) openProjectPanel() {
-	o, err := a.backend.rt.Options()
+	var o runtime.Options
+	err := a.backend.call(service.Request{Action: "options"}, &o)
 	if err != nil {
 		a.note = err.Error()
 		return
@@ -53,15 +55,12 @@ const localClock = "2006-01-02 15:04"
 func matchPhase(o runtime.Options, mode string) string {
 	now := time.Now().UnixMilli()
 	switch {
+	case o.Paused:
+		return "已暂停"
 	case mode == "auto" && o.Server == "":
 		return "待配置"
 	case mode == "auto" && o.Unscheduled():
-		if o.Paused {
-			return "待启动"
-		}
 		return "比赛中"
-	case o.Paused:
-		return "已暂停"
 	case o.End > 0 && now >= o.End:
 		return "已结束"
 	case mode == "auto" && (o.Start == 0 || o.End == 0):
@@ -71,7 +70,7 @@ func matchPhase(o runtime.Options, mode string) string {
 	case o.Start > 0:
 		return "比赛中"
 	}
-	return ""
+	return "运行中"
 }
 
 func (a *app) projectSummary(x, bottom int) {
@@ -87,7 +86,7 @@ func (a *app) projectSummary(x, bottom int) {
 	if o.Unscheduled() {
 		if a.board.Mode == "auto" {
 			a.put(x+2, 16, 22, "手动启停", dim, panel, false)
-			a.put(x+2, 17, 22, "重开项目后需按 P", text, panel, false)
+			a.put(x+2, 17, 22, "后台重启后按 P 开始", text, panel, false)
 		} else if o.Server != "" {
 			a.put(x+2, 16, 22, "项目 MCP", dim, panel, false)
 			a.put(x+2, 17, 22, o.Server, text, panel, false)
@@ -157,7 +156,7 @@ func (p *projectPanel) apply(value string) error {
 
 func (a *app) saveProjectPanel() {
 	p := a.panelOptions
-	if err := a.backend.rt.SaveOptions(p.before, p.next); err != nil {
+	if err := a.backend.call(service.Request{Action: "configure", Before: p.before, Next: p.next}, nil); err != nil {
 		a.note = err.Error()
 		return
 	}
@@ -201,6 +200,8 @@ func (a *app) projectKey(e *tcell.EventKey) {
 	switch k {
 	case tcell.KeyEscape:
 		a.panelOptions = nil
+	case tcell.KeyCtrlD:
+		a.askDelete()
 	case tcell.KeyCtrlS:
 		a.saveProjectPanel()
 	case tcell.KeyDown, tcell.KeyTab, tcell.KeyUp, tcell.KeyBacktab:
@@ -262,7 +263,11 @@ func (a *app) drawProjectPanel() {
 	x, y := (a.w-w)/2, (a.h-1-h)/2
 	a.fill(x, y, w, h, panel)
 	a.put(x, y, w, strings.Repeat("━", w), brand, panel, false)
-	a.put(x+3, y+1, w-6, "项目设置    "+a.board.Name, white, panel, true)
+	a.put(x+3, y+1, w-21, "项目设置    "+a.board.Name, white, panel, true)
+	if !p.editing {
+		a.put(x+w-17, y+1, 15, "Ctrl+D 删除项目", red, panel, false)
+		a.hits = append(a.hits, hit{x + w - 17, y + 1, 15, 1, a.askDelete})
+	}
 	status := "手动启停"
 	now := time.Now().UnixMilli()
 	switch {
@@ -318,7 +323,7 @@ func (a *app) drawProjectPanel() {
 	clockHint := "YYYY-MM-DD HH:MM    Delete 清空    两项都留空可手动启停"
 	hints := []string{"例如 Asia/Shanghai 或 UTC，切换时区保持比赛时刻不变", clockHint, clockHint, "← → 切换是否生成解题报告", "← → 选择已配置的比赛服务", "仅保存配置，暂停和恢复请在项目内按 P"}
 	if a.board.Mode == "auto" && o.Unscheduled() {
-		hints[projectSave] = "留空时按 P 开始或停止，重开项目需再次按 P"
+		hints[projectSave] = "留空时按 P 开始或停止，后台重启后需按 P"
 	}
 	if a.board.Mode == "manual" {
 		hints[projectServer] = "← → 选择 Main 使用的 MCP，手动收题与交付保持不变"

@@ -32,6 +32,8 @@ type Runtime struct {
 	network        chan struct{}
 	wg             sync.WaitGroup
 	paused         bool
+	managed        bool
+	startupCursor  int64
 	windowOpen     bool
 	exchangeCancel context.CancelFunc
 	syncErrors     map[string]string
@@ -59,6 +61,16 @@ CREATE TABLE IF NOT EXISTS platform_targets(challenge_id TEXT PRIMARY KEY REFERE
 `
 
 func Open(parent context.Context, p *project.Project, c settings.Config, run Runner) (*Runtime, error) {
+	return openRuntime(parent, p, c, run, false)
+}
+
+// OpenPaused is the service cold-start path. Disarm before workers see
+// any saved queue or schedule; attaching a client never calls this again.
+func OpenPaused(parent context.Context, p *project.Project, c settings.Config, run Runner) (*Runtime, error) {
+	return openRuntime(parent, p, c, run, true)
+}
+
+func openRuntime(parent context.Context, p *project.Project, c settings.Config, run Runner, managed bool) (*Runtime, error) {
 	if _, e := p.DB.Exec(tables); e != nil {
 		return nil, e
 	}
@@ -67,7 +79,11 @@ func Open(parent context.Context, p *project.Project, c settings.Config, run Run
 	}
 	// Without a schedule an automatic contest only runs for the current
 	// interactive session. Never inherit an old start after a crash or reopen.
-	if p.Info.Mode == "auto" {
+	if managed {
+		if _, e := p.DB.Exec("UPDATE options SET paused=1"); e != nil {
+			return nil, e
+		}
+	} else if p.Info.Mode == "auto" {
 		if _, e := p.DB.Exec("UPDATE options SET paused=1 WHERE start_ms=0 AND end_ms=0"); e != nil {
 			return nil, e
 		}
@@ -93,6 +109,13 @@ func Open(parent context.Context, p *project.Project, c settings.Config, run Run
 	}
 	ctx, cancel := context.WithCancelCause(parent)
 	r := &Runtime{P: p, Config: c, run: run, ctx: ctx, cancel: cancel, paused: paused, active: map[string]runningTurn{}, wake: make(chan struct{}, 1), network: make(chan struct{}, 1)}
+	r.managed = managed
+	if managed {
+		if e := p.DB.QueryRow("SELECT coalesce(max(id),0) FROM turns").Scan(&r.startupCursor); e != nil {
+			cancel(e)
+			return nil, e
+		}
+	}
 	r.ext.packs = c.Bundles()
 	r.ext.availability = settings.CheckCapabilities(ctx, r.ext.packs)
 	if err := r.recoverInputs(); err != nil {
@@ -235,6 +258,14 @@ func (r *Runtime) setPaused(pause, user bool) error {
 	if o.Paused == pause {
 		return nil
 	}
+	if r.managed && !pause && !user {
+		return errors.New("项目暂停中，请由用户按 P 启动")
+	}
+	if !pause && r.managed && o.Server != "" {
+		if _, ok := r.Config.Servers[o.Server]; !ok {
+			return errors.New("项目 MCP 配置已失效，请检查项目设置")
+		}
+	}
 	if !pause && r.P.Info.Mode == "auto" && o.Unscheduled() {
 		if !user {
 			return errors.New("空赛程由用户按 P 启动。当前仍暂停，开关未改变。可直接调用 list_challenges 查询远端目录。")
@@ -314,8 +345,10 @@ func (r *Runtime) dispatch() error {
 	// Defer automatic receipt review while paused, without blocking chat.
 	rows, e := r.P.DB.Query(`SELECT t.id,t.session_id,t.message,coalesce(t.request_key,''),coalesce(m.profile,'')
  FROM turns t JOIN (SELECT min(id) id FROM turns WHERE status='queued'
- AND (? OR coalesce(request_key,'') NOT LIKE 'review:%') GROUP BY session_id) q ON q.id=t.id
- LEFT JOIN session_models m ON m.session_id=t.session_id ORDER BY t.id`, r.windowOpen)
+ AND (? OR coalesce(request_key,'') NOT LIKE 'review:%')
+ AND (? OR (id>? AND (request_key LIKE 'user:%' OR request_key LIKE 'upload:%')))
+ GROUP BY session_id) q ON q.id=t.id
+ LEFT JOIN session_models m ON m.session_id=t.session_id ORDER BY t.id`, r.windowOpen, !r.managed || r.windowOpen, r.startupCursor)
 	if e != nil {
 		return e
 	}

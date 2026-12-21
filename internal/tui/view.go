@@ -80,6 +80,10 @@ func (a *app) draw() {
 	if a.modelMenu != nil {
 		a.drawModels()
 	}
+	if a.pendingDelete != nil {
+		a.deleteDialog()
+		return
+	}
 	if a.note != "" {
 		a.footer(a.note, gold)
 	}

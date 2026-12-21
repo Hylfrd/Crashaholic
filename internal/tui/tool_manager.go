@@ -116,6 +116,6 @@ func (a *app) environmentView(x, y, w int) {
 	a.rule(x, a.h-6, w)
 	a.put(x+1, a.h-5, w-2, "解释器    "+path, dim, ground, false)
 	a.put(x+1, a.h-4, w-2, fields[p.row].hint, white, ground, false)
-	a.put(x+1, a.h-3, w-2, "输出目录随当前会话切换。配置在重新打开项目后生效。", dim, ground, false)
+	a.put(x+1, a.h-3, w-2, "输出目录随当前会话切换。配置在后台服务重启后生效。", dim, ground, false)
 	a.footer("← → 分类    ↑ ↓ 选择    Enter 修改    V 检查环境    Esc 返回", text)
 }

@@ -243,6 +243,16 @@ func (r *Runtime) exchange() {
 		if r.ctx.Err() != nil {
 			return
 		}
+		r.mu.Lock()
+		paused := r.paused
+		r.mu.Unlock()
+		if paused {
+			if client != nil {
+				client.Close()
+				client = nil
+			}
+			continue
+		}
 		if e := r.deliverLocal(); e != nil {
 			r.P.Emit("delivery_error", "", "", e.Error())
 		}

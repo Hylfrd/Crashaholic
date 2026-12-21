@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/internal/project"
+	"github.com/Autumn-27/artex/internal/service"
 	"github.com/Autumn-27/artex/internal/settings"
 	"github.com/gdamore/tcell/v2"
 )
@@ -15,12 +16,13 @@ import (
 type app struct {
 	historyRows                    markdownCache
 	expandMessages                 bool
+	disconnected                   bool
 	panelOptions                   *projectPanel
 	modelMenu                      *sessionMenu
 	ctx                            context.Context
 	cfg                            settings.Config
 	screen                         tcell.Screen
-	projects                       []project.Info
+	projects                       []service.ProjectState
 	pendingDelete                  *project.Info
 	backend                        *backend
 	board                          board
@@ -82,8 +84,16 @@ func Run(ctx context.Context, cfg settings.Config) error {
 		case <-tick.C:
 			// The terminal owns uncommitted IME text and does not send a
 			// composition-start event. Avoid moving its cursor on timer ticks.
-			if a.backend == nil || a.form != "" || (a.panelOptions != nil && a.panelOptions.editing) {
+			if a.form != "" || a.pendingDelete != nil || a.settings || (a.panelOptions != nil && a.panelOptions.editing) {
 				continue
+			}
+			if a.backend == nil {
+				previous, note := a.projects, a.note
+				a.list()
+				if reflect.DeepEqual(previous, a.projects) && note == a.note {
+					continue
+				}
+				break
 			}
 			previous, lines, note := a.board, a.lines, a.note
 			a.refresh()
@@ -112,33 +122,48 @@ func Run(ctx context.Context, cfg settings.Config) error {
 	return nil
 }
 
+func (a *app) client() service.Client { return service.Client{Root: a.cfg.Root} }
 func (a *app) list() {
-	projects, err := project.List(a.cfg.Root)
-	if err != nil {
+	var state service.Status
+	if err := a.client().Call(service.Request{Action: "status"}, &state); err != nil {
+		a.disconnected = true
 		a.note = err.Error()
+		a.projects = nil
+		a.menu = min(a.menu, projectOffset-1)
 		return
 	}
-	a.projects = projects
-	a.menu = min(a.menu, len(projects)+projectOffset-1)
+	if a.disconnected {
+		a.note = "后台已连接"
+		a.disconnected = false
+	}
+	selected := ""
+	if i := a.menu - projectOffset; i >= 0 && i < len(a.projects) {
+		selected = a.projects[i].ID
+	}
+	a.projects = state.Projects
+	a.menu = min(a.menu, len(a.projects)+projectOffset-1)
+	for i, p := range a.projects {
+		if p.ID == selected {
+			a.menu = i + projectOffset
+		}
+	}
 }
 func (a *app) close() {
-	if a.backend != nil {
-		a.backend.close()
-		a.backend = nil
-	}
+	a.backend = nil
+	a.board = board{}
+	a.lines = nil
+	a.historyRows = markdownCache{}
 }
 func (a *app) open(name string) {
-	b, err := openProject(a.ctx, a.cfg, name)
-	if err != nil {
-		a.note = err.Error()
-		return
-	}
-	a.backend = b
+	a.backend = &backend{client: a.client(), id: name, cfg: a.cfg}
 	a.selected, a.member, a.scroll = 0, 0, 0
 	a.board = board{}
 	a.expandMessages = false
 	a.lines = nil
 	a.refresh()
+	if len(a.board.Topics) == 0 {
+		a.close()
+	}
 }
 
 func (a *app) current() (topic, session) {
@@ -159,8 +184,17 @@ func (a *app) refresh() {
 	t, s := a.current()
 	b, err := a.backend.snapshot()
 	if err != nil {
-		a.note = err.Error()
+		a.disconnected = true
+		a.board.Phase = "连接中断"
+		a.note = "状态暂不可用，正在重新连接。Esc 返回首页"
+		if len(a.board.Topics) == 0 {
+			a.note = err.Error()
+		}
 		return
+	}
+	if a.disconnected {
+		a.note = "后台已连接"
+		a.disconnected = false
 	}
 	a.board = grouped(b)
 	a.selected, a.member = 0, 0
@@ -242,12 +276,18 @@ func (a *app) submit() {
 				a.note = "请在项目的 Main 中单独粘贴 MCP 配置"
 				return
 			}
-			cfg, e := a.backend.rt.ImportContestJSON(value)
+			e := a.backend.call(service.Request{Action: "mcp", Command: service.Command{Message: value}}, nil)
+			if e != nil {
+				a.note = e.Error()
+				return
+			}
+			cfg, e := settings.Load(a.cfg.Root)
 			if e != nil {
 				a.note = e.Error()
 				return
 			}
 			a.cfg = cfg
+			a.backend.cfg = cfg
 			a.refresh()
 			a.note = "项目 MCP 已保存，按 S 查看配置"
 			break
@@ -256,22 +296,19 @@ func (a *app) submit() {
 			a.note = "发送失败，草稿已保留。" + e.Error()
 			return
 		}
-		_, err = a.backend.rt.SendFiles(s.ID, value, a.compose.files)
+		err = a.backend.call(service.Request{Action: "send", Command: service.Command{Session: s.ID, Message: value}, Uploads: a.compose.files}, nil)
 		if err == nil {
 			a.scroll = 0
 			a.refresh()
 		}
 	default:
-		var p *project.Project
-		p, err = project.Create(a.cfg.Root, value, a.form)
+		var p project.Info
+		err = a.client().Call(service.Request{Action: "create", Project: value, Mode: a.form}, &p)
 		if err == nil {
-			err = p.Close()
 			a.list()
-			if err == nil {
-				a.open(p.Info.ID)
-				if a.backend != nil && p.Info.Mode == "auto" {
-					a.openProjectPanel()
-				}
+			a.open(p.ID)
+			if a.backend != nil && p.Mode == "auto" {
+				a.openProjectPanel()
 			}
 		}
 	}
@@ -343,8 +380,13 @@ func (a *app) key(e *tcell.EventKey) {
 	}
 	if a.backend == nil {
 		switch {
-		case k == tcell.KeyDelete && a.menu >= projectOffset:
-			a.askDelete(a.menu - projectOffset)
+		case r == 'p' && a.menu >= projectOffset && a.menu-projectOffset < len(a.projects):
+			p := a.projects[a.menu-projectOffset]
+			b := backend{client: a.client(), id: p.ID}
+			if err := b.pause(!p.Options.Paused); err != nil {
+				a.note = err.Error()
+			}
+			a.list()
 		case k == tcell.KeyEscape || r == 'q':
 			a.quit = true
 		case k == tcell.KeyLeft && a.menu >= projectOffset:
@@ -364,6 +406,12 @@ func (a *app) key(e *tcell.EventKey) {
 		case r == 's':
 			a.menuAction(2)
 		case r == 'r':
+			if a.disconnected {
+				if err := a.client().Ensure(a.ctx); err != nil {
+					a.note = err.Error()
+					return
+				}
+			}
 			a.list()
 		}
 		return

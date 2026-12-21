@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"github.com/Autumn-27/artex/internal/service"
 	"maps"
 	"slices"
 
@@ -44,7 +45,7 @@ func (a *app) modelKey(e *tcell.EventKey) {
 	case tcell.KeyDown, tcell.KeyTab:
 		m.index = (m.index + 1) % len(m.ids)
 	case tcell.KeyEnter:
-		if err := a.backend.rt.SetSessionModel(m.target.ID, m.ids[m.index]); err != nil {
+		if err := a.backend.call(service.Request{Action: "model", Profile: m.ids[m.index], Command: service.Command{Session: m.target.ID}}, nil); err != nil {
 			a.note = err.Error()
 			return
 		}

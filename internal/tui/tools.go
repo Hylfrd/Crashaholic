@@ -135,7 +135,7 @@ func (a *app) toolView(x, y, w int) {
 	a.put(x+1, a.h-6, w-2, title, white, ground, true)
 	a.put(x+1, a.h-5, w-2, detail, gold, ground, false)
 	a.put(x+1, a.h-4, w-2, "角色  "+strings.Join(roles, " · "), dim, ground, false)
-	a.put(x+1, a.h-3, w-2, fmt.Sprintf("%d / %d    V 检查    R 重载    重新打开项目后生效", row+1, len(m.lines)), mint, ground, false)
+	a.put(x+1, a.h-3, w-2, fmt.Sprintf("%d / %d    V 检查    R 重载    后台服务重启后生效", row+1, len(m.lines)), mint, ground, false)
 	a.footer("N 添加   Enter 编辑   空格 启停   D 移除   ← → 切页   Esc 返回", text)
 }
 
@@ -144,7 +144,7 @@ func (a *app) saveTools(edit func(*settings.Tools)) error {
 	if err == nil {
 		a.cfg = c
 		a.prefs.tools = nil
-		a.note = "已保存，重新打开项目后生效"
+		a.note = "已保存，后台服务重启后生效"
 	}
 	return err
 }

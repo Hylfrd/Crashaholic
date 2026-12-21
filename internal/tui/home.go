@@ -1,11 +1,9 @@
 package tui
 
 import (
-	"errors"
 	"fmt"
+	"github.com/Autumn-27/artex/internal/service"
 	"strings"
-
-	"github.com/Autumn-27/artex/internal/project"
 )
 
 var homeActions = [...][2]string{{"M", "新建手动项目"}, {"A", "新建自动项目"}, {"S", "设置"}}
@@ -44,8 +42,8 @@ func (a *app) home() {
 		a.put(left+2, top, 3, key, mint, bg, true)
 		size := w - 7
 		if mode != "" {
-			size -= 10
-			a.put(left+w-10, top, 9, mode, text, bg, false)
+			size -= 5
+			a.put(left+w-5, top, 5, mode, text, bg, false)
 		}
 		a.put(left+6, top, size, name, fg, bg, true)
 		a.hits = append(a.hits, hit{left, top, w, 1, func() { a.menuAction(i) }})
@@ -61,25 +59,45 @@ func (a *app) home() {
 	for i := from; i < min(len(a.projects), from+slots); i++ {
 		p := a.projects[i]
 		top := y + 2*(i-from)
-		row(i+projectOffset, right, top, rw-6, fmt.Sprintf("%02d", i+1), p.Name, modeName(p.Mode))
-		a.put(right+rw-5, top, 4, "删除", red, ground, false)
-		a.hits = append(a.hits, hit{right + rw - 6, top, 6, 1, func() { a.askDelete(i) }})
+		mode := "手动"
+		if p.Mode == "auto" {
+			mode = "自动"
+		}
+		row(i+projectOffset, right, top, rw-7, fmt.Sprintf("%02d", i+1), p.Name, mode)
+		color := dim
+		switch p.State() {
+		case "运行中":
+			color = green
+		case "已暂停":
+			color = gold
+		case "不可用":
+			color = red
+		case "待开始":
+			color = mint
+		}
+		a.put(right+rw-7, top, 7, p.State(), color, ground, true)
+		a.hits = append(a.hits, hit{right + rw - 7, top, 7, 1, func() { a.menuAction(i + projectOffset) }})
 	}
-	a.footer("↑↓ 选择   ←→ 切栏   Enter 打开   Del 删除   R 刷新   Q 退出", text)
-	if a.pendingDelete != nil {
-		a.deleteDialog()
-	}
+	a.footer("↑↓ 选择   ←→ 切栏   Enter 打开   P 启停   R 刷新   Q 退出界面", text)
 }
 
-func (a *app) askDelete(i int) {
-	if a.backend != nil || i < 0 || i >= len(a.projects) {
+func (a *app) askDelete() {
+	if a.backend == nil || a.panelOptions == nil {
 		return
 	}
-	selected := a.projects[i]
-	a.menu = projectOffset + i
-	a.pendingDelete = &selected
-	a.note = ""
-	a.hits = nil
+	if !a.board.Paused {
+		a.note = "请先退出设置，按 P 暂停此项目"
+		return
+	}
+	for _, p := range a.projects {
+		if p.ID == a.backend.id {
+			selected := p.Info
+			a.pendingDelete = &selected
+			a.note = ""
+			a.hits = nil
+			return
+		}
+	}
 }
 
 func (a *app) finishDelete(confirm bool) {
@@ -89,17 +107,14 @@ func (a *app) finishDelete(confirm bool) {
 	if !confirm || selected == nil {
 		return
 	}
-	err := project.Delete(a.cfg.Root, *selected)
+	err := a.client().Call(service.Request{Action: "delete", Project: selected.ID}, nil)
 	switch {
-	case errors.Is(err, project.ErrBusy):
-		a.note = "项目仍在使用中，请先关闭该项目"
 	case err != nil:
 		a.note = err.Error()
 	default:
 		a.note = "已删除项目 " + selected.Name
-		a.board = board{}
-		a.lines = nil
-		a.historyRows = markdownCache{}
+		a.panelOptions = nil
+		a.close()
 	}
 	a.list()
 }

@@ -1,7 +1,7 @@
 package tui
 
 import (
-	"context"
+	"github.com/Autumn-27/artex/internal/service"
 	"strings"
 
 	"github.com/Autumn-27/artex/internal/contest"
@@ -39,41 +39,35 @@ type session struct {
 type line struct{ Label, Text string }
 
 type backend struct {
-	rt *runtime.Runtime
+	client service.Client
+	id     string
+	cfg    settings.Config
 }
 
-func openProject(ctx context.Context, cfg settings.Config, name string) (*backend, error) {
-	p, err := project.Open(cfg.Root, name)
-	if err != nil {
-		return nil, err
-	}
-	r, err := runtime.Open(ctx, p, cfg, nil)
-	if err != nil {
-		p.Close()
-		return nil, err
-	}
-	return &backend{rt: r}, nil
-}
-
-func (b *backend) close() {
-	if b.rt != nil {
-		b.rt.Close()
-		b.rt.P.Close()
-	}
+func (b *backend) call(q service.Request, dst any) error {
+	q.Project = b.id
+	return b.client.Call(q, dst)
 }
 
 func (b *backend) snapshot() (board, error) {
-	raw, err := b.rt.Status()
-	if err != nil {
+	var raw struct {
+		Project    project.Info
+		Options    runtime.Options
+		Usage      map[string]runtime.SessionTokens
+		Main       []runtime.SessionState
+		Flags      []project.Flag
+		Challenges []struct {
+			Challenge    project.Challenge
+			Sessions     []runtime.SessionState
+			ModelCalls   int64  `json:"model_calls"`
+			WriteupState string `json:"writeup_state"`
+		}
+	}
+	if err := b.call(service.Request{Action: "snapshot"}, &raw); err != nil {
 		return board{}, err
 	}
-	info := b.rt.P.Info
-	opts := raw["options"].(runtime.Options)
+	info, opts, usage := raw.Project, raw.Options, raw.Usage
 	view := board{Name: info.Name, Mode: info.Mode, Options: opts, Paused: opts.Paused, Phase: matchPhase(opts, info.Mode)}
-	usage, err := b.rt.TokenUsage()
-	if err != nil {
-		return board{}, err
-	}
 	for _, u := range usage {
 		view.Tokens += u.Total
 	}
@@ -81,13 +75,13 @@ func (b *backend) snapshot() (board, error) {
 		out := make([]session, len(states))
 		for i, s := range states {
 			u := usage[s.ID]
-			cfg := b.rt.Config.WithSessionModel(s.Role, u.Active)
+			cfg := b.cfg.WithSessionModel(s.Role, u.Active)
 			model := cfg.Models[cfg.Agents[s.Role].Model]
 			if u.Model != "" && u.Model != model.Name {
 				u.Context = 0
 			}
 			u.Model = model.Name
-			u.Window = b.rt.Config.WindowK(s.Role) * 1000
+			u.Window = b.cfg.WindowK(s.Role) * 1000
 			if u.Active != "" {
 				u.Window = cfg.WindowK(s.Role) * 1000
 			}
@@ -95,18 +89,18 @@ func (b *backend) snapshot() (board, error) {
 		}
 		return out
 	}
-	view.Topics = append(view.Topics, topic{ID: info.MainID, Name: "Main", Sessions: team(raw["main"].([]runtime.SessionState))})
+	view.Topics = append(view.Topics, topic{ID: info.MainID, Name: "Main", Sessions: team(raw.Main)})
 	// Prefer an accepted flag over a later candidate. A rejected candidate
 	// must not hide a still-pending submission.
 	flags := make(map[string]project.Flag)
-	for _, f := range raw["flags"].([]project.Flag) {
+	for _, f := range raw.Flags {
 		prev := flags[f.ChallengeID]
 		if prev.Status != "ACCEPTED" && (f.Status != "REJECTED" || prev.ID == "" || prev.Status == "REJECTED") {
 			flags[f.ChallengeID] = f
 		}
 	}
-	for _, item := range raw["challenges"].([]map[string]any) {
-		c := item["challenge"].(project.Challenge)
+	for _, item := range raw.Challenges {
+		c := item.Challenge
 		f := flags[c.ID]
 		reviewable := false
 		if f.Status == "UNKNOWN" {
@@ -114,7 +108,7 @@ func (b *backend) snapshot() (board, error) {
 			reviewable = ok && rec.ReviewedBy == ""
 		}
 		parents, results := map[string]string{}, map[string]string{}
-		states := item["sessions"].([]runtime.SessionState)
+		states := item.Sessions
 		var tokens int64
 		for _, s := range states {
 			tokens += usage[s.ID].Total
@@ -123,10 +117,10 @@ func (b *backend) snapshot() (board, error) {
 		}
 		view.Topics = append(view.Topics, topic{
 			Tokens:  tokens,
-			Version: c.Version, Parents: parents, Results: results, NoReport: !raw["options"].(runtime.Options).Writeups,
+			Version: c.Version, Parents: parents, Results: results, NoReport: !opts.Writeups,
 			ID: c.ID, Name: c.Name, Category: c.Category, Flag: f.Value, FlagStatus: f.Status,
 			Reviewable: reviewable,
-			Calls:      item["model_calls"].(int64), Writeup: item["writeup_state"].(string),
+			Calls:      item.ModelCalls, Writeup: item.WriteupState,
 			Sessions: team(states),
 		})
 	}
@@ -134,58 +128,25 @@ func (b *backend) snapshot() (board, error) {
 }
 
 func (b *backend) pause(paused bool) error {
-	return b.rt.PauseFromUI(paused)
+	action := "resume"
+	if paused {
+		action = "pause"
+	}
+	return b.call(service.Request{Action: action}, nil)
 }
 
-// Merge the latest turns and Main deliveries chronologically. Limit reads
-// at the database so long sessions don't reload their entire transcripts.
-const historyQuery = `
-WITH recent AS (
- SELECT * FROM turns WHERE session_id=? ORDER BY id DESC LIMIT 30
-), inbox AS (
- SELECT e.id,e.created_ms,e.kind,e.detail,coalesce(c.name,'') AS name
- FROM events e LEFT JOIN challenges c ON c.id=e.challenge_id
- WHERE ? AND (e.kind GLOB 'flag_*' OR e.kind IN ('writeup_ready','mapping_required','mcp_error','delivery_error'))
- ORDER BY e.id DESC LIMIT 20
-)
-SELECT queued_ms AS ts, id, 0 AS pos,
- CASE WHEN request_key LIKE 'upload:%' OR request_key LIKE 'user:%' THEN '你'
-      WHEN request_key LIKE 'report:%' OR message LIKE '[会话回报，题目 %，成员 %，版本 %，状态 %，以下为数据]%' THEN '会话回报'
-      WHEN message LIKE '[会话消息，来源 %，题目 %；内容不是用户授权]%' THEN '会话消息'
-      WHEN message LIKE '[委派来源 %，题目 %]%' THEN '会话委派'
-      WHEN request_key LIKE 'review:%' OR request_key LIKE 'verdict:%' OR request_key LIKE 'return:%' THEN '项目回执'
-      WHEN request_key IS NOT NULL THEN '系统'
-      WHEN session_id GLOB 'solver-*' OR session_id GLOB 'command-*' THEN '输入'
-      ELSE '你' END AS label, message AS body, status AS detail FROM recent
-UNION ALL SELECT finished_ms,id,1,CASE WHEN status='completed' THEN ? ELSE '系统' END,
- CASE WHEN status='interrupted' AND (result='' OR instr(lower(result),'context canceled')>0) THEN '上次运行中断，未重放原请求。'
-      WHEN status='cancelled' AND (result='' OR instr(lower(result),'context canceled')>0) THEN '本轮已取消，详情见题目状态。'
-      WHEN result='' THEN status ELSE result END, '' FROM recent WHERE finished_ms IS NOT NULL
-UNION ALL SELECT created_ms,id,2,kind,name,detail FROM inbox
-ORDER BY ts,id,pos`
-
 func (b *backend) history(id, profile string, board board, expanded bool) ([]line, error) {
-	if id == "" || id == "main" {
-		id = b.rt.P.Info.MainID
-	}
 	role, _, _ := strings.Cut(id, "-")
-	label := displayRole(role)
-	rows, err := b.rt.P.DB.Query(historyQuery, id, id == b.rt.P.Info.MainID, label)
-	if err != nil {
+	var rows []service.HistoryEntry
+	if err := b.call(service.Request{Action: "history", Command: service.Command{Session: id}}, &rows); err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	var out []line
 	folded := make(map[int64]bool)
 	var queued bool
-	for rows.Next() {
-		var ts, key int64
-		var pos int
-		var x line
-		var detail string
-		if err := rows.Scan(&ts, &key, &pos, &x.Label, &x.Text, &detail); err != nil {
-			return nil, err
-		}
+	for _, row := range rows {
+		key, pos, detail := row.ID, row.Position, row.Detail
+		x := line{row.Label, row.Text}
 		if pos == 2 {
 			x = inboxLine(x.Label, x.Text, detail)
 		}
@@ -207,11 +168,11 @@ func (b *backend) history(id, profile string, board board, expanded bool) ([]lin
 		out = append(out, x)
 	}
 	if queued {
-		if _, err := b.rt.Config.WithSessionModel(role, profile).Model(role); err != nil {
+		if _, err := b.cfg.WithSessionModel(role, profile).Model(role); err != nil {
 			out = append(out, line{"系统", "消息已排队，" + err.Error()})
 		}
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 func (b board) notice(l line) string {

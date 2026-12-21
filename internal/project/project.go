@@ -267,26 +267,47 @@ func Open(root, name string) (*Project, error) {
 		if i.Name != name && i.ID != name {
 			continue
 		}
-		p, err := acquire(i.Dir, "rw")
-		if err != nil {
-			return nil, err
-		}
-		p.Info = i
-		s, err := p.Session(i.MainID)
-		if err == nil && s.Role != "main" {
-			err = errors.New("invalid main session")
-		}
-		if err == nil {
-			err = p.upgradeDelivery()
-		}
-		if err == nil {
-			err = p.recoverFlags()
-		}
-		if err != nil {
-			p.Close()
-			return nil, err
-		}
-		return p, nil
+		return OpenListed(root, i)
 	}
 	return nil, fmt.Errorf("%w: project %s", os.ErrNotExist, name)
+}
+
+// OpenListed acquires one project from an existing inventory. Recheck its
+// identity under lock instead of rescanning every sibling at service boot.
+func OpenListed(root string, i Info) (*Project, error) {
+	base, err := projectRoot(root)
+	if err != nil {
+		return nil, err
+	}
+	if filepath.Dir(i.Dir) != base || filepath.Clean(i.Dir) != i.Dir {
+		return nil, errors.New("invalid project path")
+	}
+	p, err := acquire(i.Dir, "rw")
+	if err != nil {
+		return nil, err
+	}
+	actual, err := readInfo(p.DB, i.Dir)
+	if err != nil || actual != i {
+		p.Close()
+		if err != nil {
+			return nil, err
+		}
+		return nil, errors.New("project changed during open")
+	}
+	p.Info = actual
+	s, err := p.Session(i.MainID)
+	if err == nil && s.Role != "main" {
+		err = errors.New("invalid main session")
+	}
+	if err == nil {
+		err = p.upgradeDelivery()
+	}
+	if err == nil {
+		err = p.recoverFlags()
+	}
+	if err != nil {
+		p.Close()
+		return nil, err
+	}
+	return p, nil
 }

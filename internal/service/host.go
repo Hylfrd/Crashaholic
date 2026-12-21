@@ -1,0 +1,290 @@
+// Package service owns the project locks, databases and runtimes. Clients
+// address projects by ID; a connection never owns a project's lifetime.
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"reflect"
+	"sort"
+	"strings"
+	"sync"
+
+	"github.com/Autumn-27/artex/internal/project"
+	rt "github.com/Autumn-27/artex/internal/runtime"
+	"github.com/Autumn-27/artex/internal/settings"
+)
+
+type Request struct {
+	Action, Project, Mode, Profile string
+	Command                        Command
+	Uploads                        []project.Upload
+	Before, Next                   rt.Options
+}
+type ProjectState struct {
+	project.Info
+	Options rt.Options `json:"options"`
+	Error   string     `json:"error,omitempty"`
+}
+type Status struct {
+	PID      int            `json:"pid"`
+	Projects []ProjectState `json:"projects"`
+}
+type Opened struct {
+	ID     string
+	Cursor int64
+	Status json.RawMessage
+}
+
+type resident struct {
+	mu   sync.Mutex
+	info project.Info
+	r    *rt.Runtime
+	err  error
+}
+type host struct {
+	ctx      context.Context
+	root     string
+	mu       sync.RWMutex
+	projects map[string]*resident
+}
+
+func newHost(ctx context.Context, root string) (*host, error) {
+	list, err := project.List(root)
+	if err != nil {
+		return nil, err
+	}
+	cfg, err := settings.Load(root)
+	if err != nil {
+		return nil, err
+	}
+	h := &host{ctx: ctx, root: root, projects: map[string]*resident{}}
+	for _, info := range list {
+		if _, exists := h.projects[info.ID]; exists {
+			h.close()
+			return nil, errors.New("项目 ID 重复，无法启动后台")
+		}
+		item := &resident{info: info}
+		h.projects[info.ID] = item
+		p, e := project.OpenListed(root, info)
+		if e != nil {
+			item.err = e
+			continue
+		}
+		item.start(ctx, p, cfg)
+	}
+	return h, nil
+}
+
+func (p *resident) start(ctx context.Context, db *project.Project, cfg settings.Config) {
+	p.r, p.err = rt.OpenPaused(ctx, db, cfg, nil)
+	if p.err != nil {
+		db.Close()
+	}
+}
+func (p *resident) close() {
+	if p.r != nil {
+		p.r.Close()
+		p.r.P.Close()
+		p.r = nil
+	}
+}
+
+// Apply settings to a paused, idle project on an explicit operation, never
+// by entering a view. In-flight turns retain the configuration they own.
+func (h *host) refreshIdle(p *resident) error {
+	o, err := p.r.Options()
+	if err != nil || !o.Paused {
+		return err
+	}
+	cfg, err := settings.Load(h.root)
+	if err != nil {
+		return err
+	}
+	if reflect.DeepEqual(cfg, p.r.Config) {
+		return nil
+	}
+	var active bool
+	if err = p.r.P.DB.QueryRow("SELECT EXISTS(SELECT 1 FROM turns WHERE status='running')").Scan(&active); err != nil {
+		return err
+	}
+	if active {
+		return errors.New("配置已变更，请等当前会话结束后再应用")
+	}
+	db := p.r.P
+	p.r.Close()
+	p.start(h.ctx, db, cfg)
+	return p.err
+}
+func (h *host) close() {
+	for _, p := range h.projects {
+		p.close()
+	}
+}
+
+func (h *host) list() ([]ProjectState, error) {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	out := make([]ProjectState, 0, len(h.projects))
+	for _, p := range h.projects {
+		p.mu.Lock()
+		state := ProjectState{Info: p.info}
+		if p.err != nil {
+			state.Error = p.err.Error()
+		} else {
+			o, err := p.r.Options()
+			if err != nil {
+				state.Error = err.Error()
+			} else {
+				state.Options = o
+			}
+		}
+		p.mu.Unlock()
+		out = append(out, state)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Dir < out[j].Dir })
+	return out, nil
+}
+
+func (h *host) create(name, mode string) (project.Info, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	cfg, err := settings.Load(h.root)
+	if err != nil {
+		return project.Info{}, err
+	}
+	db, err := project.Create(h.root, name, mode)
+	if err != nil {
+		return project.Info{}, err
+	}
+	p := &resident{info: db.Info}
+	h.projects[p.info.ID] = p
+	p.start(h.ctx, db, cfg)
+	return p.info, p.err
+}
+
+func (h *host) remove(id string) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	p := h.projects[id]
+	if p == nil {
+		return errors.New("项目已变更，请刷新")
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.err != nil {
+		return p.err
+	}
+	opts, err := p.r.Options()
+	if err != nil {
+		return err
+	}
+	if !opts.Paused {
+		return errors.New("请先暂停项目再删除")
+	}
+	p.close()
+	if err = project.Delete(h.root, p.info); err != nil {
+		p.err = err
+		return err
+	}
+	delete(h.projects, id)
+	return nil
+}
+
+func (h *host) handle(q Request) (any, error) {
+	switch q.Action {
+	case "ping":
+		return os.Getpid(), nil
+	case "status":
+		rows, err := h.list()
+		return Status{PID: os.Getpid(), Projects: rows}, err
+	case "list":
+		rows, err := h.list()
+		list := make([]project.Info, len(rows))
+		for i := range rows {
+			list[i] = rows[i].Info
+		}
+		return list, err
+	case "create":
+		return h.create(q.Project, q.Mode)
+	case "delete":
+		return true, h.remove(q.Project)
+	}
+	h.mu.RLock()
+	p := h.projects[q.Project]
+	if p == nil && q.Action == "open" {
+		for _, v := range h.projects {
+			if v.info.Name == q.Project {
+				p = v
+				break
+			}
+		}
+	}
+	if p == nil {
+		h.mu.RUnlock()
+		return nil, errors.New("后台未找到该项目，请返回首页刷新")
+	}
+	p.mu.Lock()
+	h.mu.RUnlock()
+	defer p.mu.Unlock()
+	if p.err != nil {
+		return nil, p.err
+	}
+	switch q.Action {
+	case "resume", "send", "configure", "model", "mcp":
+		if err := h.refreshIdle(p); err != nil {
+			return nil, err
+		}
+	case "command":
+		if q.Command.Op == "resume" || q.Command.Op == "message" || q.Command.Op == "configure" {
+			if err := h.refreshIdle(p); err != nil {
+				return nil, err
+			}
+		}
+	}
+	r := p.r
+	switch q.Action {
+	case "open":
+		x := Opened{ID: p.info.ID}
+		if err := r.P.DB.QueryRow("SELECT coalesce(max(id),0) FROM events").Scan(&x.Cursor); err != nil {
+			return nil, err
+		}
+		state, err := r.Status()
+		if err != nil {
+			return nil, err
+		}
+		x.Status, err = json.Marshal(state)
+		return x, err
+	case "command":
+		return handle(h.ctx, r, q.Command)
+	case "snapshot":
+		state, err := r.Status()
+		if err != nil {
+			return nil, err
+		}
+		state["usage"], err = r.TokenUsage()
+		return state, err
+	case "history":
+		return history(r, q.Command.Session)
+	case "send":
+		return r.SendFiles(q.Command.Session, q.Command.Message, q.Uploads)
+	case "options":
+		return r.Options()
+	case "configure":
+		return true, r.SaveOptions(q.Before, q.Next)
+	case "pause":
+		return true, r.PauseFromUI(true)
+	case "resume":
+		return true, r.PauseFromUI(false)
+	case "model":
+		return true, r.SetSessionModel(q.Command.Session, q.Profile)
+	case "mcp":
+		_, err := r.ImportContestJSON(strings.TrimSpace(q.Command.Message))
+		return true, err
+	default:
+		return nil, fmt.Errorf("未知后台操作 %q", q.Action)
+	}
+}

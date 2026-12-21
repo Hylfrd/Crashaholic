@@ -212,7 +212,7 @@ func (a *app) saveToolRow(before settings.Package, old *settings.Extension, edit
 		return err
 	}
 	a.prefs.tools = nil
-	a.note = "本地工具列表已更新，重新打开项目后生效"
+	a.note = "本地工具列表已更新，后台服务重启后生效"
 	return nil
 }
 
