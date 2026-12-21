@@ -3,39 +3,27 @@ package agent
 import (
 	"context"
 	"errors"
-	"iter"
 	"strings"
 	"time"
 	"unicode/utf8"
 
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/harness"
 	"github.com/Autumn-27/norma/llm"
 )
 
-func captureRun(ctx context.Context, opts agentcore.Options, input string, emit func(db.Activity)) (string, harness.TerminalReason, error) {
-	s := agentcore.NewSession(opts)
-	defer s.Close() // release the session's background-task manager (temp dir + processes)
-	return captureRunSession(ctx, s, input, emit)
-}
-
-// captureRunSession records one prompt in a resumable session.
-func captureRunSession(ctx context.Context, s *agentcore.Session, input string, emit func(db.Activity)) (string, harness.TerminalReason, error) {
-	ctx, auditTrace := intercept.WithTrace(ctx, input, approvalHistory(s.Messages()))
-	defer auditTrace.Finish()
-	return captureEvents(ctx, s.Prompt(ctx, input), emit, auditTrace)
+// activity carries one session event to the project progress callback.
+type activity struct {
+	Kind, Tool, Detail string
+	IsError            bool
+	Usage              *llm.Usage
 }
 
 var ErrIncompleteRun = errors.New("执行流缺少有效终止事件，已保留收到的内容与用量")
 
-func captureEvents(ctx context.Context, events iter.Seq2[harness.Event, error], emit func(db.Activity), auditTrace *intercept.Trace) (string, harness.TerminalReason, error) {
+func captureRunSession(ctx context.Context, s *agentcore.Session, input string, emit func(activity)) (string, harness.TerminalReason, error) {
 	var reason harness.TerminalReason
-	rec := func(r db.Activity) {
-		if r.Kind == "text" || r.Kind == "tool_result" {
-			auditTrace.Append(db.InterceptContextEntry{Kind: r.Kind, Tool: r.Tool, ToolUseID: r.ToolUseID, Text: r.Detail, IsError: r.IsError})
-		}
+	rec := func(r activity) {
 		if emit != nil {
 			emit(r)
 		}
@@ -53,7 +41,7 @@ func captureEvents(ctx context.Context, events iter.Seq2[harness.Event, error], 
 		tbuf.Reset()
 		tkind = ""
 		if s != "" {
-			rec(db.Activity{Kind: k, Summary: firstLine(s, 200), Detail: s})
+			rec(activity{Kind: k, Detail: s})
 		}
 	}
 	addDelta := func(kind, text string) {
@@ -72,20 +60,20 @@ func captureEvents(ctx context.Context, events iter.Seq2[harness.Event, error], 
 	var finalText string
 	var rerr error
 	terminalSeen := false
-	for ev, err := range events {
+	for ev, err := range s.Prompt(ctx, input) {
 		if err != nil {
 			flush()
 			if ctx.Err() != nil { // engine/user cancellation, not a provider failure
 				reason = harness.ReasonAbortedStreaming
-				sum, detail := terminalText(ctx, &harness.Terminal{Reason: reason, Err: ctx.Err()}, lastTool)
-				rec(activityWithUsage(db.Activity{Kind: "result", Summary: firstLine(sum, 400), Detail: detail}, lastUsage))
+				_, detail := terminalText(ctx, &harness.Terminal{Reason: reason, Err: ctx.Err()}, lastTool)
+				rec(activity{Kind: "result", Detail: detail, Usage: lastUsage})
 				return finalText, reason, ctx.Err()
 			}
 			reason = harness.ReasonModelError
 			if errors.Is(err, ErrIncompleteRun) {
 				reason = "incomplete_stream"
 			}
-			rec(activityWithUsage(db.Activity{Kind: "result", IsError: true, Summary: "执行出错: " + err.Error(), Detail: err.Error()}, lastUsage))
+			rec(activity{Kind: "result", IsError: true, Detail: err.Error(), Usage: lastUsage})
 			return finalText, reason, err
 		}
 		switch ev.Kind {
@@ -97,19 +85,15 @@ func captureEvents(ctx context.Context, events iter.Seq2[harness.Event, error], 
 			toolNames[ev.ToolUse.ID] = ev.ToolUse.Name
 			in := string(ev.ToolUse.Input)
 			lastTool.start(ev.ToolUse.ID, ev.ToolUse.Name, in)
-			auditTrace.Start(ev.ToolUse.ID, ev.ToolUse.Name, ev.ToolUse.Input)
-			rec(db.Activity{Kind: "tool_use", Tool: ev.ToolUse.Name, ToolUseID: ev.ToolUse.ID,
-				Summary: ev.ToolUse.Name + " " + firstLine(in, 200), Detail: in})
+			rec(activity{Kind: "tool_use", Tool: ev.ToolUse.Name})
 		case harness.KindToolResult:
 			if ev.ToolResult == nil {
 				continue
 			}
 			flush()
-			out := blocksText(ev.ToolResult.Content)
 			lastTool.done(ev.ToolResult.ToolUseID)
-			auditTrace.Complete(ev.ToolResult.ToolUseID, out, ev.ToolResult.IsError)
-			rec(db.Activity{Kind: "tool_result", Tool: toolNames[ev.ToolResult.ToolUseID], ToolUseID: ev.ToolResult.ToolUseID,
-				IsError: ev.ToolResult.IsError, Summary: firstLine(out, 200), Detail: out})
+			rec(activity{Kind: "tool_result", Tool: toolNames[ev.ToolResult.ToolUseID], IsError: ev.ToolResult.IsError})
+			delete(toolNames, ev.ToolResult.ToolUseID)
 		case harness.KindText:
 			addDelta("text", ev.Text)
 		case harness.KindThinking:
@@ -122,9 +106,7 @@ func captureEvents(ctx context.Context, events iter.Seq2[harness.Event, error], 
 			if ev.Usage != nil {
 				u := *ev.Usage
 				lastUsage = &u
-				rec(db.Activity{Kind: "usage",
-					InputTokens: &u.InputTokens, OutputTokens: &u.OutputTokens,
-					CacheReadTokens: &u.CacheReadTokens, CacheWriteTokens: &u.CacheWriteTokens})
+				rec(activity{Kind: "usage", Usage: &u})
 			}
 		case harness.KindResult:
 			if ev.Terminal != nil {
@@ -141,15 +123,11 @@ func captureEvents(ctx context.Context, events iter.Seq2[harness.Event, error], 
 					tkind = ""
 				}
 				flush() // flush any trailing thinking / non-final text
-				sum, detail := ev.Terminal.Text, ev.Terminal.Text
-				if sum == "" || ev.Terminal.Reason == harness.ReasonAbortedTools || ev.Terminal.Reason == harness.ReasonAbortedStreaming {
-					sum, detail = terminalText(ctx, ev.Terminal, lastTool)
+				detail := ev.Terminal.Text
+				if detail == "" || ev.Terminal.Reason == harness.ReasonAbortedTools || ev.Terminal.Reason == harness.ReasonAbortedStreaming {
+					_, detail = terminalText(ctx, ev.Terminal, lastTool)
 				}
-				u := ev.Terminal.Usage // cumulative token usage for this session
-				rec(db.Activity{Kind: "result", IsError: ev.Terminal.Err != nil,
-					Summary: firstLine(sum, 400), Detail: detail,
-					InputTokens: &u.InputTokens, OutputTokens: &u.OutputTokens,
-					CacheReadTokens: &u.CacheReadTokens, CacheWriteTokens: &u.CacheWriteTokens})
+				rec(activity{Kind: "result", IsError: ev.Terminal.Err != nil, Detail: detail, Usage: &ev.Terminal.Usage})
 				if ev.Terminal.Err != nil {
 					rerr = ev.Terminal.Err
 				}
@@ -164,38 +142,11 @@ func captureEvents(ctx context.Context, events iter.Seq2[harness.Event, error], 
 			rerr = ctx.Err()
 			reason = harness.ReasonAbortedStreaming
 		}
-		rec(activityWithUsage(db.Activity{Kind: "result", IsError: true, Summary: rerr.Error(), Detail: rerr.Error()}, lastUsage))
+		rec(activity{Kind: "result", IsError: true, Detail: rerr.Error(), Usage: lastUsage})
 	}
 	return finalText, reason, rerr
 }
 
-func activityWithUsage(activity db.Activity, usage *llm.Usage) db.Activity {
-	if usage == nil {
-		return activity
-	}
-	u := *usage
-	activity.InputTokens = &u.InputTokens
-	activity.OutputTokens = &u.OutputTokens
-	activity.CacheReadTokens = &u.CacheReadTokens
-	activity.CacheWriteTokens = &u.CacheWriteTokens
-	return activity
-}
-
-// blocksText concatenates the text of a tool-result's content blocks.
-func blocksText(blocks []llm.ContentBlock) string {
-	var b strings.Builder
-	for _, bl := range blocks {
-		if bl.Type == llm.BlockText && bl.Text != "" {
-			if b.Len() > 0 {
-				b.WriteByte('\n')
-			}
-			b.WriteString(bl.Text)
-		}
-	}
-	return b.String()
-}
-
-// firstLine returns a single-line, rune-capped preview for the summary column.
 func firstLine(s string, max int) string {
 	s = strings.TrimSpace(s)
 	if before, _, found := strings.Cut(s, "\n"); found {
@@ -205,28 +156,4 @@ func firstLine(s string, max int) string {
 		s = string([]rune(s)[:max]) + "…"
 	}
 	return s
-}
-
-// Preserve the recorded session's visible messages, excluding thinking blocks.
-// This is audit context; the judge receives only bounded, paired execution
-// evidence selected from it, never assistant prose or thinking blocks.
-func approvalHistory(messages []llm.Message) []db.InterceptContextEntry {
-	var entries []db.InterceptContextEntry
-	for _, message := range messages {
-		for _, block := range message.Content {
-			entry := db.InterceptContextEntry{Kind: string(message.Role)}
-			switch block.Type {
-			case llm.BlockText:
-				entry.Text = block.Text
-			case llm.BlockToolUse:
-				entry.Kind, entry.Tool, entry.ToolUseID, entry.Text = "tool_use", block.Name, block.ID, string(block.Input)
-			case llm.BlockToolResult:
-				entry.Kind, entry.ToolUseID, entry.Text, entry.IsError = "tool_result", block.ToolUseID, blocksText(block.Content), block.IsError
-			default:
-				continue
-			}
-			entries = append(entries, entry)
-		}
-	}
-	return entries
 }

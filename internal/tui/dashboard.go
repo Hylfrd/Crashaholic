@@ -1,0 +1,336 @@
+package tui
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/gdamore/tcell/v2"
+	rw "github.com/mattn/go-runewidth"
+)
+
+// Keep a category's position stable as new challenges arrive.
+func grouped(b board) board {
+	if len(b.Topics) < 2 {
+		return b
+	}
+	labels := map[string]string{}
+	groups := map[string][]topic{}
+	var order []string
+	for _, t := range b.Topics[1:] {
+		name := strings.TrimSpace(t.Category)
+		if name == "" {
+			name = "未分类"
+		}
+		key := strings.ToLower(name)
+		if _, ok := labels[key]; !ok {
+			order = append(order, key)
+			labels[key] = name
+		}
+		t.Category = labels[key]
+		groups[key] = append(groups[key], t)
+	}
+	b.Topics = []topic{b.Topics[0]}
+	for _, key := range order {
+		b.Topics = append(b.Topics, groups[key]...)
+	}
+	return b
+}
+
+func flagState(t topic) (string, tcell.Color) {
+	switch t.FlagStatus {
+	case "DELIVERED":
+		return "已交付", green
+	case "ACCEPTED":
+		return "已通过", green
+	case "SUBMITTING":
+		return "提交中", mint
+	case "FOUND":
+		return "已发现", mint
+	case "REJECTED":
+		return "未通过", red
+	case "UNKNOWN":
+		if t.Reviewable {
+			return "待 Main 复核", gold
+		}
+		return "回执未知", gold
+	}
+	return "等待中", dim
+}
+func reportState(t topic) (string, tcell.Color) {
+	switch t.Writeup {
+	case "delivered":
+		return "已交付", green
+	case "running":
+		return "撰写中", mint
+	case "completed":
+		return "待发布", gold
+	case "", "not_started":
+		if t.NoReport {
+			return "未启用", dim
+		}
+		return "未开始", dim
+	}
+	return state(t.Writeup)
+}
+func stage(t topic) (string, tcell.Color) {
+	if t.Flag != "" {
+		f, c := flagState(t)
+		if t.Writeup != "" && t.Writeup != "not_started" {
+			wp, _ := reportState(t)
+			f += "   WP " + wp
+		}
+		return "Flag " + f, c
+	}
+	running, solvers := "", 0
+	for _, s := range t.Sessions {
+		if s.State == "running" {
+			running = s.Role
+			if running == "solver" {
+				solvers++
+			}
+		}
+	}
+	if solvers > 0 {
+		return fmt.Sprintf("Solver × %d  运行中", solvers), mint
+	}
+	if running != "" {
+		return displayRole(running) + " 处理中", blue
+	}
+	if len(t.Sessions) == 0 {
+		return "等待分配", dim
+	}
+	return state(t.Sessions[focus(t)].State)
+}
+func focus(t topic) int {
+	for _, status := range []string{"blocked", "running", "queued", "failed"} {
+		for i, s := range t.Sessions {
+			if s.State == status {
+				return i
+			}
+		}
+	}
+	return len(t.Sessions) - 1
+}
+
+func (a *app) navigation() {
+	w := a.side()
+	a.fill(0, 1, w, a.h-2, panel)
+	bg := panel
+	if a.selected == 0 {
+		bg = active
+		a.fill(1, 2, w-2, 1, bg)
+	}
+	a.put(3, 2, w-5, "Main 总控", white, bg, true)
+	a.hits = append(a.hits, hit{0, 2, w, 1, func() { a.choose(0, 0) }})
+	topics := a.board.Topics
+	if len(topics) <= 1 {
+		a.put(3, 5, w-5, "等待接收题目", dim, panel, false)
+		return
+	}
+	// Leave the first visible category on screen when the list scrolls.
+	start, used := 1, 0
+	const step = 3
+	for i := a.selected; i > 0; i-- {
+		used += step
+		if i == a.selected || topics[i].Category != topics[i+1].Category {
+			used++
+		}
+		if used > a.h-4 {
+			start = i + 1
+			break
+		}
+	}
+	y := 4
+	for i := start; i < len(topics); i++ {
+		t := topics[i]
+		if i == start || t.Category != topics[i-1].Category {
+			if y+3 > a.h-1 {
+				break
+			}
+			a.put(2, y, w-4, "── "+t.Category+" "+strings.Repeat("─", max(0, w-8-rw.StringWidth(t.Category))), dim, panel, true)
+			y++
+		}
+		if y+2 > a.h-1 {
+			break
+		}
+		bg, fg := panel, text
+		if i == a.selected {
+			bg, fg = active, white
+			a.fill(0, y, w, 2, bg)
+			a.put(0, y, 1, "▌", mint, bg, true)
+			a.put(0, y+1, 1, "▌", mint, bg, true)
+		}
+		a.put(2, y, w-3, fmt.Sprintf("%02d  %s", i, t.Name), fg, bg, true)
+		label, c := stage(t)
+		if rw.StringWidth(label) > w-4 {
+			label = strings.Replace(label, "   WP ", " WP ", 1)
+		}
+		a.put(3, y+1, w-3, label, c, bg, false)
+		a.hits = append(a.hits, hit{0, y, w, 2, func() { a.choose(i, -1) }})
+		y += step
+	}
+}
+
+func (a *app) dashboard() {
+	b := a.board
+	flags, reports := 0, 0
+	for _, t := range b.Topics {
+		if t.FlagStatus == "ACCEPTED" || b.Mode == "manual" && t.FlagStatus == "DELIVERED" {
+			flags++
+		}
+		if t.Writeup == "delivered" {
+			reports++
+		}
+	}
+	badge := fmt.Sprintf("Flag %d/%d   WP %d   总 Token %s", flags, max(0, len(b.Topics)-1), reports, tokens(b.Tokens))
+	if b.Phase != "" {
+		badge = b.Phase + "   " + badge
+	}
+	a.top(b.Name, badge)
+	a.navigation()
+	t, s := a.current()
+	x := a.side() + 2
+	w := a.w - x - 2
+	wide := a.w >= 110
+	if wide {
+		w -= 26
+		a.team(t, s)
+	}
+	title := "Main 总控"
+	if a.selected != 0 {
+		title = t.Name + "   /   " + t.Category
+	}
+	a.put(x, 2, w-13, title, white, ground, true)
+	if a.selected > 0 && !wide {
+		a.tabs(t, x, 3, w)
+	}
+	if a.member >= 0 {
+		label, c := state(s.State)
+		a.put(x+w-10, 2, 10, label, c, ground, true)
+	}
+	if !wide && a.selected > 0 {
+		a.rule(x, 4, w)
+	} else {
+		a.rule(x, 3, w)
+	}
+	if a.member < 0 {
+		a.roadmap(t, x, w)
+	} else {
+		a.messages(t, s, x, w)
+	}
+	if !wide {
+		a.compactTokens(t, s, x, w)
+		if s.ID != "" {
+			a.modelLink(s, x, 5, w, ground)
+		}
+	}
+	action, back, pause := "输入", "返回", "暂停"
+
+	if a.member < 0 {
+		action = "进入会话"
+	} else if a.selected > 0 {
+		back = "概览"
+	}
+	if b.Paused {
+		pause = "继续"
+	}
+	if b.Mode == "auto" && b.Options.Unscheduled() {
+		pause = "停止"
+		if b.Paused {
+			pause = "开始"
+		}
+	}
+	hint := "↑↓ 题目   ←→ 会话   Enter " + action + "   M 总控   P " + pause + "   Esc " + back
+	if s.ID != "" {
+		hint = "↑↓ 题目  ←→ 会话  Enter 输入  L 模型  M 总控  P " + pause + "  Esc " + back
+	}
+	if a.w >= 88 {
+		hint += "   S 项目设置"
+	} else {
+		hint = "↑↓ 题目  ←→ 会话  Enter " + action + "  L 模型  S 设置  P " + pause + "  Esc " + back
+	}
+	if a.form == "chat" {
+		hint = "Enter 发送   Ctrl+Enter 换行   Ctrl+G 粘贴   @ 文件   Esc 取消"
+		if lo, hi := a.draft.selection(); lo != hi {
+			hint = "Ctrl+C 复制   Ctrl+X 剪切   Ctrl+Z 撤销   Esc 取消选择"
+		}
+		if a.compose.path != nil {
+			hint = "↑↓ 选择   Tab 补全   Enter 添加文件   Esc 返回"
+		}
+	}
+	a.footer(hint, text)
+}
+
+func (a *app) team(t topic, s session) {
+	x := a.w - 26
+	a.fill(x, 1, 26, a.h-2, panel)
+	bottom := a.sidebarTokens(t, s, x)
+	if a.selected == 0 {
+		a.put(x+2, 2, 22, "项目状态", white, panel, true)
+		a.projectSummary(x, bottom)
+		total, running, waiting := 0, 0, 0
+		for _, ch := range a.board.Topics[1:] {
+			for _, s := range ch.Sessions {
+				total++
+				if s.State == "running" {
+					running++
+				}
+				waiting += s.Pending
+			}
+		}
+		for i, v := range []string{modeName(a.board.Mode), fmt.Sprintf("题目     %d", len(a.board.Topics)-1), fmt.Sprintf("会话     %d", total), fmt.Sprintf("运行中   %d", running), fmt.Sprintf("待处理   %d", waiting)} {
+			a.put(x+2, 4+2*i, 22, v, text, panel, false)
+		}
+		return
+	}
+	row := func(i, y int) {
+		bg, fg := panel, text
+		if a.member == i {
+			bg, fg = active, white
+			a.fill(x+1, y, 24, 1, bg)
+		}
+		a.put(x+2, y, 14, memberName(t, i), fg, bg, true)
+		if i >= 0 {
+			status, c := state(t.Sessions[i].State)
+			a.put(x+17, y, 8, status, c, bg, false)
+		}
+		a.hits = append(a.hits, hit{x, y, 26, 1, func() { a.choose(a.selected, i) }})
+	}
+	row(-1, 2)
+	a.put(x+2, 4, 22, fmt.Sprintf("会话  /  %02d", len(t.Sessions)), dim, panel, true)
+	stats := min(6, bottom-9)
+	slots := max(1, (bottom-stats-5)/2)
+	start := max(0, a.member-slots+1)
+	for i := start; i < min(len(t.Sessions), start+slots); i++ {
+		row(i, 6+2*(i-start))
+	}
+	live, queued, solvers := counts(t)
+	metrics := [][2]string{
+		{"会话", fmt.Sprint(len(t.Sessions))},
+		{"Solver", fmt.Sprint(solvers)},
+		{"运行中", fmt.Sprint(live)},
+		{"排队", fmt.Sprint(queued)},
+		{"模型调用", fmt.Sprint(t.Calls)},
+		{"材料版本", fmt.Sprintf("v%03d", t.Version)},
+	}
+	y := bottom - stats
+	for i, m := range metrics[:stats] {
+		a.put(x+2, y+i, 12, m[0], dim, panel, false)
+		a.put(x+14, y+i, 10, fmt.Sprintf("%9s", m[1]), white, panel, false)
+	}
+}
+
+func (a *app) tabs(t topic, x, y, w int) {
+	from := max(-1, a.member-w/12+1)
+	for i := from; i < len(t.Sessions) && w >= 11; i++ {
+		bg, fg := ground, dim
+		if a.member == i {
+			bg, fg = active, mint
+		}
+		a.fill(x, y, 11, 1, bg)
+		a.put(x+1, y, 10, memberName(t, i), fg, bg, true)
+		a.hits = append(a.hits, hit{x, y, 11, 1, func() { a.choose(a.selected, i) }})
+		x += 12
+		w -= 12
+	}
+}

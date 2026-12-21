@@ -9,16 +9,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"net/url"
-	"os"
 	"regexp"
 	"strings"
 	"sync/atomic"
 	"time"
 
-	"github.com/Autumn-27/artex/config"
 	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/compaction"
@@ -28,12 +25,14 @@ import (
 	"github.com/Autumn-27/norma/transcript"
 )
 
-// Config describes the LLM backend resolved from the environment.
+// Config describes the LLM backend for one session.
 type Config struct {
 	Format  llm.Format
 	BaseURL string
 	APIKey  string
 	Model   string
+	// Images belongs to this turn only. Image bytes never enter saved model settings.
+	Images [][]byte `json:"-" toml:"-"`
 	// Proxy routes all LLM requests through the given proxy URL (http/https/socks5,
 	// optionally with user:pass@ credentials). Empty means direct — it does NOT
 	// fall back to the standard *_PROXY environment variables.
@@ -124,9 +123,7 @@ func (c Config) CompactionWindow() int {
 	return k * 1000
 }
 
-// compactionConfig builds the agent-core compaction config for a context window
-// in tokens. agentcore.NewSession wires the summarizer (same provider) when this
-// is set on Options.Compaction.
+// Both the SDK default and the host tool compactor use this window in tokens.
 func compactionConfig(windowTokens int) *compaction.Config {
 	if windowTokens <= 0 {
 		windowTokens = defaultWindowK * 1000
@@ -134,65 +131,7 @@ func compactionConfig(windowTokens int) *compaction.Config {
 	return &compaction.Config{ContextWindow: windowTokens}
 }
 
-// FromEnv resolves the LLM provider config:
-//
-//	prtseek_LLM_PROVIDER = anthropic|openai (default: inferred from keys)
-//	prtseek_LLM_MODEL    = model id        (default: per provider)
-//	prtseek_LLM_BASE_URL = endpoint        (optional)
-//	prtseek_LLM_PROXY    = proxy URL        (optional; http/https/socks5)
-//	ANTHROPIC_API_KEY / OPENAI_API_KEY         = credentials
-//
-// Legacy ARTEX_* variables remain fallback aliases.
-func FromEnv() (Config, bool) {
-	prov := config.Env("LLM_PROVIDER")
-	anthKey := os.Getenv("ANTHROPIC_API_KEY")
-	oaiKey := os.Getenv("OPENAI_API_KEY")
-
-	if prov == "" {
-		switch {
-		case anthKey != "":
-			prov = "anthropic"
-		case oaiKey != "":
-			prov = "openai"
-		default:
-			return Config{}, false
-		}
-	}
-
-	c := Config{
-		BaseURL: config.Env("LLM_BASE_URL"),
-		Model:   config.Env("LLM_MODEL"),
-		Proxy:   strings.TrimSpace(config.Env("LLM_PROXY")),
-		// 默认流式;prtseek_LLM_STREAM=false/0/off 显式关闭走非流式。
-		Stream: !isFalsy(config.Env("LLM_STREAM")),
-	}
-	switch prov {
-	case "openai":
-		c.Format = llm.FormatOpenAI
-		c.APIKey = oaiKey
-		if c.Model == "" {
-			c.Model = "gpt-4o"
-		}
-	case "openai-responses":
-		c.Format = llm.FormatOpenAIResponses
-		c.APIKey = oaiKey
-		if c.Model == "" {
-			c.Model = "gpt-5"
-		}
-	default:
-		c.Format = llm.FormatAnthropic
-		c.APIKey = anthKey
-		if c.Model == "" {
-			c.Model = "claude-opus-4-8"
-		}
-	}
-	if c.APIKey == "" {
-		return Config{}, false
-	}
-	return c, true
-}
-
-// ConfigFrom builds a Config from UI-provided strings (provider defaults to
+// ConfigFrom builds a Config from model settings (provider defaults to
 // anthropic; model defaults per provider). Inputs are trimmed and the base URL
 // is normalized to the API base the provider expects (the provider appends the
 // endpoint path itself), so a full endpoint URL is tolerated.
@@ -230,16 +169,6 @@ func ConfigFrom(provider, model, baseURL, apiKey, proxy string) Config {
 	return c
 }
 
-// isFalsy reports whether an env-var string explicitly requests "off". Empty or
-// unrecognized → false (so an unset var keeps the streaming default).
-func isFalsy(s string) bool {
-	switch strings.ToLower(strings.TrimSpace(s)) {
-	case "0", "false", "off", "no":
-		return true
-	}
-	return false
-}
-
 // Provider returns the short provider name ("anthropic"/"openai").
 func (c Config) Provider() string {
 	switch c.Format {
@@ -273,6 +202,16 @@ func (c Config) newProvider(client *http.Client, limiter *RequestLimiter) (llm.P
 	}
 	if err := limiter.configure(c.RatePerSecond, c.RatePerMinute); err != nil {
 		return nil, err
+	}
+	if len(c.Images) > 0 {
+		transport, err := newVisionTransport(client.Transport, c)
+		if err != nil {
+			return nil, err
+		}
+		local := *client
+		local.Transport = transport
+		client = &local
+		c.Images = nil
 	}
 	client.Transport = rateLimitedTransport{base: client.Transport, limiter: limiter}
 	if c.Format == llm.FormatOpenAIResponses && IsDeepSeekFlash(c.Model) {
@@ -445,45 +384,11 @@ func quotaAwareHTTPClient(proxy, sessionHeaderKey string) (*http.Client, error) 
 		}
 		transport.Proxy = http.ProxyURL(proxyURL)
 	}
-	return &http.Client{Transport: quotaAwareTransport{base: transport, sessionHeaderKey: strings.TrimSpace(sessionHeaderKey)}}, nil
-}
-
-// logTestConnection prints the raw HTTP status code(s) and response body of a
-// connection test to the server log, so "点击测试" leaves a diagnosable trail of
-// exactly what the gateway returned — 401 bodies, quota text, empty frames — not
-// just the collapsed ok/err the UI shows. Bodies are clipped to keep a chatty
-// SSE stream from flooding the log.
-func logTestConnection(c Config, capt *llmrec.Capture) {
-	safe := func(value string) string {
-		if c.APIKey != "" {
-			return strings.ReplaceAll(value, c.APIKey, "[REDACTED]")
-		}
-		return value
-	}
-	attempts := capt.Attempts()
-	if len(attempts) == 0 {
-		log.Printf("[llm-test] %s / %s @ %s — 未发出任何 HTTP 请求(配置解析或建连即失败)",
-			c.Provider(), safe(c.Model), safe(c.BaseURL))
-		return
-	}
-	for i, a := range attempts {
-		log.Printf("[llm-test] %s / %s @ %s — 尝试 %d/%d HTTP %d\n响应体: %s",
-			c.Provider(), safe(c.Model), safe(c.BaseURL), i+1, len(attempts), a.Status, clipBody(safe(a.Body)))
-	}
-}
-
-// clipBody trims a wire body for logging. 4K is plenty to show an error JSON or
-// the head of an SSE stream while bounding a runaway response.
-func clipBody(s string) string {
-	s = strings.TrimSpace(s)
-	if s == "" {
-		return "(空)"
-	}
-	const max = 4096
-	if len(s) > max {
-		return s[:max] + fmt.Sprintf("…(截断,共 %d 字节)", len(s))
-	}
-	return s
+	// Do not forward provider credentials (including x-api-key) to redirects.
+	return &http.Client{
+		Transport:     quotaAwareTransport{base: transport, sessionHeaderKey: strings.TrimSpace(sessionHeaderKey)},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}, nil
 }
 
 // TestConnection makes a minimal real completion to verify the provider/model/
@@ -506,11 +411,8 @@ func testConnection(ctx context.Context, c Config, testTools bool) (time.Duratio
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	// 抓取原始 wire 报文:连接测试最需要看到的就是网关到底回了什么(状态码+响应体),
-	// 而 norma 把响应解码成 StreamEvent 后这些就没了。quotaAwareTransport 会在
-	// context 里找到这个 Capture 并填入每次 HTTP 尝试的状态码与 body。
-	ctx, capt := llmrec.NewCapture(ctx)
-	defer logTestConnection(c, capt)
+	// Do not log raw probe responses. Gateways may echo credentials or other
+	// private request data, and the TUI owns the terminal during a check.
 	// 连接测试是一条单发路径,不经过 agentcore 的会话循环,因此没人往 context 上挂
 	// session id。对配了 SessionHeaderKey 的端点(如 opencode zen 强制要求
 	// x-opencode-session 头,缺了直接 400 MissingSessionID),这会导致"对话正常、

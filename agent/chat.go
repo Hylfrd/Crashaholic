@@ -4,12 +4,11 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/norma/agentcore"
 )
 
 // A turn owns its SDK session. The next turn resumes the same transcript.
-func runSession(ctx context.Context, opts agentcore.Options, agentKey, message string, research *ctfResearchRun, emit func(db.Activity)) (string, error) {
+func runSession(ctx context.Context, opts agentcore.Options, message string, research *ctfResearchRun, emit func(activity)) (string, error) {
 	s := agentcore.NewSession(opts)
 	defer s.Close()
 	// An absent transcript starts a new conversation. Other errors stop the turn.
@@ -19,14 +18,9 @@ func runSession(ctx context.Context, opts agentcore.Options, agentKey, message s
 		}
 	}
 	if research != nil {
-		return captureCTFResearch(ctx, s, research, message, agentKey, emit)
+		return captureCTFResearch(ctx, s, research, message, emit)
 	}
-	text, reason, err := captureRunSession(ctx, s, message, func(r db.Activity) {
-		if emit != nil {
-			r.Worker = agentKey
-			emit(r)
-		}
-	})
+	text, reason, err := captureRunSession(ctx, s, message, emit)
 	if observer, ok := ctx.Value(modelObserverKey{}).(*ModelObserver); ok && observer.Terminal != nil {
 		observer.Terminal(reason)
 	}

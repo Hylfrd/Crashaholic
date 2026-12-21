@@ -10,9 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/norma/agentcore"
-	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 	"github.com/Autumn-27/norma/transcript"
@@ -42,11 +40,6 @@ func RunLocal(ctx context.Context, cfg Config, req LocalTurn) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return runLocal(ctx, cfg, req, provider)
-}
-
-// runLocal also accepts an in-process provider for deterministic session tests.
-func runLocal(ctx context.Context, cfg Config, req LocalTurn, provider llm.Provider) (string, error) {
 	if req.Role != "main" && req.Role != "writeup" && !RequiresResearchMemory(req.Role) {
 		return "", errors.New("unknown project session role")
 	}
@@ -82,23 +75,24 @@ func runLocal(ctx context.Context, cfg Config, req LocalTurn, provider llm.Provi
 		return "", err
 	}
 	opts := agentcore.Options{
-		Provider:     budgetProvider(ctx, meterProvider(ctx, provider)),
+		Provider:     meterProvider(ctx, provider),
 		SystemPrompt: []string{req.Prompt},
 		// A nil list makes norma inject its built-in tools (including shell).
 		// Only project-supplied callbacks and local research helpers may run.
 		Tools:                  append([]actool.CoreTool{}, req.Tools...),
 		DisableBackgroundTasks: true,
 		PermissionMode:         permission.ModeBypass,
-		MaxConcurrency:         1,
-		WorkingDir:             req.WorkDir,
-		ToolOutputDir:          filepath.Join(req.WorkDir, "cmd-output"),
-		Transcript:             store,
-		SessionID:              req.ID,
-		Compaction:             compactionConfig(cfg.CompactionWindow()),
-		MaxTurns:               req.MaxTurns,
-		MaxDuration:            req.MaxDuration,
-		MaxTokens:              cfg.MaxTokens,
-		NonStreaming:           !cfg.Stream,
+		// Norma serializes tools unless they explicitly declare concurrency safety.
+		MaxConcurrency: 4,
+		WorkingDir:     req.WorkDir,
+		ToolOutputDir:  filepath.Join(req.WorkDir, "cmd-output"),
+		Transcript:     store,
+		SessionID:      req.ID,
+		Compaction:     compactionConfig(cfg.CompactionWindow()),
+		MaxTurns:       req.MaxTurns,
+		MaxDuration:    req.MaxDuration,
+		MaxTokens:      cfg.MaxTokens,
+		NonStreaming:   !cfg.Stream,
 	}
 	enableNoa(&opts, func() bool { return req.Noa }, req.TranscriptDir, req.ID, noaWarn(req.ID))
 	if req.Role != "main" {
@@ -111,12 +105,13 @@ func runLocal(ctx context.Context, cfg Config, req LocalTurn, provider llm.Provi
 	if err != nil {
 		return "", err
 	}
-	return runSession(ctx, opts, req.Role, req.Message, research, req.progress)
+	enableToolCompaction(&opts)
+	return runSession(ctx, opts, req.Message, research, req.progress)
 }
 
 // Keep raw tool arguments, file contents and hidden reasoning out of the
 // shared activity feed. Detailed tool records belong to the private session.
-func (r LocalTurn) progress(a db.Activity) {
+func (r LocalTurn) progress(a activity) {
 	if r.Emit == nil {
 		return
 	}
@@ -124,9 +119,12 @@ func (r LocalTurn) progress(a db.Activity) {
 	case "tool_use", "tool_result":
 		r.Emit(a.Kind, a.Tool)
 	case "usage":
-		b, _ := json.Marshal(map[string]*int{
-			"input_tokens": a.InputTokens, "output_tokens": a.OutputTokens,
-			"cache_read_tokens": a.CacheReadTokens, "cache_write_tokens": a.CacheWriteTokens,
+		if a.Usage == nil {
+			return
+		}
+		b, _ := json.Marshal(map[string]int{
+			"input_tokens": a.Usage.InputTokens, "output_tokens": a.Usage.OutputTokens,
+			"cache_read_tokens": a.Usage.CacheReadTokens, "cache_write_tokens": a.Usage.CacheWriteTokens,
 		})
 		r.Emit(a.Kind, string(b))
 	case "text", "result":

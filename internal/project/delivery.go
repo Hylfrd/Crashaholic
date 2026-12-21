@@ -49,7 +49,16 @@ func readFlag(row scanner) (Flag, error) {
 	return f, err
 }
 func (p *Project) Flags() ([]Flag, error) {
-	rows, err := p.DB.Query(flagSelect + " ORDER BY rowid")
+	return p.readFlags(flagSelect + " ORDER BY rowid")
+}
+
+// CurrentFlags includes the last rejection until a different candidate arrives.
+func (p *Project) CurrentFlags() ([]Flag, error) {
+	return p.readFlags("SELECT * FROM current_flags ORDER BY challenge_id")
+}
+
+func (p *Project) readFlags(query string) ([]Flag, error) {
+	rows, err := p.DB.Query(query)
 	if err != nil {
 		return nil, err
 	}
@@ -80,8 +89,20 @@ func (p *Project) ReportFlag(sessionID, value string) (Flag, bool, error) {
 	defer tx.Rollback()
 	var cid string
 	var version int
-	if err = tx.QueryRow("SELECT challenge_id,version FROM sessions WHERE id=? AND challenge_id IS NOT NULL", sessionID).Scan(&cid, &version); err != nil {
+	if err = tx.QueryRow("SELECT challenge_id,version FROM sessions WHERE id=? AND role='solver'", sessionID).Scan(&cid, &version); err != nil {
 		return f, false, err
+	}
+	// The immediate transaction serializes this check with concurrent reports.
+	// Even a late duplicate of a rejected value keeps its provenance, but
+	// cannot become current again.
+	var occupied bool
+	err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM current_flags WHERE challenge_id=? AND status<>'REJECTED')
+ AND NOT EXISTS(SELECT 1 FROM flags WHERE challenge_id=? AND value=?)`, cid, cid, value).Scan(&occupied)
+	if err != nil {
+		return f, false, err
+	}
+	if occupied {
+		return f, false, errors.New("challenge already has a candidate awaiting confirmation or accepted")
 	}
 	res, err := tx.Exec("INSERT INTO flags(id,session_id,challenge_id,value) VALUES(?,?,?,?) ON CONFLICT(challenge_id,value) DO NOTHING", uuid.NewString(), sessionID, cid, value)
 	if err != nil {
@@ -110,12 +131,14 @@ func (p *Project) ReportFlag(sessionID, value string) (Flag, bool, error) {
 }
 
 func (p *Project) SetFlagStatus(id, status, receipt string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	tx, err := p.DB.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	f, err := readFlag(tx.QueryRow(flagSelect+" WHERE id=?", id))
+	f, err := readFlag(tx.QueryRow("SELECT * FROM current_flags WHERE id=?", id))
 	if err != nil {
 		return err
 	}
@@ -142,13 +165,21 @@ func (p *Project) SetFlagStatus(id, status, receipt string) error {
 	if err = emit(tx, "flag_"+strings.ToLower(status), f.ChallengeID, f.SessionID, id); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err = tx.Commit(); err != nil || status != "REJECTED" {
+		return err
+	}
+	// A filesystem failure must never roll back a platform receipt.
+	c, err := p.Challenge(f.ChallengeID)
+	if err != nil {
+		return err
+	}
+	return p.archiveWriteup(c)
 }
 
 // If the process was lost between send and response the outcome is uncertain.
 // Never automatically turn a pending submission back into a fresh one.
 func (p *Project) recoverFlags() error {
-	flags, err := p.Flags()
+	flags, err := p.CurrentFlags()
 	if err != nil {
 		return err
 	}
@@ -216,6 +247,96 @@ func (p *Project) Publish(sessionID, path string) (string, error) {
 	return rel, err
 }
 
+// NewWriteup binds a writer to one specific candidate and source revision.
+// Refreshing a session later must never grant it a new publication target.
+func (p *Project) NewWriteup(flagID string) (Session, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	f, err := readFlag(p.DB.QueryRow("SELECT * FROM current_flags WHERE id=? AND status<>'REJECTED'", flagID))
+	if err != nil {
+		return Session{}, err
+	}
+	c, err := p.Challenge(f.ChallengeID)
+	if err != nil {
+		return Session{}, err
+	}
+	tx, err := p.DB.Begin()
+	if err != nil {
+		return Session{}, err
+	}
+	defer tx.Rollback()
+	s, err := p.insertSession(tx, Session{ID: "writeup-" + uuid.NewString(), Role: "writeup", ParentID: f.SessionID, ChallengeID: c.ID, Version: c.Version}, filepath.Base(c.Dir))
+	if err != nil {
+		return Session{}, err
+	}
+	if _, err = tx.Exec("INSERT INTO writeup_sessions(session_id,flag_id,version) VALUES(?,?,?)", s.ID, flagID, s.Version); err != nil {
+		return Session{}, err
+	}
+	return s, tx.Commit()
+}
+
+// CurrentWriteup ignores stale events even if a crash left an old file on disk.
+func (p *Project) CurrentWriteup(challengeID string) (string, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var ready bool
+	err := p.DB.QueryRow(`SELECT EXISTS(
+ SELECT 1 FROM artifacts a
+ JOIN writeup_sessions w ON w.session_id=a.session_id AND w.version=a.version
+ JOIN current_flags f ON f.id=w.flag_id AND f.status<>'REJECTED'
+ JOIN challenges c ON c.id=a.challenge_id AND c.version=w.version
+ WHERE c.id=? AND a.path='writeup.md')`, challengeID).Scan(&ready)
+	if err != nil || !ready {
+		return "", err
+	}
+	c, err := p.Challenge(challengeID)
+	if err != nil {
+		return "", err
+	}
+	path := filepath.Join(c.Dir, "writeup.md")
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", errors.New("invalid writeup file")
+	}
+	return path, nil
+}
+
+// Keep drafts next to the final report. Only move files published by this
+// project. The caller holds p.mu, so a new publication cannot race the move.
+func (p *Project) archiveWriteup(c Challenge) error {
+	var id string
+	err := p.DB.QueryRow("SELECT id FROM artifacts WHERE challenge_id=? AND path='writeup.md' ORDER BY rowid DESC LIMIT 1", c.ID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(c.Dir, "writeup.md")
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return errors.New("invalid writeup file")
+	}
+	name := "writeup-" + uuid.NewString() + ".md"
+	if err := os.Rename(path, filepath.Join(c.Dir, name)); err != nil {
+		return err
+	}
+	_, err = p.DB.Exec("UPDATE artifacts SET path=? WHERE id=?", name, id)
+	return err
+}
+
 func (p *Project) PublishWriteup(sessionID, text string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -233,7 +354,20 @@ func (p *Project) PublishWriteup(sessionID, text string) error {
 	if s.Version != c.Version {
 		return errors.New("challenge changed since writeup began")
 	}
+	var current string
+	err = p.DB.QueryRow(`SELECT w.session_id FROM writeup_sessions w
+ JOIN current_flags f ON w.flag_id=f.id WHERE f.challenge_id=? AND f.status<>'REJECTED'
+ AND w.version=? ORDER BY w.rowid DESC LIMIT 1`, c.ID, c.Version).Scan(&current)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if current != s.ID {
+		return errors.New("writeup session no longer owns the current candidate and revision")
+	}
 	if err = realDir(c.Dir); err != nil {
+		return err
+	}
+	if err = p.archiveWriteup(c); err != nil {
 		return err
 	}
 	dst := filepath.Join(c.Dir, "writeup.md")

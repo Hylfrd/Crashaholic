@@ -18,9 +18,11 @@ import (
 	"github.com/Autumn-27/artex/internal/project"
 	rt "github.com/Autumn-27/artex/internal/runtime"
 	"github.com/Autumn-27/artex/internal/settings"
+	"github.com/Autumn-27/artex/internal/tui"
+	"golang.org/x/term"
 )
 
-const usage = "ctfagent [-root DIR] list | settings | new manual NAME | new auto NAME | open NAME"
+const usage = "ctfagent [-root DIR] tui | list | settings | mcp-import | mcp-check NAME | new manual NAME | new auto NAME | open NAME"
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
@@ -44,17 +46,41 @@ func start(ctx context.Context) error {
 	root := flag.String("root", dir, "local configuration and projects")
 	flag.Usage = func() { fmt.Fprintln(os.Stderr, usage) }
 	flag.Parse()
+	args := flag.Args()
 	cfg, err := settings.Load(*root)
 	if err != nil {
 		return err
 	}
-	args := flag.Args()
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, usage)
+		if term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd())) {
+			return tui.Run(ctx, cfg)
+		}
 		args = []string{"list"}
 	}
 	out := json.NewEncoder(os.Stdout)
 	switch args[0] {
+	case "mcp-import":
+		name, err := cfg.ImportContest(os.Stdin)
+		if err != nil {
+			return err
+		}
+		return out.Encode(map[string]string{"registered": name})
+	case "mcp-check":
+		if len(args) != 2 {
+			return errors.New(usage)
+		}
+		client, err := cfg.OpenContest(ctx, args[1])
+		if err != nil {
+			return err
+		}
+		defer client.Close()
+		result, err := client.Check(ctx)
+		if err != nil {
+			return err
+		}
+		return out.Encode(result)
+	case "tui":
+		return tui.Run(ctx, cfg)
 	case "settings":
 		return out.Encode(map[string]any{"directory": filepath.Join(cfg.Root, "config"), "settings": cfg.Limits, "agents": cfg.Agents})
 	case "list":
@@ -198,7 +224,12 @@ func handle(ctx context.Context, r *rt.Runtime, c command) (any, error) {
 	case "refresh":
 		return r.Refresh(c.Session)
 	case "pause", "resume":
+		if c.Challenge != "" {
+			return true, r.ControlChallenge(c.Challenge, c.Op, c.Message)
+		}
 		return true, r.Pause(c.Op == "pause")
+	case "cancel":
+		return true, r.ControlChallenge(c.Challenge, "cancel", c.Message)
 	case "configure":
 		return true, r.Configure(c.Server, c.Start, c.End, c.Writeups)
 	case "discover":

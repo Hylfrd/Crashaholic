@@ -28,10 +28,10 @@ import (
 
 const (
 	researchMemoryVersion    = 1
-	researchMaxStateBytes    = 4 << 20
+	researchMaxStateBytes    = 16 << 20
 	researchMaxEntries       = 512
-	researchMaxObservations  = 2048
-	researchMaxCaptureBytes  = 32 << 10 // bounded disk retention: at most ~64 MiB/run
+	researchMaxObservations  = 8192
+	researchMaxCaptureBytes  = 32 << 10 // at most 256 MiB of captures per workspace
 	researchMaxEvidenceBytes = 16 << 20
 	researchMaxInputBytes    = 32 << 10
 )
@@ -389,7 +389,7 @@ func (m *ResearchMemory) save(s ResearchMemoryState) error {
 		return err
 	}
 	if len(b) > researchMaxStateBytes {
-		return errors.New("research state capacity reached; original state preserved")
+		return fmt.Errorf("research state exceeds %d MiB; original state preserved", researchMaxStateBytes>>20)
 	}
 	p, err := m.safeResearchPath(".research/state.json", false)
 	if err != nil {
@@ -723,7 +723,7 @@ func (m *ResearchMemory) ObserveToolContext(ctx context.Context, name string, in
 		return "", err
 	}
 	if len(s.Observations) >= researchMaxObservations {
-		return "", errors.New("research observation capacity reached; original evidence retained")
+		return "", fmt.Errorf("research observation capacity reached (%d); original evidence retained", researchMaxObservations)
 	}
 	if _, err := m.safeResearchPath(".research/evidence", false); err != nil {
 		return "", err
@@ -885,25 +885,26 @@ func (m *ResearchMemory) Recall(ctx context.Context, in ResearchRecallInput) (Re
 // ContextSummary provides a small restart/compaction anchor. Full raw output is
 // never injected; the agent can selectively recall records and read evidence.
 func (m *ResearchMemory) ContextSummary() string {
-	r, err := m.Recall(context.Background(), ResearchRecallInput{Limit: 6})
+	state, err := m.Snapshot()
 	if err != nil {
 		return "\n研究记忆暂不可读：" + err.Error() + "。不要假定历史事实已恢复。"
 	}
-	if r.Diagnostics.Revision == 0 {
+	if state.Revision == 0 {
 		return "\n研究记忆根目录：" + m.root + "。复杂任务使用 research_record 保存目标、证据和失败路线；research_recall 可在恢复/压缩后读取。"
 	}
 	// Recent-only recall can erase an early failed route after a long stream of
 	// new facts. Reserve seats for each kind, excluding superseded conclusions.
-	if state, err := m.Snapshot(); err == nil {
-		r.Entries = researchContextEntries(state.Entries)
-		r.More = r.More || len(r.Entries) < len(state.Entries)
+	r := ResearchRecallResult{
+		Objective: state.Objective, CompletionCriteria: state.CompletionCriteria, NextSteps: state.NextSteps,
+		Entries: researchContextEntries(state.Entries), Diagnostics: researchDiagnostics(state), Notice: researchMemoryNotice,
 	}
+	for i := len(state.Observations) - 1; i >= 0 && len(r.Observations) < 4; i-- {
+		r.Observations = append(r.Observations, state.Observations[i])
+	}
+	r.More = len(r.Entries) < len(state.Entries) || len(r.Observations) < len(state.Observations)
 	for i := range r.Entries {
 		r.Entries[i].Summary = researchClip(r.Entries[i].Summary, 400)
 		r.Entries[i].Scope = researchClip(r.Entries[i].Scope, 200)
-	}
-	if len(r.Observations) > 4 {
-		r.Observations = r.Observations[:4]
 	}
 	for i := range r.Observations {
 		r.Observations[i].Summary = researchClip(r.Observations[i].Summary, 200)
@@ -918,6 +919,7 @@ func (m *ResearchMemory) ContextSummary() string {
 	b, _ := json.Marshal(r)
 	if len(b) > 14000 {
 		r.Observations = nil
+		r.More = true
 		for i := range r.Entries {
 			r.Entries[i].Evidence = nil
 		}
@@ -981,17 +983,23 @@ func researchClip(s string, n int) string {
 
 var researchIDPattern = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,80}$`)
 var researchHashPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
-var researchSecretPatterns = []*regexp.Regexp{
-	regexp.MustCompile(`(?i)\b(?:authorization|proxy-authorization)["']?\s*[=:]\s*[^\r\n,}]+`),
-	regexp.MustCompile(`(?i)\b(?:cookie|set-cookie)["']?\s*[=:]\s*[^\r\n}]+`),
-	regexp.MustCompile(`(?i)\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|password|passwd|pwd|secret|secret[_-]?key|client[_-]?secret)["']?\s*[=:]\s*(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,"';&}]+)`),
-	regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{8,}`),
-	regexp.MustCompile(`(?i)\bBasic\s+[A-Za-z0-9+/]{8,}={0,2}`),
-	regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}`),
-	regexp.MustCompile(`\b(?:sk-|ghp_|gho_|github_pat_)[A-Za-z0-9_-]{12,}`),
-	regexp.MustCompile(`(?i)://[^\s/@:]+:[^\s/@]+@`),
-	regexp.MustCompile(`(?s)-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----.*?-----END (?:RSA |EC |OPENSSH )?PRIVATE KEY-----`),
-	regexp.MustCompile(`(?:密码|密钥|令牌)\s*[=:：]\s*[^\s,，;；]+`),
+
+// The literals are necessary (not sufficient) for a match. On large
+// journals a substring search avoids ten full regexp scans per tool call.
+var researchSecretPatterns = []struct {
+	*regexp.Regexp
+	literals []string
+}{
+	{regexp.MustCompile(`(?i)\b(?:authorization|proxy-authorization)["']?\s*[=:]\s*[^\r\n,}]+`), []string{"authorization"}},
+	{regexp.MustCompile(`(?i)\b(?:cookie|set-cookie)["']?\s*[=:]\s*[^\r\n}]+`), []string{"cookie"}},
+	{regexp.MustCompile(`(?i)\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|password|passwd|pwd|secret|secret[_-]?key|client[_-]?secret)["']?\s*[=:]\s*(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,"';&}]+)`), []string{"key", "token", "pass", "pwd", "secret"}},
+	{regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{8,}`), []string{"bearer"}},
+	{regexp.MustCompile(`(?i)\bBasic\s+[A-Za-z0-9+/]{8,}={0,2}`), []string{"basic"}},
+	{regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}`), []string{"eyj"}},
+	{regexp.MustCompile(`\b(?:sk-|ghp_|gho_|github_pat_)[A-Za-z0-9_-]{12,}`), []string{"sk-", "ghp_", "gho_", "github_pat_"}},
+	{regexp.MustCompile(`(?i)://[^\s/@:]+:[^\s/@]+@`), []string{"://"}},
+	{regexp.MustCompile(`(?s)-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----.*?-----END (?:RSA |EC |OPENSSH )?PRIVATE KEY-----`), []string{"-----begin "}},
+	{regexp.MustCompile(`(?:密码|密钥|令牌)\s*[=:：]\s*[^\s,，;；]+`), []string{"密码", "密钥", "令牌"}},
 }
 
 // RedactResearchText masks recognizable credential forms in observations. It
@@ -1003,7 +1011,31 @@ func RedactResearchText(s string) string {
 	return s
 }
 
-func researchContainsSecret(s string) bool { return RedactResearchText(s) != s }
+func researchContainsSecret(s string) bool {
+	var folded string
+	if len(s) > 32<<10 {
+		// Go's Unicode simple fold also treats long s as ASCII s.
+		folded = strings.ReplaceAll(strings.ToLower(s), "ſ", "s")
+	}
+	for _, pattern := range researchSecretPatterns {
+		if folded != "" && len(pattern.literals) > 0 {
+			found := false
+			for _, literal := range pattern.literals {
+				if strings.Contains(folded, literal) {
+					found = true
+					break
+				}
+			}
+			if !found {
+				continue
+			}
+		}
+		if pattern.MatchString(s) {
+			return true
+		}
+	}
+	return false
+}
 
 func researchRedactJSON(raw []byte) string {
 	var v any

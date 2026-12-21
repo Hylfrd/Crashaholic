@@ -8,8 +8,8 @@ import (
 	"github.com/Autumn-27/norma/llm"
 )
 
-// ModelObserver belongs to one Chat turn. Children must install their own
-// observer even though they inherit the parent's shared RunBudget.
+// ModelObserver belongs to one turn. Callbacks are optional. Started counts
+// logical requests, including continuations and context summaries.
 type ModelObserver struct {
 	Started  func()
 	Usage    func(llm.Usage)
@@ -21,7 +21,7 @@ func WithModelObserver(ctx context.Context, observer *ModelObserver) context.Con
 	return context.WithValue(ctx, modelObserverKey{}, observer)
 }
 func meterProvider(ctx context.Context, provider llm.Provider) llm.Provider {
-	if observer, ok := ctx.Value(modelObserverKey{}).(*ModelObserver); ok {
+	if observer, ok := ctx.Value(modelObserverKey{}).(*ModelObserver); ok && observer != nil {
 		meter := &modelMeterProvider{Provider: provider, observer: observer}
 		if source, ok := provider.(interface{ ResearchModel() string }); ok {
 			return &modelMeterResearchProvider{modelMeterProvider: meter, source: source}
@@ -44,9 +44,16 @@ type modelMeterProvider struct {
 }
 
 func (p *modelMeterProvider) Complete(ctx context.Context, r llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
-	p.observer.Started()
+	if err := ctx.Err(); err != nil {
+		return llm.Message{}, "", llm.Usage{}, err
+	}
+	if p.observer.Started != nil {
+		p.observer.Started()
+	}
 	m, stop, usage, err := p.Provider.Complete(ctx, r)
-	p.observer.Usage(usage)
+	if p.observer.Usage != nil {
+		p.observer.Usage(usage)
+	}
 	if err == nil && stop == "" {
 		err = ErrIncompleteRun
 	}
@@ -60,13 +67,19 @@ func usageDelta(previous *llm.Usage, current llm.Usage) llm.Usage {
 }
 func (p *modelMeterProvider) Stream(ctx context.Context, r llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
 	return func(yield func(llm.StreamEvent, error) bool) {
-		p.observer.Started()
+		if err := ctx.Err(); err != nil {
+			yield(llm.StreamEvent{}, err)
+			return
+		}
+		if p.observer.Started != nil {
+			p.observer.Started()
+		}
 		var received llm.Usage
 		finished, failed := false, false
 		for event, err := range p.Provider.Stream(ctx, r) {
 			finished = finished || event.StopReason != ""
 			failed = failed || err != nil
-			if delta := usageDelta(&received, event.Usage); delta != (llm.Usage{}) {
+			if delta := usageDelta(&received, event.Usage); p.observer.Usage != nil && delta != (llm.Usage{}) {
 				p.observer.Usage(delta) // Persist before yielding, including interrupted streams.
 			}
 			if !yield(event, err) {

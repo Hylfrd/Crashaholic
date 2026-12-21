@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,8 +15,8 @@ import (
 )
 
 type researchProgressObservation struct {
-	signature, evidence string
-	failed              bool
+	signature string
+	failed    bool
 }
 
 func progressSignature(name, result string) string {
@@ -27,15 +26,13 @@ func progressSignature(name, result string) string {
 
 // Called with r.mu held. This is a soft review gate, not a semantic verdict.
 // It never blocks an otherwise permitted call or starts extra model requests.
-func (r *researchRuntime) observeProgress(ctx context.Context, name, result, id string, failed bool) string {
+func (r *researchRuntime) observeProgress(sig string, failed bool) string {
 	r.stageSteps++
-	sig := progressSignature(name, result)
-	r.recent = append(r.recent, researchProgressObservation{sig, id, failed})
+	r.recent = append(r.recent, researchProgressObservation{sig, failed})
 	if len(r.recent) > 8 {
 		r.recent = r.recent[len(r.recent)-8:]
 	}
 	repeats, failures := 0, 0
-	ids := []string{}
 	for _, o := range r.recent {
 		if o.signature == sig {
 			repeats++
@@ -43,25 +40,15 @@ func (r *researchRuntime) observeProgress(ctx context.Context, name, result, id 
 		if o.failed {
 			failures++
 		}
-		if o.evidence != "" {
-			ids = append(ids, o.evidence)
-		}
 	}
 	stalled := repeats >= 3 || failures >= 4
 	if r.stageSteps-r.lastReview < 4 || (!stalled && r.stageSteps%8 != 0) {
 		return ""
 	}
 	r.lastReview = r.stageSteps
-	summary := fmt.Sprintf("自动阶段检查点：已执行 %d 次非轮询工具；最近 %d 次中失败 %d 次，本次响应相同 %d 次。此记录仅描述调用结果，不确认假设或目标完成。", r.stageSteps, len(r.recent), failures, repeats)
 	note := "\n阶段复核：用 research_record 简记当前假设、证据、反证和下一步可区分变量。"
 	if stalled {
 		note += "跨参数结果重复或多次失败：先检查 Shell/代理/证书/重定向与初始状态，再选择一个能区分假设的对照实验；没有新证据就换来源或明确阻塞，不把相同响应当进展。"
-	}
-	if len(ids) > 0 {
-		_, err := r.memory.Record(ctx, ResearchRecordInput{Entry: &ResearchEntryInput{Kind: "hypothesis", Summary: summary, EvidenceIDs: ids}})
-		if err != nil {
-			note += " 自动检查点保存失败: " + err.Error()
-		}
 	}
 	return note
 }

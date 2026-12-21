@@ -46,7 +46,49 @@ CREATE TABLE artifacts (
  id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id),
  challenge_id TEXT NOT NULL REFERENCES challenges(id), version INTEGER NOT NULL, path TEXT NOT NULL
 );
+` + deliverySchema
+
+// Older projects could store competing answers. Preserve the full history,
+// preferring a verified answer or unresolved submission over a later guess.
+const deliverySchema = `
+CREATE VIEW IF NOT EXISTS current_flags AS
+ SELECT f.* FROM flags f WHERE f.id=(
+  SELECT id FROM flags WHERE challenge_id=f.challenge_id
+  ORDER BY status='ACCEPTED' DESC, status IN ('SUBMITTING','UNKNOWN') DESC, rowid DESC LIMIT 1
+ );
+CREATE TABLE IF NOT EXISTS writeup_sessions (
+ session_id TEXT PRIMARY KEY REFERENCES sessions(id),
+ flag_id TEXT NOT NULL REFERENCES flags(id), version INTEGER NOT NULL
+);
 `
+
+// Previous runtimes associated a writer with a candidate through its initial
+// turn key. Do not infer ownership from a shared solver or a filename alone.
+func (p *Project) upgradeDelivery() error {
+	tx, err := p.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.Exec(deliverySchema); err != nil {
+		return err
+	}
+	var turns bool
+	if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='turns')").Scan(&turns); err != nil {
+		return err
+	}
+	if turns {
+		_, err = tx.Exec(`INSERT OR IGNORE INTO writeup_sessions(session_id,flag_id,version)
+ SELECT s.id,f.id,s.version FROM sessions s
+ JOIN turns t ON t.session_id=s.id
+ JOIN flags f ON t.request_key='writeup:'||f.id AND f.challenge_id=s.challenge_id
+ WHERE s.role='writeup' AND s.parent_id=f.session_id ORDER BY s.rowid`)
+		if err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
 
 func database(dir, mode string) (*sql.DB, error) {
 	path := filepath.ToSlash(filepath.Join(dir, "project.db"))
@@ -233,6 +275,9 @@ func Open(root, name string) (*Project, error) {
 		s, err := p.Session(i.MainID)
 		if err == nil && s.Role != "main" {
 			err = errors.New("invalid main session")
+		}
+		if err == nil {
+			err = p.upgradeDelivery()
 		}
 		if err == nil {
 			err = p.recoverFlags()

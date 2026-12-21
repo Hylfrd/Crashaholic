@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"maps"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -23,9 +25,13 @@ type Challenge struct {
 }
 
 type Receipt struct {
-	Status  string `json:"status"`
-	ID      string `json:"id,omitempty"`
-	Message string `json:"message,omitempty"`
+	Status     string `json:"status"`
+	ID         string `json:"id,omitempty"`
+	Message    string `json:"message,omitempty"`
+	Unresolved string `json:"unresolved,omitempty"`
+	Feedback   string `json:"feedback,omitempty"`
+	ReviewedBy string `json:"reviewed_by,omitempty"`
+	Evidence   string `json:"evidence,omitempty"`
 }
 
 func (c *Client) call(ctx context.Context, d Discovery, cap string, args map[string]string) (any, error) {
@@ -85,7 +91,7 @@ func (c *Client) call(ctx context.Context, d Discovery, cap string, args map[str
 	if err := decoder.Decode(&payload); err != nil {
 		return nil, fmt.Errorf("invalid MCP %s reply", cap)
 	}
-	if obj, ok := payload.(map[string]any); ok {
+	if obj, ok := payload.(map[string]any); ok && cap != "submit" && cap != "lookup" && cap != "detail" {
 		if data, ok := obj["data"]; ok {
 			return data, nil
 		}
@@ -139,17 +145,88 @@ func hints(payload any) []string {
 	return out
 }
 
+// A detail response may keep its files next to the challenge rather than
+// inside it. Never treat a conflicting manifest as an empty file list.
+type detailEnvelope struct {
+	body  map[string]any
+	files any
+	hints []string
+}
+
+func detailFields(obj map[string]any, id string) (*detailEnvelope, error) {
+	parts := []map[string]any{obj}
+	for _, key := range []string{"data", "challenge"} {
+		raw, exists := obj[key]
+		if !exists {
+			continue
+		}
+		inner, ok := raw.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("invalid MCP detail: %s", key)
+		}
+		obj = inner
+		parts = append(parts, obj)
+	}
+	out := &detailEnvelope{body: obj}
+	fileCount := 0
+	for _, part := range parts {
+		if key := field(part, "challenge_id", "problem_id", "task_id"); key != "" && key != id {
+			return nil, errors.New("MCP challenge id mismatch")
+		}
+		for _, k := range []string{"attachments", "files"} {
+			raw, exists := part[k]
+			if !exists {
+				continue
+			}
+			switch v := raw.(type) {
+			case []any:
+				if len(v) == 0 {
+					continue
+				}
+				fileCount = len(v)
+			case map[string]any:
+				if len(v) == 0 {
+					continue
+				}
+				fileCount = len(v)
+			default:
+				return nil, errors.New("附件清单格式无效")
+			}
+			if out.files != nil && !reflect.DeepEqual(out.files, raw) {
+				return nil, errors.New("题目包含不一致的附件清单")
+			}
+			out.files = raw
+		}
+		out.hints = mergeHints(out.hints, hints(part))
+	}
+	for _, part := range parts {
+		if n := field(part, "attachment_count", "attachments_count"); n != "" {
+			count, err := strconv.Atoi(n)
+			if err != nil || count != fileCount {
+				return nil, errors.New("附件清单与平台声明数量不符")
+			}
+		}
+	}
+	return out, nil
+}
+
+func mergeHints(dst, src []string) []string {
+	for _, hint := range src {
+		if !slices.Contains(dst, hint) {
+			dst = append(dst, hint)
+		}
+	}
+	return dst
+}
+
 // Only materialize inline files. An arbitrary URL supplied by a challenge
 // must never become a credentialed request by this client.
-func attachments(obj map[string]any) (map[string][]byte, error) {
-	raw := obj["attachments"]
-	if raw == nil {
-		raw = obj["files"]
-	}
+func (c *Client) attachments(ctx context.Context, d Discovery, id string, raw any) (map[string][]byte, error) {
 	if raw == nil {
 		return nil, nil
 	}
 	out := map[string][]byte{}
+	total := 0
 	add := func(name string, entry any) error {
 		if !filepath.IsLocal(name) || name == "." || strings.ContainsAny(name, "/\\:\x00") {
 			return errors.New("invalid inline attachment name")
@@ -157,23 +234,51 @@ func attachments(obj map[string]any) (map[string][]byte, error) {
 		if _, ok := out[name]; ok {
 			return errors.New("duplicate attachment name")
 		}
+		if len(out) >= 128 {
+			return errors.New("附件数量超过限制")
+		}
+		meta, _ := entry.(map[string]any)
 		encoded, _ := entry.(string)
 		if data, ok := entry.(map[string]any); ok {
+			if ref := field(data, "challenge_id"); ref != "" && ref != id {
+				return errors.New("附件所属题号不符")
+			}
+			if actual := field(data, "filename", "name"); actual != "" && actual != name {
+				return errors.New("附件名称与清单不符")
+			}
+			if _, inline := data["text"].(string); !inline && field(data, "base64", "data", "content_base64") == "" {
+				if data["inline_readable"] == false {
+					return fmt.Errorf("附件 %q 仅支持外部下载，未导入，请核对材料", name)
+				}
+				var err error
+				data, err = c.attachmentContent(ctx, d, id, name, data)
+				if err != nil {
+					return fmt.Errorf("附件 %q: %w", name, err)
+				}
+			}
 			if text, ok := data["text"].(string); ok {
+				total += len(text)
+				if total > 128<<20 {
+					return errors.New("附件总量超过限制")
+				}
 				out[name] = []byte(text)
-				return nil
+				return verifyAttachment(name, meta, out[name])
 			}
 			encoded = field(data, "base64", "data", "content_base64")
 		}
 		if encoded == "" {
-			return errors.New("attachment requires inline text or base64")
+			return fmt.Errorf("附件 %q 只提供了引用，未提供内联内容", name)
 		}
 		content, err := base64.StdEncoding.DecodeString(encoded)
 		if err != nil {
 			return errors.New("invalid inline attachment encoding")
 		}
+		total += len(content)
+		if total > 128<<20 {
+			return errors.New("附件总量超过限制")
+		}
 		out[name] = content
-		return nil
+		return verifyAttachment(name, meta, content)
 	}
 	switch files := raw.(type) {
 	case []any:
@@ -195,78 +300,54 @@ func attachments(obj map[string]any) (map[string][]byte, error) {
 	return out, nil
 }
 
-func (c *Client) Sync(ctx context.Context) ([]Challenge, error) {
+// ChallengeByID reads one explicitly chosen challenge. Never turn a catalog
+// listing into an implicit batch of local work.
+func (c *Client) ChallengeByID(ctx context.Context, id string) (Challenge, error) {
+	var item Challenge
 	d, err := c.bindings(ctx)
 	if err != nil {
-		return nil, err
+		return item, err
 	}
-	payload, err := c.call(ctx, d, "list", nil)
+	if _, ok := d.Mapping["detail"]; !ok {
+		return item, errors.New("比赛服务没有可用的单题详情接口")
+	}
+	args := map[string]string{"id": id}
+	payload, err := c.call(ctx, d, "detail", args)
 	if err != nil {
-		return nil, err
+		return item, err
 	}
-	rows, ok := items(payload, "challenges", "problems", "tasks", "items", "results")
+	obj, ok := payload.(map[string]any)
 	if !ok {
-		return nil, errors.New("MCP list requires a challenge array")
+		return item, errors.New("invalid MCP detail")
 	}
-	seen := map[string]bool{}
-	var out []Challenge
-	var size int
-	for _, row := range rows {
-		obj, ok := row.(map[string]any)
-		if !ok {
-			return nil, errors.New("invalid MCP challenge")
-		}
-		id := field(obj, "id", "challenge_id", "problem_id", "task_id")
-		if strings.TrimSpace(id) == "" || seen[id] {
-			return nil, errors.New("empty or duplicate challenge id")
-		}
-		seen[id] = true
-		args := map[string]string{"id": id}
-		if _, ok := d.Mapping["detail"]; ok {
-			detail, err := c.call(ctx, d, "detail", args)
-			if err != nil {
-				return nil, err
-			}
-			extra, ok := detail.(map[string]any)
-			if !ok {
-				return nil, errors.New("invalid MCP detail")
-			}
-			if key := field(extra, "id", "challenge_id", "problem_id", "task_id"); key != "" && key != id {
-				return nil, errors.New("MCP challenge id mismatch")
-			}
-			maps.Copy(obj, extra)
-		}
-		item := Challenge{ID: id, Name: field(obj, "name", "title"), Category: field(obj, "category", "type"), Description: field(obj, "description", "statement", "body"), Hints: hints(obj)}
-		if strings.TrimSpace(item.Name) == "" {
-			return nil, errors.New("MCP challenge missing name")
-		}
-		if _, ok := d.Mapping["hints"]; ok {
-			data, err := c.call(ctx, d, "hints", args)
-			if err != nil {
-				return nil, err
-			}
-			if _, ok := items(data, "hints", "items"); !ok {
-				return nil, errors.New("invalid MCP hint list")
-			}
-			item.Hints = hints(data)
-		}
-		item.Attachments, err = attachments(obj)
+	detail, err := detailFields(obj, id)
+	if err != nil {
+		return item, err
+	}
+	obj = detail.body
+	if key := field(obj, "id", "challenge_id", "problem_id", "task_id"); key != "" && key != id {
+		return item, errors.New("MCP challenge id mismatch")
+	}
+	item = Challenge{ID: id, Name: field(obj, "name", "title"), Category: field(obj, "category_name", "category", "type"), Description: field(obj, "description", "statement", "body")}
+	item.Hints = detail.hints
+	if strings.TrimSpace(item.Name) == "" {
+		return item, errors.New("MCP challenge missing name")
+	}
+	item.Attachments, err = c.attachments(ctx, d, id, detail.files)
+	if err != nil {
+		return item, err
+	}
+	if _, ok := d.Mapping["hints"]; ok {
+		data, err := c.call(ctx, d, "hints", args)
 		if err != nil {
-			return nil, err
+			return item, err
 		}
-		size += len(item.Description) + len(item.Name) + len(item.Category)
-		for _, hint := range item.Hints {
-			size += len(hint)
+		if _, ok := items(data, "hints", "items"); !ok {
+			return item, errors.New("invalid MCP hint list")
 		}
-		for _, file := range item.Attachments {
-			size += len(file)
-		}
-		if size > 128<<20 {
-			return nil, errors.New("MCP challenge batch exceeds 128 MiB")
-		}
-		out = append(out, item)
+		item.Hints = mergeHints(item.Hints, hints(data))
 	}
-	return out, nil
+	return item, nil
 }
 
 func (c *Client) Submit(ctx context.Context, externalID, flag, requestID string) (Receipt, error) {
@@ -287,30 +368,119 @@ func (c *Client) receipt(ctx context.Context, cap string, args map[string]string
 	if err != nil {
 		return r, err
 	}
-	status, _ := payload.(string)
-	if obj, ok := payload.(map[string]any); ok {
+	r, err = parseReceipt(payload, args)
+	if err != nil {
+		return r, err
+	}
+	if c.token != "" {
+		r.Feedback = strings.ReplaceAll(r.Feedback, c.token, "[redacted]")
+		r.Message = strings.ReplaceAll(r.Message, c.token, "[redacted]")
+		r.ID = strings.ReplaceAll(r.ID, c.token, "[redacted]")
+	}
+	return r, nil
+}
+
+// A successful RPC is not a verdict. Keep both envelope and data so IDs
+// and contradictory verdicts cannot be lost during unwrapping.
+func parseReceipt(payload any, args map[string]string) (Receipt, error) {
+	r := Receipt{Status: "unknown"}
+	var verdict string
+	record := func(v string) {
+		if v == "" {
+			return
+		}
+		if verdict != "" && verdict != v {
+			r.Unresolved = "平台回执字段冲突"
+		}
+		verdict = v
+	}
+	parts := []any{payload}
+	if envelope, ok := payload.(map[string]any); ok && envelope["data"] != nil {
+		parts = append(parts, envelope["data"])
+	}
+	for _, part := range parts {
+		if s, ok := part.(string); ok {
+			record(verdictCode(s))
+			r.Message = s
+			continue
+		}
+		obj, ok := part.(map[string]any)
+		if !ok {
+			continue
+		}
 		if id := field(obj, "challenge_id", "problem_id", "task_id"); id != "" && id != args["id"] {
 			return r, errors.New("MCP receipt challenge mismatch")
 		}
 		if id := field(obj, "request_id", "idempotency_key"); id != "" && id != args["request_id"] {
 			return r, errors.New("MCP receipt request mismatch")
 		}
-		r.ID = field(obj, "submission_id", "receipt_id", "id")
-		r.Message = field(obj, "message", "detail")
-		status = field(obj, "status", "verdict", "result")
-		if accepted, ok := obj["accepted"].(bool); ok && status == "" {
-			if accepted {
-				status = "accepted"
-			} else {
-				status = "rejected"
+		if id := field(obj, "submission_id", "receipt_id", "id"); id != "" {
+			r.ID = id
+		}
+		if msg := field(obj, "message", "detail"); msg != "" {
+			r.Message = msg
+		}
+		for _, k := range []string{"status", "verdict", "result"} {
+			code := field(obj, k)
+			switch strings.ToLower(strings.TrimSpace(code)) {
+			case "pending", "queued", "processing", "judging", "unknown", "error", "timeout":
+				r.Unresolved = "平台尚无明确判定"
+			default:
+				record(verdictCode(code))
+			}
+		}
+		for _, k := range []string{"accepted", "correct", "is_correct"} {
+			if value, ok := obj[k].(bool); ok {
+				if value {
+					record("accepted")
+				} else {
+					record("rejected")
+				}
 			}
 		}
 	}
-	switch strings.ToLower(strings.TrimSpace(status)) {
-	case "accepted", "correct", "ac", "正确":
-		r.Status = "accepted"
-	case "rejected", "incorrect", "wrong", "wrong_answer", "wa", "错误":
-		r.Status = "rejected"
+	if len(r.Message) > 4096 {
+		r.Message = ""
+	}
+	if len(r.ID) > 256 {
+		r.ID = ""
+	}
+	if r.Unresolved == "" && verdict != "" {
+		r.Status = verdict
+	} else if r.Unresolved == "" {
+		// Unknown schemas are data for Main, never guessed from prose.
+		if s, ok := payload.(string); ok {
+			r.Feedback = s
+		} else if raw, err := json.Marshal(payload); err == nil {
+			r.Feedback = string(raw)
+		}
+		if len(r.Feedback) > 4096 {
+			r.Feedback = ""
+			r.Unresolved = "平台回执过长，未自动判定"
+		}
 	}
 	return r, nil
+}
+
+func verdictCode(status string) string {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "accepted", "correct", "ac", "正确":
+		return "accepted"
+	case "rejected", "incorrect", "wrong", "wrong_answer", "wa", "错误":
+		return "rejected"
+	}
+	return ""
+}
+
+// Older versions persisted only the platform message. A local transport
+// failure or contradictory verdict is not evidence for a model decision.
+func ReviewableReceipt(raw string) (Receipt, bool) {
+	var r Receipt
+	if json.Unmarshal([]byte(raw), &r) != nil || r.Status != "unknown" || r.Unresolved != "" {
+		return Receipt{}, false
+	}
+	if r.Feedback == "" && r.Message != "提交结果未知，等待回查" {
+		r.Feedback = r.Message
+	}
+	return r, len(r.Feedback) <= 4096 && strings.TrimSpace(r.Feedback) != ""
 }

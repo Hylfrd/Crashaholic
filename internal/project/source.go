@@ -294,6 +294,9 @@ func (p *Project) Import(in Input) (Challenge, bool, error) {
 	if err = tx.Commit(); err != nil {
 		return c, false, err
 	}
+	if !fresh {
+		return c, true, p.archiveWriteup(c)
+	}
 	return c, true, nil
 }
 

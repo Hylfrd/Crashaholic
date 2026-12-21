@@ -2,15 +2,20 @@ package runtime
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/Autumn-27/artex/internal/contest"
-	"github.com/Autumn-27/artex/internal/project"
 	"strings"
 	"time"
+	_ "time/tzdata"
+
+	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/internal/contest"
+	"github.com/Autumn-27/artex/internal/settings"
 )
 
 type Options struct {
+	Zone     string `json:"timezone"`
 	Server   string `json:"server"`
 	Start    int64  `json:"start_ms"`
 	End      int64  `json:"end_ms"`
@@ -20,32 +25,16 @@ type Options struct {
 
 func (r *Runtime) Options() (Options, error) {
 	var o Options
-	err := r.P.DB.QueryRow("SELECT server,start_ms,end_ms,writeups,paused FROM options").Scan(&o.Server, &o.Start, &o.End, &o.Writeups, &o.Paused)
+	err := r.P.DB.QueryRow("SELECT server,start_ms,end_ms,writeups,paused,zone FROM options").Scan(&o.Server, &o.Start, &o.End, &o.Writeups, &o.Paused, &o.Zone)
 	return o, err
 }
 func (r *Runtime) Configure(server, start, end string, wp *bool) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
 	o, e := r.Options()
 	if e != nil {
 		return e
 	}
+	before := o
 	if server != "" {
-		if r.P.Info.Mode != "auto" {
-			return errors.New("manual projects do not connect to MCP")
-		}
-		if _, ok := r.Config.Servers[server]; !ok {
-			return errors.New("unknown config/mcp.toml server")
-		}
-		if o.Server != server && o.Server != "" {
-			cs, err := r.P.Challenges()
-			if err != nil {
-				return err
-			}
-			if len(cs) > 0 {
-				return errors.New("已有赛题，不能更换比赛来源")
-			}
-		}
 		o.Server = server
 	}
 	if wp != nil {
@@ -65,11 +54,133 @@ func (r *Runtime) Configure(server, start, end string, wp *bool) error {
 		}
 		o.Start, o.End = a.UnixMilli(), b.UnixMilli()
 	}
-	_, e = r.P.DB.Exec("UPDATE options SET server=?,start_ms=?,end_ms=?,writeups=?", o.Server, o.Start, o.End, o.Writeups)
+	return r.SaveOptions(before, o)
+}
+
+// SaveOptions never silently resumes a paused project, or overwrites a
+// concurrent schedule change from Main while the user is editing.
+func (r *Runtime) SaveOptions(before, after Options) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	current, err := r.Options()
+	if err != nil {
+		return err
+	}
+	if current != before {
+		return errors.New("项目设置已变更，请重新打开设置")
+	}
+	if after.Zone == "" {
+		after.Zone = "Asia/Shanghai"
+	}
+	if _, err = time.LoadLocation(after.Zone); err != nil {
+		return errors.New("时区无效")
+	}
+	if (after.Start != 0 || after.End != 0) && (after.Start <= 0 || after.End <= after.Start) {
+		return errors.New("请填写完整赛程，结束时间须晚于开始时间")
+	}
+	if after.Server != "" {
+		if r.P.Info.Mode != "auto" {
+			return errors.New("手动项目无需比赛服务器")
+		}
+		if _, ok := r.Config.Servers[after.Server]; !ok {
+			return errors.New("请选择有效的 MCP 服务")
+		}
+	}
+	if after.Server != before.Server && before.Server != "" {
+		cs, err := r.P.Challenges()
+		if err != nil {
+			return err
+		}
+		if len(cs) > 0 {
+			return errors.New("已有赛题，不能更换比赛来源")
+		}
+	}
+	after.Paused = current.Paused
+	// Clearing a schedule or switching the source must not implicitly
+	// enable a manually controlled contest.
+	if r.P.Info.Mode == "auto" && after.Unscheduled() && (!before.Unscheduled() || before.Server != after.Server) {
+		after.Paused = true
+	}
+	_, err = r.P.DB.Exec("UPDATE options SET discovery=CASE WHEN server=? THEN discovery ELSE '' END,server=?,start_ms=?,end_ms=?,writeups=?,zone=?,paused=? WHERE id=1", after.Server, after.Server, after.Start, after.End, after.Writeups, after.Zone, after.Paused)
+	if err != nil {
+		return err
+	}
+	r.paused = after.Paused
+	r.syncSchedule(after)
 	r.signal()
-	return e
+	return nil
+}
+
+func (o Options) InWindow(mode string) bool {
+	if mode == "auto" {
+		return o.live()
+	}
+	now := time.Now().UnixMilli()
+	return !o.Paused && (o.Start == 0 || now >= o.Start) && (o.End == 0 || now < o.End)
+}
+
+func (o Options) Unscheduled() bool { return o.Start == 0 && o.End == 0 }
+
+// Caller holds mu. Preserve interrupted work so rescheduling remains reversible.
+func (r *Runtime) syncSchedule(o Options) {
+	ready := o.InWindow(r.P.Info.Mode)
+	if !ready && r.exchangeCancel != nil {
+		r.exchangeCancel()
+	}
+	if ready != r.windowOpen {
+		r.windowOpen = ready
+		if !ready {
+			r.stopJobs("", "")
+		}
+		r.signal()
+	}
+	for _, v := range r.active {
+		if v.session.Role != "main" && (!ready || v.session.Role == "writeup" && !o.Writeups) {
+			v.cancel(agent.AbortPausedByUser)
+		}
+	}
 }
 func (r *Runtime) Schedule(start, end string) error { return r.Configure("", start, end, nil) }
+
+func (r *Runtime) openContest(ctx context.Context, id string) (*contest.Client, error) {
+	r.mu.Lock()
+	cfg := r.Config
+	r.mu.Unlock()
+	return cfg.OpenContest(ctx, id)
+}
+
+// Project configuration is local input. It must never become a model turn.
+func (r *Runtime) ImportContestJSON(document string) (settings.Config, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	o, err := r.Options()
+	if err != nil {
+		return r.Config, err
+	}
+	if r.P.Info.Mode != "auto" || !o.Paused || !o.Unscheduled() {
+		return r.Config, errors.New("请在已暂停且没有赛程的自动项目里导入比赛配置")
+	}
+	var input struct{ MCPServers map[string]json.RawMessage }
+	if json.Unmarshal([]byte(document), &input) != nil || len(input.MCPServers) != 1 {
+		return r.Config, errors.New("请单独粘贴一份完整的 mcpServers JSON")
+	}
+	if o.Server != "" && input.MCPServers[o.Server] == nil {
+		return r.Config, errors.New("请先在项目设置中取消现有服务绑定")
+	}
+	id, err := r.Config.ImportContest(strings.NewReader(document))
+	if err != nil {
+		return r.Config, err
+	}
+	cfg, err := settings.Load(r.Config.Root)
+	if err != nil {
+		return r.Config, err
+	}
+	if _, err = r.P.DB.Exec("UPDATE options SET server=?,discovery='' WHERE id=1", id); err != nil {
+		return r.Config, err
+	}
+	r.Config.Servers = cfg.Servers
+	return r.Config, nil
+}
 func (r *Runtime) Discover(ctx context.Context) (contest.Discovery, error) {
 	o, e := r.Options()
 	if e != nil {
@@ -78,7 +189,7 @@ func (r *Runtime) Discover(ctx context.Context) (contest.Discovery, error) {
 	if o.Server == "" {
 		return contest.Discovery{}, errors.New("select a server first")
 	}
-	c, e := contest.Open(ctx, r.Config.Servers[o.Server])
+	c, e := r.openContest(ctx, o.Server)
 	if e != nil {
 		return contest.Discovery{}, e
 	}
@@ -97,6 +208,7 @@ func (r *Runtime) exchange() {
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	var nextSync, nextCheck time.Time
+	r.syncErrors = make(map[string]string)
 	var client *contest.Client
 	var remote string
 	var d contest.Discovery
@@ -122,17 +234,33 @@ func (r *Runtime) exchange() {
 		if r.P.Info.Mode != "auto" || time.Now().Before(nextCheck) {
 			continue
 		}
+		r.mu.Lock()
 		o, e := r.Options()
-		if e != nil || !o.live() {
+		var hasItems bool
+		if e == nil && o.live() {
+			e = r.P.DB.QueryRow("SELECT EXISTS(SELECT 1 FROM challenges WHERE source=? AND external_id IS NOT NULL)", o.Server).Scan(&hasItems)
+		}
+		if e != nil || !o.live() || !hasItems {
+			r.mu.Unlock()
+			if client != nil {
+				client.Close()
+				client = nil
+			}
 			continue
 		}
-		ctx, cancel := context.WithDeadline(r.ctx, minTime(time.Now().Add(45*time.Second), time.UnixMilli(o.End)))
+		deadline := time.Now().Add(45 * time.Second)
+		if o.End > 0 && o.End < deadline.UnixMilli() {
+			deadline = time.UnixMilli(o.End)
+		}
+		ctx, cancel := context.WithDeadline(r.ctx, deadline)
+		r.exchangeCancel = cancel
+		r.mu.Unlock()
 		if client == nil || remote != o.Server {
 			if client != nil {
 				client.Close()
 			}
 			remote = o.Server
-			client, e = contest.Open(ctx, r.Config.Servers[remote])
+			client, e = r.openContest(ctx, remote)
 			if e == nil {
 				d, e = r.discover(ctx, client)
 			}
@@ -143,22 +271,21 @@ func (r *Runtime) exchange() {
 			e = r.submitPending(ctx, client, d, o, due)
 		}
 		if e == nil && due {
-			var items []contest.Challenge
-			items, e = client.Sync(ctx)
-			if e == nil {
-				for _, v := range items {
-					if !r.live(remote) {
-						break
-					}
-					_, _, e = r.Import(project.Input{Source: remote, ExternalID: v.ID, Name: v.Name, Category: v.Category, Description: v.Description, Attachments: v.Attachments, Hints: v.Hints})
-					if e != nil {
-						break
-					}
-				}
-			}
+			e = r.refreshSelected(ctx, client, remote)
 			nextSync = time.Now().Add(time.Duration(r.Config.Limits.Poll) * time.Second)
 		}
+		r.mu.Lock()
+		r.exchangeCancel = nil
+		r.mu.Unlock()
+		stopped := errors.Is(ctx.Err(), context.Canceled)
 		cancel()
+		if stopped {
+			if client != nil {
+				client.Close()
+				client = nil
+			}
+			continue
+		}
 		if e != nil {
 			if client != nil {
 				client.Close()
@@ -171,22 +298,17 @@ func (r *Runtime) exchange() {
 		}
 	}
 }
-func minTime(a, b time.Time) time.Time {
-	if b.Before(a) {
-		return b
-	}
-	return a
-}
 func (o Options) live() bool {
 	now := time.Now().UnixMilli()
-	return !o.Paused && o.Server != "" && o.Start > 0 && now >= o.Start && now < o.End
+	return !o.Paused && o.Server != "" && (o.Unscheduled() || (o.Start > 0 && now >= o.Start && now < o.End))
 }
 func (r *Runtime) live(server string) bool {
 	o, e := r.Options()
 	return e == nil && o.Server == server && o.live()
 }
+
 func (r *Runtime) submitPending(ctx context.Context, c *contest.Client, d contest.Discovery, o Options, check bool) error {
-	flags, e := r.P.Flags()
+	flags, e := r.P.CurrentFlags()
 	if e != nil {
 		return e
 	}
@@ -205,6 +327,13 @@ func (r *Runtime) submitPending(ctx context.Context, c *contest.Client, d contes
 		}
 		if !r.live(o.Server) {
 			return nil
+		}
+		state, e := r.control(f.ChallengeID)
+		if e != nil {
+			return e
+		}
+		if state.Paused || state.Reason != "" {
+			continue
 		}
 		ch, e := r.P.Challenge(f.ChallengeID)
 		if e != nil {
@@ -232,7 +361,7 @@ func (r *Runtime) submitPending(ctx context.Context, c *contest.Client, d contes
 			}
 			receipt, e = c.Submit(ctx, ch.ExternalID, f.Value, f.ID)
 			if e != nil {
-				receipt = contest.Receipt{Status: "unknown", Message: "提交结果未知，等待回查"}
+				receipt = contest.Receipt{Status: "unknown", Unresolved: "提交后未取得有效回执，未重复提交"}
 			}
 		}
 		status := strings.ToUpper(receipt.Status)
@@ -241,6 +370,9 @@ func (r *Runtime) submitPending(ctx context.Context, c *contest.Client, d contes
 		}
 		if e = r.P.SetFlagStatus(f.ID, status, marshal(receipt)); e != nil {
 			return fmt.Errorf("record receipt: %w", e)
+		}
+		if status == "REJECTED" || status == "ACCEPTED" {
+			pulse(r.network)
 		}
 		if status == "ACCEPTED" {
 			accepted[f.ChallengeID] = true

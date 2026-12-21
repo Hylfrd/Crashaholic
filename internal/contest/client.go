@@ -45,14 +45,20 @@ const maxResponse = 32 << 20
 
 // Open initializes one reusable MCP session. A closed session cannot be reopened.
 func Open(ctx context.Context, cfg Config) (*Client, error) {
+	return OpenWithToken(ctx, cfg, "")
+}
+
+// OpenWithToken accepts an endpoint-bound secret without putting it into
+// exported server settings or the process environment.
+func OpenWithToken(ctx context.Context, cfg Config, token string) (*Client, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	if (cfg.Command == "") == (cfg.URL == "") {
 		return nil, errors.New("configure exactly one MCP URL or command")
 	}
-	c := &Client{cfg: cfg, version: "2025-06-18"}
-	if cfg.TokenEnv != "" {
+	c := &Client{cfg: cfg, version: "2025-06-18", token: token}
+	if cfg.TokenEnv != "" && c.token == "" {
 		c.token = os.Getenv(cfg.TokenEnv)
 		if c.token == "" {
 			return nil, errors.New("missing MCP credential environment variable")

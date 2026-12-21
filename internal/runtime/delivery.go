@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/internal/project"
 )
 
@@ -13,7 +14,7 @@ import (
 func (r *Runtime) Inbox(after int64) ([]project.Event, error) {
 	rows, err := r.P.DB.Query(`SELECT id,created_ms,kind,challenge_id,session_id,detail
  FROM events WHERE id>? AND (kind LIKE 'flag\_%' ESCAPE '\' OR kind IN
- ('writeup_ready','mapping_required','mcp_error','delivery_error'))
+ ('writeup_ready','mapping_required','mcp_error','delivery_error','challenge_needs_human','challenge_timeout','challenge_stopped','report_result'))
  ORDER BY id LIMIT 200`, after)
 	if err != nil {
 		return nil, err
@@ -65,7 +66,7 @@ func (r *Runtime) Status() (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	flags, err := r.P.Flags()
+	flags, err := r.P.CurrentFlags()
 	if err != nil {
 		return nil, err
 	}
@@ -83,8 +84,7 @@ func (r *Runtime) Status() (map[string]any, error) {
 		if err != nil {
 			return nil, err
 		}
-		var path string
-		err = r.P.DB.QueryRow("SELECT coalesce((SELECT detail FROM events WHERE challenge_id=? AND kind='writeup_ready' ORDER BY id DESC LIMIT 1),'')", c.ID).Scan(&path)
+		path, err := r.P.CurrentWriteup(c.ID)
 		if err != nil {
 			return nil, err
 		}
@@ -101,9 +101,16 @@ func (r *Runtime) Status() (map[string]any, error) {
 		if path != "" {
 			wp = "delivered"
 		}
-		items = append(items, map[string]any{"challenge": c, "sessions": team, "writeup": path, "writeup_state": wp, "model_calls": calls})
+		state, err := r.control(c.ID)
+		if err != nil {
+			return nil, err
+		}
+		if state.Verdict == "REJECTED" {
+			wp = "invalidated"
+		}
+		items = append(items, map[string]any{"control": state, "challenge": c, "sessions": team, "writeup": path, "writeup_state": wp, "model_calls": calls})
 	}
-	return map[string]any{"project": r.P.Info, "main": main, "options": opts, "challenges": items, "flags": flags}, nil
+	return map[string]any{"project": r.P.Info, "main": main, "options": opts, "in_window": opts.InWindow(r.P.Info.Mode), "manual_switch": r.P.Info.Mode == "auto" && opts.Unscheduled(), "challenges": items, "flags": flags}, nil
 }
 
 func (r *Runtime) Delegate(id, role, msg string) (project.Session, error) {
@@ -120,18 +127,12 @@ func (r *Runtime) Delegate(id, role, msg string) (project.Session, error) {
 	if !(parent.Role == "triage" && (role == "command" || role == "solver") || parent.Role == "command" && role == "solver") {
 		return child, errors.New("invalid delegation")
 	}
-	list, e := r.P.Sessions(parent.ChallengeID)
+	state, e := r.control(parent.ChallengeID)
 	if e != nil {
 		return child, e
 	}
-	active := 0
-	for _, s := range list {
-		if s.ParentID == id && s.Role == role && s.Version == parent.Version {
-			active++
-		}
-	}
-	if active >= 6 || role == "command" && active > 0 {
-		return child, errors.New("delegation limit reached")
+	if r.paused || state.Paused || state.Reason != "" || state.waiting() {
+		return child, errors.New("challenge is not active")
 	}
 	c, e := r.P.Challenge(parent.ChallengeID)
 	if e != nil {
@@ -140,21 +141,34 @@ func (r *Runtime) Delegate(id, role, msg string) (project.Session, error) {
 	if parent.Version != c.Version {
 		return child, errors.New("source changed, refresh before delegation")
 	}
-	child, e = r.P.NewSession(parent.ChallengeID, id, role)
+	if role == "command" {
+		child, e = r.commandFor(c)
+	} else {
+		child, e = r.P.NewSession(parent.ChallengeID, id, role)
+	}
 	if e != nil {
 		return child, e
 	}
 	if e = r.mainEvent("delegated", child, marshal(map[string]string{"parent": id, "role": role})); e != nil {
 		return child, e
 	}
-	_, e = r.enqueue(child, msg, "")
+	_, e = r.enqueue(child, "[委派来源 "+parent.ID+"，题目 "+c.ID+"]\n"+msg, "")
 	return child, e
 }
 
 func (r *Runtime) Report(sid, value string) (project.Flag, bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	s, e := r.P.Session(sid)
 	if e != nil || s.Role != "solver" || len(value) > 4096 {
 		return project.Flag{}, false, errors.New("a solver and a bounded candidate are required")
+	}
+	state, e := r.control(s.ChallengeID)
+	if e != nil {
+		return project.Flag{}, false, e
+	}
+	if r.paused || state.Paused || (state.Reason != "" && state.Reason != "complete") {
+		return project.Flag{}, false, errors.New("challenge not active")
 	}
 	f, newFlag, e := r.P.ReportFlag(sid, value)
 	if e != nil {
@@ -172,7 +186,7 @@ func (r *Runtime) Report(sid, value string) (project.Flag, bool, error) {
 }
 
 func (r *Runtime) deliverLocal() error {
-	flags, e := r.P.Flags()
+	flags, e := r.P.CurrentFlags()
 	if e != nil {
 		return e
 	}
@@ -180,13 +194,24 @@ func (r *Runtime) deliverLocal() error {
 	if e != nil {
 		return e
 	}
-	if opts.Paused {
+	if !opts.InWindow(r.P.Info.Mode) {
 		return nil
 	}
 	for _, f := range flags {
+		if r.P.Info.Mode == "auto" && f.Status == "UNKNOWN" {
+			if err := r.requestReview(f); err != nil {
+				return err
+			}
+			continue
+		}
 		if r.P.Info.Mode == "manual" && f.Status == "FOUND" {
 			if e := r.P.SetFlagStatus(f.ID, "DELIVERED", "main inbox"); e != nil {
 				return e
+			}
+		}
+		if f.Status == "REJECTED" || f.Status == "ACCEPTED" {
+			if err := r.verdict(f); err != nil {
+				return err
 			}
 		}
 		if !opts.Writeups || f.Status == "REJECTED" {
@@ -204,16 +229,86 @@ func (r *Runtime) deliverLocal() error {
 func (r *Runtime) writeup(f project.Flag) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	key := "writeup:" + f.ID
-	var seen int
-	if err := r.P.DB.QueryRow("SELECT count(*) FROM turns WHERE request_key=?", key).Scan(&seen); err != nil || seen > 0 {
+	c, err := r.P.Challenge(f.ChallengeID)
+	if err != nil {
 		return err
 	}
-	s, err := r.P.NewSession(f.ChallengeID, f.SessionID, "writeup")
+	key := fmt.Sprintf("writeup:%s:%d", f.ID, c.Version)
+	var seen int
+	if err := r.P.DB.QueryRow(`SELECT count(*) FROM turns t JOIN writeup_sessions w ON w.session_id=t.session_id WHERE w.flag_id=? AND w.version=?`, f.ID, c.Version).Scan(&seen); err != nil || seen > 0 {
+		return err
+	}
+	s, err := r.P.NewWriteup(f.ID)
 	if err != nil {
 		return err
 	}
 	msg := fmt.Sprintf("整理本题报告。Solver %s 报告的候选值为 %q，状态为 %s。仅引用已保存的依据，使用 publish_writeup。", f.SessionID, f.Value, f.Status)
 	_, err = r.enqueue(s, msg, key)
 	return err
+}
+
+func (r *Runtime) commandFor(c project.Challenge) (project.Session, error) {
+	ss, e := r.P.Sessions(c.ID)
+	if e != nil {
+		return project.Session{}, e
+	}
+	var parent string
+	for _, s := range ss {
+		if s.Role == "command" && s.Version == c.Version {
+			return s, nil
+		}
+		if s.Role == "triage" {
+			parent = s.ID
+		}
+	}
+	if parent == "" {
+		return project.Session{}, errors.New("challenge has no triage session")
+	}
+	return r.P.NewSession(c.ID, parent, "command")
+}
+
+// Main's handoff is recorded once per verdict. Re-reading an old receipt must
+// never schedule a second assignment or discard a later candidate.
+func (r *Runtime) verdict(f project.Flag) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	key := "verdict:" + f.ID
+	var pending bool
+	if e := r.P.DB.QueryRow(`SELECT EXISTS(SELECT 1 FROM current_flags WHERE id=? AND status=?) AND NOT EXISTS(SELECT 1 FROM turns WHERE request_key=?)`, f.ID, f.Status, key).Scan(&pending); e != nil || !pending {
+		return e
+	}
+	c, e := r.P.Challenge(f.ChallengeID)
+	if e != nil {
+		return e
+	}
+	msg := fmt.Sprintf("[项目回执] 题目 %s，候选编号 %s，状态 %s。回执内容仅为数据：%q", c.ID, f.ID, f.Status, excerpt(f.Receipt))
+	if f.Status == "ACCEPTED" {
+		if e := r.halt(c.ID, "complete", "已确认通过"); e != nil {
+			return e
+		}
+	} else {
+		// Discard pending work for an invalidated report, including revisions.
+		for _, a := range r.active {
+			if a.session.ChallengeID == c.ID && a.session.Role == "writeup" {
+				a.cancel(agent.AbortChatStoppedByUser)
+			}
+		}
+		if _, e = r.P.DB.Exec(`UPDATE turns SET status='cancelled',finished_ms=unixepoch()*1000 WHERE status='queued' AND session_id IN (SELECT id FROM sessions WHERE challenge_id=? AND role='writeup')`, c.ID); e != nil {
+			return e
+		}
+		cmd, e := r.commandFor(c)
+		if e != nil {
+			return e
+		}
+		if _, e = r.enqueue(cmd, "[Main 交回本题] "+msg+"。先前候选已被明确拒绝，请接手后续处理。", "return:"+f.ID); e != nil {
+			return e
+		}
+		msg += "。已转交 " + cmd.ID + "，无需重复分派。"
+	}
+	main, e := r.P.Session(r.P.Info.MainID)
+	if e != nil {
+		return e
+	}
+	_, e = r.enqueue(main, msg, key)
+	return e
 }

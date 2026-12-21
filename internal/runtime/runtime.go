@@ -4,7 +4,6 @@ package runtime
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,6 +18,7 @@ import (
 
 type Runner func(context.Context, agent.Config, agent.LocalTurn) (string, error)
 type Runtime struct {
+	ext    extensions
 	P      *project.Project
 	Config settings.Config
 	run    Runner
@@ -26,17 +26,27 @@ type Runtime struct {
 	cancel context.CancelCauseFunc
 	mu     sync.Mutex
 	// One writer per Session, even if new messages arrive during a tool call.
-	active  map[string]context.CancelCauseFunc
-	budgets map[string]*agent.RunBudget
-	wake    chan struct{}
-	network chan struct{}
-	wg      sync.WaitGroup
-	paused  bool
+	active         map[string]runningTurn
+	jobs           map[string]*shellTask
+	wake           chan struct{}
+	network        chan struct{}
+	wg             sync.WaitGroup
+	paused         bool
+	windowOpen     bool
+	exchangeCancel context.CancelFunc
+	syncErrors     map[string]string
+}
+
+type runningTurn struct {
+	session project.Session
+	cancel  context.CancelCauseFunc
+	profile string
 }
 
 const tables = `
+CREATE TABLE IF NOT EXISTS challenge_control(challenge_id TEXT PRIMARY KEY REFERENCES challenges(id),paused INTEGER NOT NULL DEFAULT 0,reason TEXT NOT NULL DEFAULT '',detail TEXT NOT NULL DEFAULT '',solvers INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS options(id INTEGER PRIMARY KEY CHECK(id=1),paused INTEGER NOT NULL DEFAULT 0,server TEXT NOT NULL DEFAULT '',start_ms INTEGER NOT NULL DEFAULT 0,end_ms INTEGER NOT NULL DEFAULT 0,writeups INTEGER NOT NULL DEFAULT 1,discovery TEXT NOT NULL DEFAULT '');
-INSERT OR IGNORE INTO options(id) VALUES(1);
+
 CREATE TABLE IF NOT EXISTS turns(
  id INTEGER PRIMARY KEY,session_id TEXT NOT NULL REFERENCES sessions(id), message TEXT NOT NULL,
  status TEXT NOT NULL DEFAULT 'queued', result TEXT NOT NULL DEFAULT '', queued_ms INTEGER NOT NULL,
@@ -44,11 +54,34 @@ CREATE TABLE IF NOT EXISTS turns(
 CREATE INDEX IF NOT EXISTS pending ON turns(status,id);
 UPDATE turns SET status='interrupted',finished_ms=unixepoch()*1000 WHERE status='running';
 CREATE TABLE IF NOT EXISTS usage(challenge_id TEXT PRIMARY KEY, calls INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS session_models(session_id TEXT PRIMARY KEY REFERENCES sessions(id),profile TEXT NOT NULL);
 `
 
 func Open(parent context.Context, p *project.Project, c settings.Config, run Runner) (*Runtime, error) {
 	if _, e := p.DB.Exec(tables); e != nil {
 		return nil, e
+	}
+	if _, e := p.DB.Exec("INSERT OR IGNORE INTO options(id,writeups) VALUES(1,?)", p.Info.Mode == "manual"); e != nil {
+		return nil, e
+	}
+	// Without a schedule an automatic contest only runs for the current
+	// interactive session. Never inherit an old start after a crash or reopen.
+	if p.Info.Mode == "auto" {
+		if _, e := p.DB.Exec("UPDATE options SET paused=1 WHERE start_ms=0 AND end_ms=0"); e != nil {
+			return nil, e
+		}
+	}
+	var zoneExists bool
+	if err := p.DB.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('options') WHERE name='zone')").Scan(&zoneExists); err != nil {
+		return nil, err
+	}
+	if !zoneExists {
+		if _, err := p.DB.Exec("ALTER TABLE options ADD COLUMN zone TEXT NOT NULL DEFAULT 'Asia/Shanghai'"); err != nil {
+			return nil, err
+		}
+	}
+	if err := initTokenUsage(p.DB); err != nil {
+		return nil, err
 	}
 	var paused bool
 	if err := p.DB.QueryRow("SELECT paused FROM options").Scan(&paused); err != nil {
@@ -58,7 +91,9 @@ func Open(parent context.Context, p *project.Project, c settings.Config, run Run
 		run = agent.RunLocal
 	}
 	ctx, cancel := context.WithCancelCause(parent)
-	r := &Runtime{P: p, Config: c, run: run, ctx: ctx, cancel: cancel, paused: paused, active: map[string]context.CancelCauseFunc{}, budgets: map[string]*agent.RunBudget{}, wake: make(chan struct{}, 1), network: make(chan struct{}, 1)}
+	r := &Runtime{P: p, Config: c, run: run, ctx: ctx, cancel: cancel, paused: paused, active: map[string]runningTurn{}, wake: make(chan struct{}, 1), network: make(chan struct{}, 1)}
+	r.ext.packs = c.Bundles()
+	r.ext.availability = settings.CheckCapabilities(ctx, r.ext.packs)
 	if err := r.recoverInputs(); err != nil {
 		cancel(err)
 		return nil, err
@@ -110,6 +145,9 @@ func (r *Runtime) recoverInputs() error {
 // One triage session and one intake message per source revision. A restart
 // between publishing the files and queuing the turn repairs the missing turn.
 func (r *Runtime) intake(c project.Challenge) error {
+	if _, err := r.P.DB.Exec("INSERT OR IGNORE INTO challenge_control(challenge_id) VALUES(?)", c.ID); err != nil {
+		return err
+	}
 	key := fmt.Sprintf("intake:%s:%d", c.ID, c.Version)
 	var seen int
 	if e := r.P.DB.QueryRow("SELECT count(*) FROM turns WHERE request_key=?", key).Scan(&seen); e != nil || seen > 0 {
@@ -178,19 +216,38 @@ func (r *Runtime) Send(id, msg string) (int64, error) {
 	return r.enqueue(s, msg, "")
 }
 func (r *Runtime) Pause(pause bool) error {
+	return r.setPaused(pause, false)
+}
+
+// PauseFromUI receives the explicit start/stop key in the local terminal.
+func (r *Runtime) PauseFromUI(pause bool) error {
+	return r.setPaused(pause, true)
+}
+
+func (r *Runtime) setPaused(pause, user bool) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	o, err := r.Options()
+	if err != nil {
+		return err
+	}
+	if o.Paused == pause {
+		return nil
+	}
+	if !pause && r.P.Info.Mode == "auto" && o.Unscheduled() {
+		if !user {
+			return errors.New("空赛程由用户按 P 启动。当前仍暂停，开关未改变。可直接调用 list_challenges 查询远端目录。")
+		}
+		if _, ok := r.Config.Servers[o.Server]; o.Server == "" || !ok {
+			return errors.New("请按 S 选择有效的比赛 MCP 服务后再开始")
+		}
+	}
 	if _, e := r.P.DB.Exec("UPDATE options SET paused=?", pause); e != nil {
 		return e
 	}
 	r.paused = pause
-	if pause {
-		for id, c := range r.active {
-			if id != r.P.Info.MainID {
-				c(agent.AbortPausedByUser)
-			}
-		}
-	}
+	o.Paused = pause
+	r.syncSchedule(o)
 	r.signal()
 	return r.P.Emit("pause_changed", "", r.P.Info.MainID, fmt.Sprint(pause))
 }
@@ -200,26 +257,37 @@ func (r *Runtime) Stop(id string) error {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if f := r.active[id]; f != nil {
-		f(agent.AbortChatStoppedByUser)
+	if f, ok := r.active[id]; ok {
+		f.cancel(agent.AbortChatStoppedByUser)
 	}
+	if id == "" {
+		return errors.New("missing session id")
+	}
+	r.stopJobs("", id)
 	_, err := r.P.DB.Exec("UPDATE turns SET status='cancelled',finished_ms=? WHERE session_id=? AND status='queued'", time.Now().UnixMilli(), id)
 	return err
 }
 func (r *Runtime) Refresh(id string) (project.Session, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.active[id] != nil {
+	if _, ok := r.active[id]; ok {
 		return project.Session{}, errors.New("session busy")
 	}
 	return r.P.RefreshSource(id)
 }
 func (r *Runtime) loop() {
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
 	defer r.wg.Done()
 	for {
 		select {
 		case <-r.ctx.Done():
 			return
+		case <-tick.C:
+			if err := r.maintain(); err != nil {
+				r.P.Emit("dispatch_error", "", "", err.Error())
+			}
+			continue
 		case <-r.wake:
 		}
 		if e := r.dispatch(); e != nil {
@@ -231,19 +299,29 @@ func (r *Runtime) loop() {
 type pendingTurn struct {
 	id                int64
 	session, msg, key string
+	profile           string
 }
 
 func (r *Runtime) dispatch() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	rows, e := r.P.DB.Query("SELECT t.id,t.session_id,t.message,coalesce(t.request_key,'') FROM turns t JOIN (SELECT min(id) id FROM turns WHERE status='queued' GROUP BY session_id) q ON q.id=t.id ORDER BY t.id")
+	o, err := r.Options()
+	if err != nil {
+		return err
+	}
+	r.syncSchedule(o)
+	// Defer automatic receipt review while paused, without blocking chat.
+	rows, e := r.P.DB.Query(`SELECT t.id,t.session_id,t.message,coalesce(t.request_key,''),coalesce(m.profile,'')
+ FROM turns t JOIN (SELECT min(id) id FROM turns WHERE status='queued'
+ AND (? OR coalesce(request_key,'') NOT LIKE 'review:%') GROUP BY session_id) q ON q.id=t.id
+ LEFT JOIN session_models m ON m.session_id=t.session_id ORDER BY t.id`, r.windowOpen)
 	if e != nil {
 		return e
 	}
 	var queue []pendingTurn
 	for rows.Next() {
 		var q pendingTurn
-		if e = rows.Scan(&q.id, &q.session, &q.msg, &q.key); e != nil {
+		if e = rows.Scan(&q.id, &q.session, &q.msg, &q.key, &q.profile); e != nil {
 			rows.Close()
 			return e
 		}
@@ -256,17 +334,26 @@ func (r *Runtime) dispatch() error {
 		if r.ctx.Err() != nil {
 			return nil
 		}
-		if r.active[q.session] != nil {
+		if _, ok := r.active[q.session]; ok {
 			continue
 		}
 		n := len(r.active)
-		if r.active[r.P.Info.MainID] != nil {
+		if _, ok := r.active[r.P.Info.MainID]; ok {
 			n--
 		}
-		if q.session != r.P.Info.MainID && (r.paused || n >= r.Config.Limits.Parallel) {
+		if q.session != r.P.Info.MainID && (!r.windowOpen || n >= r.Config.Limits.Parallel) {
 			continue
 		}
 		s, err := r.P.Session(q.session)
+		if err == nil && s.ChallengeID != "" {
+			state, e := r.control(s.ChallengeID)
+			if e != nil {
+				return e
+			}
+			if (!o.Writeups && s.Role == "writeup") || !r.available(s, state) {
+				continue
+			}
+		}
 		if err == nil && strings.HasPrefix(q.key, "intake:") {
 			s, err = r.P.RefreshSource(s.ID)
 		}
@@ -278,67 +365,35 @@ func (r *Runtime) dispatch() error {
 			pulse(r.wake)
 			continue
 		}
-		cfg, err := r.Config.Model(s.Role)
+		cfg, err := r.Config.WithSessionModel(s.Role, q.profile).Model(s.Role)
 		if err != nil {
 			// Preserve the message until configuration is supplied on reopen.
 			r.mainEvent("needs_model", s, err.Error())
 			continue
 		}
-		var ctx context.Context = r.ctx
-		if s.ChallengeID != "" {
-			budget := r.budgets[s.ChallengeID]
-			if budget == nil {
-				budget, err = r.budget(s.ChallengeID)
-				if err != nil {
-					return err
-				}
-				r.budgets[s.ChallengeID] = budget
-			}
-			ctx = agent.WithRunBudget(ctx, budget)
-		}
+		ctx := agent.WithModelObserver(r.ctx, r.tokenObserver(s, cfg))
 		if _, err = r.P.DB.Exec("UPDATE turns SET status='running', started_ms=? WHERE id=?", time.Now().UnixMilli(), q.id); err != nil {
 			return err
 		}
 		ctx, cancel := context.WithCancelCause(ctx)
-		r.active[s.ID] = cancel
+		r.active[s.ID] = runningTurn{s, cancel, q.profile}
 		r.wg.Add(1)
 		go r.execute(ctx, s, cfg, q)
 	}
 	return nil
 }
 
-func (r *Runtime) budget(id string) (*agent.RunBudget, error) {
-	var base int64
-	err := r.P.DB.QueryRow("SELECT calls FROM usage WHERE challenge_id=?", id).Scan(&base)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return nil, err
-	}
-	return &agent.RunBudget{Limit: r.Config.Limits.Calls - base, OnCall: func(n int64) {
-		_, e := r.P.DB.Exec("INSERT INTO usage VALUES(?,?) ON CONFLICT(challenge_id) DO UPDATE SET calls=max(calls,excluded.calls)", id, base+n)
-		if e != nil {
-			r.P.Emit("budget_error", id, "", e.Error())
-		}
-	}}, nil
-}
-
 func (r *Runtime) execute(ctx context.Context, s project.Session, cfg agent.Config, q pendingTurn) {
 	defer r.wg.Done()
-	defer func() {
-		r.mu.Lock()
-		r.active[s.ID](nil)
-		delete(r.active, s.ID)
-		r.mu.Unlock()
-		pulse(r.wake)
-	}()
 	role := r.Config.Agents[s.Role]
 	ctx, cancel := context.WithTimeoutCause(ctx, time.Duration(role.Timeout)*time.Second, agent.AbortRunHardTimeout)
 	defer cancel()
 	r.mainEvent("started", s, s.Role)
-	result, err := r.run(ctx, cfg, agent.LocalTurn{ID: s.ID, Role: s.Role, WorkDir: s.WorkDir, TranscriptDir: s.TranscriptDir, Message: q.msg, Prompt: r.prompt(s) + "\n" + role.Instructions, MaxTurns: role.Turns, MaxDuration: time.Duration(role.Timeout) * time.Second, Noa: r.Config.Limits.Noa, Tools: r.tools(s), Emit: func(kind, detail string) {
+	result, err := r.runTurn(ctx, cfg, agent.LocalTurn{ID: s.ID, Role: s.Role, WorkDir: s.WorkDir, TranscriptDir: s.TranscriptDir, Message: q.msg, Prompt: r.prompt(s) + "\n" + role.Instructions, MaxTurns: role.Turns, MaxDuration: time.Duration(role.Timeout) * time.Second, Noa: r.Config.Limits.Noa, Tools: r.tools(s), Emit: func(kind, detail string) {
 		if kind == "usage" || kind == "tool_use" {
 			r.mainEvent(kind, s, detail)
 		}
-	}})
+	}}, s, q.key, q.profile)
 	status := "completed"
 	if err != nil {
 		status = "failed"
@@ -346,12 +401,23 @@ func (r *Runtime) execute(ctx context.Context, s project.Session, cfg agent.Conf
 		var incomplete *agent.ResearchIncompleteError
 		if errors.As(err, &incomplete) {
 			status = incomplete.Status
+		} else if errors.Is(err, agent.ErrIncompleteRun) {
+			status = "interrupted"
 		}
 	}
+	r.mu.Lock()
+	defer func() {
+		r.active[s.ID].cancel(nil)
+		delete(r.active, s.ID)
+		r.mu.Unlock()
+		pulse(r.wake)
+	}()
 	if ctx.Err() != nil {
 		status = "cancelled"
 		if r.ctx.Err() != nil {
 			status = "interrupted"
+		} else if errors.Is(context.Cause(ctx), agent.AbortPausedByUser) {
+			status = "paused"
 		} else if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			status = "timed_out"
 		}
@@ -364,6 +430,9 @@ func (r *Runtime) execute(ctx context.Context, s project.Session, cfg agent.Conf
 		return
 	}
 	r.mainEvent(status, s, result)
+	if err := r.finished(s, q, status, result); err != nil {
+		r.mainEvent("dispatch_error", s, err.Error())
+	}
 }
 
 func marshal(v any) string { b, _ := json.Marshal(v); return string(b) }

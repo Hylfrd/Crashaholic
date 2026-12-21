@@ -1,0 +1,130 @@
+package tui
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/Autumn-27/artex/internal/project"
+)
+
+var homeActions = [...][2]string{{"M", "新建手动项目"}, {"A", "新建自动项目"}, {"S", "设置"}}
+
+const projectOffset = len(homeActions)
+
+func (a *app) home() {
+	if a.settings {
+		a.configView()
+		return
+	}
+	width := min(a.w-6, 86)
+	x := (a.w - width) / 2
+	y := max(1, (a.h-15)/2)
+	center := a.w / 2
+	a.rule(center-21, y, 7)
+	a.put(center-10, y, 10, "C R A S H", white, ground, true)
+	a.put(center, y, 11, "A H O L I C", mint, ground, true)
+	a.rule(center+15, y, 7)
+	y += 3
+	col := width * 45 / 100
+	right := x + col + 4
+	rw := width - col - 4
+	a.put(x, y, col, "开始", white, ground, true)
+	a.put(right, y, rw, fmt.Sprintf("已有项目   %02d", len(a.projects)), white, ground, true)
+	a.rule(x, y+1, col)
+	a.rule(right, y+1, rw)
+	y += 3
+	row := func(i, left, top, w int, key, name, mode string) {
+		bg, fg := ground, text
+		if a.menu == i {
+			bg, fg = active, white
+			a.fill(left, top, w, 1, bg)
+			a.put(left, top, 1, "▌", mint, bg, true)
+		}
+		a.put(left+2, top, 3, key, mint, bg, true)
+		size := w - 7
+		if mode != "" {
+			size -= 10
+			a.put(left+w-10, top, 9, mode, text, bg, false)
+		}
+		a.put(left+6, top, size, name, fg, bg, true)
+		a.hits = append(a.hits, hit{left, top, w, 1, func() { a.menuAction(i) }})
+	}
+	for i, opt := range homeActions {
+		row(i, x, y+2*i, col, opt[0], opt[1], "")
+	}
+	slots := (a.h - y) / 2
+	from := max(0, a.menu-projectOffset+1-slots)
+	if len(a.projects) == 0 {
+		a.put(right+2, y, rw-2, "暂无项目", dim, ground, false)
+	}
+	for i := from; i < min(len(a.projects), from+slots); i++ {
+		p := a.projects[i]
+		top:=y+2*(i-from)
+		row(i+projectOffset, right, top, rw-6, fmt.Sprintf("%02d", i+1), p.Name, modeName(p.Mode))
+		a.put(right+rw-5,top,4,"删除",red,ground,false)
+		a.hits=append(a.hits,hit{right+rw-6,top,6,1,func(){a.askDelete(i)}})
+	}
+	a.footer("↑↓ 选择   ←→ 切栏   Enter 打开   Del 删除   R 刷新   Q 退出", text)
+	if a.pendingDelete!=nil {a.deleteDialog()}
+}
+
+func (a *app) askDelete(i int) {
+	if a.backend!=nil || i<0 || i>=len(a.projects) {return}
+	selected:=a.projects[i]
+	a.menu=projectOffset+i
+	a.pendingDelete=&selected
+	a.note=""
+	a.hits=nil
+}
+
+func (a *app) finishDelete(confirm bool) {
+	selected:=a.pendingDelete
+	a.pendingDelete=nil
+	a.hits=nil
+	if !confirm || selected==nil {return}
+	err:=project.Delete(a.cfg.Root,*selected)
+	switch {
+	case errors.Is(err,project.ErrBusy): a.note="项目仍在使用中，请先关闭该项目"
+	case err!=nil: a.note=err.Error()
+	default:
+		a.note="已删除项目 "+selected.Name
+		a.board=board{}
+		a.lines=nil
+		a.historyRows=markdownCache{}
+	}
+	a.list()
+}
+
+func (a *app) deleteDialog(){
+	a.hits=nil
+	w:=min(66,a.w-6)
+	x,y:=(a.w-w)/2,(a.h-11)/2
+	a.fill(x,y,w,11,panel)
+	a.put(x,y,w,strings.Repeat("━",w),red,panel,false)
+	a.put(x+3,y+2,w-6,"永久删除项目？",red,panel,true)
+	a.put(x+3,y+4,w-6,a.pendingDelete.Name,white,panel,true)
+	a.put(x+3,y+6,w-6,"将清除全部会话、题目原件、工作区、报告与数据库。",text,panel,false)
+	a.put(x+3,y+8,14," Esc 取消 ",white,active,true)
+	a.put(x+w-18,y+8,15," Y 永久删除 ",white,red,true)
+	a.hits=[]hit{{x+3,y+8,14,1,func(){a.finishDelete(false)}},{x+w-18,y+8,15,1,func(){a.finishDelete(true)}}}
+	a.footer("仅删除本地项目，保留全局配置。此操作不可撤销。",gold)
+}
+
+func (a *app) dialog() {
+	w := min(62, a.w-6)
+	x, y := (a.w-w)/2, (a.h-12)/2
+	a.fill(x, y, w, 12, panel)
+	a.put(x, y, w, strings.Repeat("━", w), brand, panel, false)
+	a.put(x+3, y+2, w-6, "创建"+modeName(a.form), white, panel, true)
+	hint := "打开项目后，将题目发给 Main。"
+	if a.form == "auto" {
+		hint = "创建后选择比赛 MCP 和赛程。"
+	}
+	a.put(x+3, y+4, w-6, hint, text, panel, false)
+	a.put(x+3, y+6, w-6, "项目名称", mint, panel, true)
+	a.put(x+3, y+7, 2, "›", mint, panel, true)
+	a.input(x+5, y+7, w-8)
+	a.put(x+3, y+8, w-6, strings.Repeat("─", w-6), edge, panel, false)
+	a.put(x+3, y+10, w-6, "Enter 创建并打开    Esc 取消", text, panel, false)
+}

@@ -1,0 +1,222 @@
+package runtime
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os/exec"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Autumn-27/artex/internal/hostexec"
+	"github.com/Autumn-27/artex/internal/project"
+	"github.com/Autumn-27/norma/tool"
+	"github.com/google/uuid"
+)
+
+// Jobs live for the project process. Only their owner can inspect and cancel
+// them. Closing the project cancels all jobs and waits for the OS to reap them.
+type taskInfo struct {
+	ID       string `json:"task_id"`
+	Status   string `json:"status"`
+	ExitCode int    `json:"exit_code"`
+	Output   string `json:"output"`
+}
+type shellTask struct {
+	mu               sync.Mutex
+	owner, challenge string
+	info             taskInfo
+	cancel           context.CancelFunc
+	done             chan struct{}
+}
+
+// Write never holds the project lock. Retain a short tail for repeated polling.
+func (j *shellTask) Write(b []byte) (int, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.info.Output += string(b)
+	if n := len(j.info.Output); n > 16384 {
+		j.info.Output = strings.Clone(j.info.Output[n-16384:])
+	}
+	return len(b), nil
+}
+func (j *shellTask) snapshot() taskInfo { j.mu.Lock(); defer j.mu.Unlock(); return j.info }
+func (j *shellTask) running() bool {
+	select {
+	case <-j.done:
+		return false
+	default:
+		return true
+	}
+}
+
+// Called under r.mu. Reaping and completion do not take this lock.
+func (r *Runtime) stopJobs(cid, sid string) {
+	for _, j := range r.jobs {
+		if (cid == "" || cid == j.challenge) && (sid == "" || sid == j.owner) && j.running() {
+			j.cancel()
+			<-j.done
+		}
+	}
+}
+
+func (r *Runtime) startJob(ctx context.Context, s project.Session, a args, background bool) (any, error) {
+	if strings.TrimSpace(a["command"]) == "" {
+		return nil, errors.New("empty command")
+	}
+	timeout := time.Duration(r.Config.Tools.ShellTimeout) * time.Second
+	if background {
+		timeout = 0
+	}
+	if v := a["timeout_ms"]; v != "" {
+		n, e := strconv.Atoi(v)
+		if e != nil {
+			return nil, e
+		}
+		timeout = time.Duration(n) * time.Millisecond
+	}
+	j, e := r.launch(ctx, s, a["command"], timeout, background)
+	if e != nil {
+		return nil, e
+	}
+	if background {
+		return j.snapshot(), nil
+	}
+	<-j.done
+	result := j.snapshot()
+	if result.Status != "completed" {
+		return nil, errors.New(marshal(result))
+	}
+	return result, nil
+}
+
+func (r *Runtime) launch(call context.Context, s project.Session, command string, timeout time.Duration, background bool) (*shellTask, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if call.Err() != nil {
+		return nil, call.Err()
+	}
+	if r.ctx.Err() != nil {
+		return nil, r.ctx.Err()
+	}
+	state, e := r.control(s.ChallengeID)
+	if e != nil {
+		return nil, e
+	}
+	if r.paused || state.Paused || state.Reason != "" || state.waiting() {
+		return nil, errors.New("challenge not active")
+	}
+	if _, ok := r.active[s.ID]; !ok {
+		return nil, errors.New("inactive session")
+	}
+	// Recheck roots immediately before starting a process.
+	session, e := r.P.Session(s.ID)
+	if e != nil {
+		return nil, e
+	}
+	if session.Version != s.Version {
+		return nil, errors.New("session materials changed")
+	}
+	parent := call
+	if background {
+		parent = r.ctx
+	}
+	var ctx context.Context
+	var cancel context.CancelFunc
+	if timeout != 0 {
+		ctx, cancel = context.WithTimeout(parent, timeout)
+	} else {
+		ctx, cancel = context.WithCancel(parent)
+	}
+	j := &shellTask{owner: s.ID, challenge: s.ChallengeID, info: taskInfo{ID: uuid.NewString(), Status: "running", ExitCode: -1}, cancel: cancel, done: make(chan struct{})}
+	cmd, err := hostexec.Command(ctx, session.WorkDir, "/bin/bash", "--noprofile", "--norc", "-c", command)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	cmd.Env = append(cmd.Env, "SHELL=/bin/bash", "CTF_SOURCE_DIR="+session.SourceDir, "CTF_SHARED_DIR="+session.SharedDir)
+	cmd.Stdout = j
+	cmd.Stderr = j
+	cmd.WaitDelay = 200 * time.Millisecond
+	if err := cmd.Start(); err != nil {
+		cancel()
+		return nil, fmt.Errorf("session Bash unavailable: %w", err)
+	}
+	if background {
+		if r.jobs == nil {
+			r.jobs = make(map[string]*shellTask)
+		}
+		r.jobs[j.info.ID] = j
+	}
+	r.wg.Add(1)
+	go func() {
+		defer r.wg.Done()
+		defer cancel()
+		err := cmd.Wait()
+		j.finish(ctx, cmd, err)
+		if background {
+			r.mainEvent("task_"+j.snapshot().Status, s, j.info.ID)
+		}
+	}()
+	return j, nil
+}
+
+func (j *shellTask) finish(ctx context.Context, cmd *exec.Cmd, err error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.info.ExitCode = cmd.ProcessState.ExitCode()
+	switch {
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		j.info.Status = "timed_out"
+	case ctx.Err() != nil:
+		j.info.Status = "stopped"
+	case err != nil:
+		j.info.Status = "failed"
+	default:
+		j.info.Status = "completed"
+	}
+	close(j.done)
+}
+
+func (r *Runtime) jobTools(s project.Session) []tool.CoreTool {
+	if r.Config.Tools.DisableShell || runtime.GOOS != "linux" || s.Role == "main" || s.Role == "writeup" {
+		return nil
+	}
+	input := []field{{name: "command"}, {name: "timeout_ms", min: 1, max: 86400000, optional: true}}
+	return []tool.CoreTool{
+		ctxSpec("bash", fmt.Sprintf("使用宿主 Linux Bash。只写当前目录 $CTF_WORK_DIR，临时文件用 $TMPDIR。原始材料 $CTF_SOURCE_DIR 与共享文件 $CTF_SHARED_DIR 只读。默认 %d 秒。", r.Config.Tools.ShellTimeout), input, func(ctx context.Context, a args) (any, error) { return r.startJob(ctx, s, a, false) }),
+		ctxSpec("task_start", "在同一工作目录后台运行 Bash，返回 task_id。跨轮保留，未指定 timeout_ms 时持续至结束或被停止。", input, func(ctx context.Context, a args) (any, error) { return r.startJob(ctx, s, a, true) }),
+		spec("task_list", "列出本会话注册的后台任务及状态。", nil, func(args) (any, error) {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			list := []taskInfo{}
+			for _, j := range r.jobs {
+				if j.owner == s.ID {
+					v := j.snapshot()
+					v.Output = ""
+					list = append(list, v)
+				}
+			}
+			return list, nil
+		}),
+		spec("task_output", "查看本会话指定任务状态及最近输出。", fields("task_id"), func(a args) (any, error) { return r.job(s.ID, a["task_id"], false) }),
+		spec("task_stop", "停止本会话指定任务及其子进程。", fields("task_id"), func(a args) (any, error) { return r.job(s.ID, a["task_id"], true) }),
+	}
+}
+
+func (r *Runtime) job(sid, id string, stop bool) (any, error) {
+	r.mu.Lock()
+	j := r.jobs[id]
+	r.mu.Unlock()
+	if j == nil || j.owner != sid {
+		return nil, errors.New("unknown task in this session")
+	}
+	if stop {
+		j.cancel()
+		<-j.done
+	}
+	return j.snapshot(), nil
+}
