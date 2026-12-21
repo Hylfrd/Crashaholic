@@ -127,7 +127,7 @@ func Manage(ctx context.Context, root, action string, out io.Writer) error {
 		for _, p := range state.Projects {
 			fmt.Fprintf(out, "  %s  %s  执行中 %d 轮  排队 %d 条消息\n", p.Name, p.State(), p.Running, p.Queued)
 		}
-		fmt.Fprintln(out, "停止整个后台：ctfagent service stop（首页 X）；Q 只退出界面")
+		fmt.Fprintln(out, "停止整个后台：ctfagent service stop（首页 X）；首页 Esc 只退出界面")
 		return nil
 	case "start":
 	default:

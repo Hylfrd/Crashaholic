@@ -177,7 +177,7 @@ func memberName(t topic, j int) string {
 }
 func (a *app) messages(t topic, s session, x, w int) {
 	rows := a.historyRows.render(a.lines, w)
-	divider := a.h - 5
+	divider := a.h - 4
 	if a.form == "chat" {
 		divider = a.drawDraft(x, w, memberName(t, a.member))
 	}
@@ -213,22 +213,9 @@ func (a *app) messages(t topic, s session, x, w int) {
 				}
 			}
 		}
-		a.fill(x, a.h-4, w, 2, panel)
-		a.put(x+1, a.h-4, w-2, "›  给 "+memberName(t, a.member)+" 发消息", text, panel, false)
-		info := "Enter 输入"
-		if a.selected == 0 && a.board.Mode == "manual" {
-			info = "Enter 输入 · 可添加题面或附件"
-			if a.board.Paused {
-				info = "发送后自动恢复项目，单题暂停不变"
-			}
-		} else if a.selected == 0 && a.board.Mode == "auto" && a.board.Paused {
-			info = "可对话；按 S 设赛程，按 P 启用"
-		}
-		if _, err := a.cfg.WithSessionModel(s.Role, s.Override).Model(s.Role); err != nil {
-			info = "按 L 选择可用模型，或返回首页设置"
-		}
-		a.put(x+4, a.h-3, w-5, info, dim, panel, false)
-		a.hits = append(a.hits, hit{x, a.h - 4, w, 2, func() { a.begin("chat") }})
+		a.fill(x, divider+1, w, 1, panel)
+		a.put(x+1, divider+1, w-2, "›  给 "+memberName(t, a.member)+" 发消息", text, panel, false)
+		a.hits = append(a.hits, hit{x, divider + 1, w, 1, func() { a.begin("chat") }})
 	}
 }
 func (a *app) input(x, y, w int) {

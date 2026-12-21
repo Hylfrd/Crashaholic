@@ -393,8 +393,6 @@ func (a *app) key(e *tcell.EventKey) {
 			switch {
 			case e.Rune() == 'y' || e.Rune() == 'Y':
 				a.stopBackend()
-			case e.Rune() == 'q' || e.Rune() == 'Q':
-				a.quit = true
 			case e.Key() == tcell.KeyEscape || e.Key() == tcell.KeyEnter || e.Rune() == 'n' || e.Rune() == 'N' || e.Key() == tcell.KeyCtrlC:
 				a.cancelStop()
 			}
@@ -461,14 +459,7 @@ func (a *app) key(e *tcell.EventKey) {
 		switch {
 		case k == tcell.KeyDelete:
 			a.askHomeDelete(a.menu - projectOffset)
-		case (r == 'p' || r == 'P') && a.menu >= projectOffset && a.menu-projectOffset < len(a.projects):
-			p := a.projects[a.menu-projectOffset]
-			b := backend{client: a.client(), id: p.ID}
-			if err := b.pause(!p.Options.Paused); err != nil {
-				a.note = err.Error()
-			}
-			a.list()
-		case k == tcell.KeyEscape || r == 'q' || r == 'Q':
+		case k == tcell.KeyEscape:
 			a.quit = true
 		case r == 'x' || r == 'X':
 			a.menuAction(homeStop)
@@ -490,9 +481,6 @@ func (a *app) key(e *tcell.EventKey) {
 			a.menuAction(2)
 		case r == 't' || r == 'T':
 			a.menuAction(3)
-		case r == 'r' || r == 'R':
-			// Refresh is read-only, including after another client stopped the service.
-			a.list()
 		}
 		return
 	}

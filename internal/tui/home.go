@@ -8,7 +8,7 @@ import (
 	"github.com/Autumn-27/artex/internal/service"
 )
 
-var homeActions = [...][2]string{{"M", "新建手动项目"}, {"A", "新建自动项目"}, {"S", "设置"}, {"T", "工具管理"}, {"X", "停止后台…"}}
+var homeActions = [...][2]string{{"M", "新建手动项目"}, {"A", "新建自动项目"}, {"S", "设置"}, {"T", "工具管理"}, {"X", "停止后台"}}
 
 const projectOffset = len(homeActions)
 const homeStop = projectOffset - 1
@@ -31,7 +31,7 @@ func (a *app) home() {
 	a.put(center, y, 11, "A H O L I C", mint, ground, true)
 	a.rule(center+15, y, 7)
 	if a.disconnected {
-		a.put(x, y+1, width, "后台未连接 · R 刷新状态 · 重新打开应用可启动后台", gold, ground, false)
+		a.put(x, y+1, width, "后台已断开，请重新打开应用", gold, ground, false)
 	}
 	y += 3
 	col := width * 40 / 100
@@ -73,8 +73,8 @@ func (a *app) home() {
 		if p.Mode == "auto" {
 			mode = "自动"
 		}
-		const statusWidth, deleteWidth = 7, 6
-		statusX := right + rw - statusWidth - deleteWidth
+		const statusWidth = 7
+		statusX := right + rw - statusWidth
 		row(i+projectOffset, right, top, statusX-right, fmt.Sprintf("%02d", i+1), p.Name, mode)
 		color := dim
 		switch p.State() {
@@ -89,10 +89,8 @@ func (a *app) home() {
 		}
 		a.put(statusX, top, statusWidth, p.State(), color, ground, true)
 		a.hits = append(a.hits, hit{statusX, top, statusWidth, 1, func() { a.menuAction(i + projectOffset) }})
-		a.put(right+rw-5, top, 4, "删除", red, ground, false)
-		a.hits = append(a.hits, hit{right + rw - deleteWidth, top, deleteWidth, 1, func() { a.askHomeDelete(i) }})
 	}
-	a.footer("↑↓ 选择  Enter 打开  P 启停  Del 删除  R 刷新  Q 仅退出界面  X 停止后台", text)
+	a.footer("↑↓ 选择   Enter 打开   Del 删除   Esc 退出界面   X 停止后台", text)
 }
 
 func (a *app) cancelStop() {
@@ -125,11 +123,10 @@ func (a *app) stopDialog() {
 		a.footer("停止后将退出当前界面", text)
 		return
 	}
-	a.put(x+3, y+7, w-6, "只想退出当前界面？按 Q，后台继续运行。", text, panel, false)
 	a.put(x+3, y+9, 18, " Enter 取消 ", white, active, true)
 	a.put(x+w-19, y+9, 16, " Y 停止后台 ", white, red, true)
 	a.hits = []hit{{x + 3, y + 9, 12, 1, a.cancelStop}, {x + w - 19, y + 9, 12, 1, a.stopBackend}}
-	a.footer("Enter / Esc 取消    Y 停止全部项目并退出    Q 仅退出界面", text)
+	a.footer("Enter / Esc 取消    Y 停止后台并退出", text)
 }
 
 func (a *app) askHomeDelete(i int) {
@@ -139,7 +136,7 @@ func (a *app) askHomeDelete(i int) {
 	a.menu = projectOffset + i
 	p := a.projects[i]
 	if !p.Options.Paused {
-		a.note = "请先按 P 暂停此项目，再删除"
+		a.note = "请先进入项目，按 P 暂停后再删除"
 		return
 	}
 	if p.Running > 0 {
@@ -214,7 +211,7 @@ func (a *app) dialog() {
 	a.fill(x, y, w, 12, panel)
 	a.put(x, y, w, strings.Repeat("━", w), brand, panel, false)
 	a.put(x+3, y+2, w-6, "创建"+modeName(a.form), white, panel, true)
-	hint := "给 Main 发消息即启动。按 P 暂停或恢复。"
+	hint := "创建后即可给 Main 发消息。"
 	if a.form == "auto" {
 		hint = "创建后设置比赛 MCP 与赛程，按 P 启用。"
 	}

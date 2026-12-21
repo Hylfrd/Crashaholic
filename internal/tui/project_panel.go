@@ -74,39 +74,37 @@ func matchPhase(o runtime.Options, mode string) string {
 }
 
 func (a *app) projectSummary(x, bottom int) {
-	if bottom <= 14 {
+	if bottom < 16 {
 		return
 	}
 	o := a.board.Options
-	a.put(x+2, 14, 22, "S  项目设置", mint, panel, true)
-	a.hits = append(a.hits, hit{x + 1, 14, 24, 1, a.openProjectPanel})
-	if bottom < 21 {
-		return
-	}
 	if a.board.Mode == "manual" {
 		if o.Server != "" {
-			a.put(x+2, 16, 22, "项目 MCP", dim, panel, false)
-			a.put(x+2, 17, 22, o.Server, text, panel, false)
+			a.put(x+2, 14, 22, "项目 MCP", dim, panel, false)
+			a.put(x+2, 15, 22, o.Server, text, panel, false)
 		}
 		return
 	}
 	if o.Unscheduled() || o.Server == "" {
-		a.put(x+2, 16, 22, "等待配置", dim, panel, false)
-		a.put(x+2, 17, 22, "按 S 设置 MCP 与赛程", text, panel, false)
+		a.put(x+2, 14, 22, "等待配置", dim, panel, false)
+		a.put(x+2, 15, 22, "MCP 或赛程未设置", text, panel, false)
+		return
+	}
+	if bottom < 17 {
 		return
 	}
 	loc, err := time.LoadLocation(o.Zone)
 	if err != nil {
 		return
 	}
-	a.put(x+2, 16, 22, o.Zone, dim, panel, false)
+	a.put(x+2, 14, 22, o.Zone, dim, panel, false)
 	for i, ms := range []int64{o.Start, o.End} {
 		label := []string{"开始  ", "结束  "}[i]
-		a.put(x+2, 17+i, 22, label+time.UnixMilli(ms).In(loc).Format("01-02 15:04"), text, panel, false)
+		a.put(x+2, 15+i, 22, label+time.UnixMilli(ms).In(loc).Format("01-02 15:04"), text, panel, false)
 	}
-	if watch := a.board.Watch; watch != nil && bottom > 20 {
+	if watch := a.board.Watch; watch != nil && bottom > 18 {
 		status, color := watch.summary(loc, true)
-		a.put(x+2, 20, 22, status, color, panel, false)
+		a.put(x+2, 18, 22, status, color, panel, false)
 	}
 }
 
@@ -307,7 +305,7 @@ func (a *app) drawProjectPanel() {
 	now := time.Now().UnixMilli()
 	switch {
 	case a.board.Mode == "manual":
-		status = "不限时"
+		status = "运行中"
 	case (o.Start == 0) != (o.End == 0) || o.Start > 0 && o.End <= o.Start:
 		status = "赛程不完整"
 	case a.board.Mode == "auto" && o.Server == "":
@@ -320,7 +318,11 @@ func (a *app) drawProjectPanel() {
 		status = "比赛中"
 	}
 	if a.board.Paused {
-		status += "   已暂停"
+		if a.board.Mode == "manual" {
+			status = "已暂停"
+		} else {
+			status += "   已暂停"
+		}
 	}
 	if a.board.Mode == "auto" && o.End > o.Start && o.Start > 0 {
 		minutes := (o.End - o.Start) / 60000
@@ -366,7 +368,7 @@ func (a *app) drawProjectPanel() {
 	hints := []string{"例如 Asia/Shanghai 或 UTC，切换时区保持比赛时刻不变", clockHint, clockHint, "← → 切换是否生成解题报告", "← → 选择已配置的比赛服务", "保存后按 P 启用，项目仅在赛程内运行"}
 	if a.board.Mode == "manual" {
 		hints[projectServer] = "← → 选择可选的项目 MCP；关联平台题号后才会提交"
-		hints[projectSave] = "向 Main 发消息会恢复项目，已暂停的单题保持暂停"
+		hints[projectSave] = "Ctrl+S 保存设置"
 	}
 	a.put(x+3, y+h-2, w-6, hints[p.row], dim, panel, false)
 	if p.editing {

@@ -143,14 +143,35 @@ func (p *preferences) fields(c settings.Config) []preference {
 			if err := checkURL(v); err != nil {
 				return err
 			}
+			if srv.URL != v {
+				srv.TokenEnv = ""
+			}
 			srv.URL = v
 			c.Servers[profile] = srv
 			return nil
 		}}
 		if srv.Command != "" {
-			endpoint = preference{label: "本地命令", value: srv.Command, hint: "在 mcp.toml 中修改命令及参数"}
+			return []preference{{label: "本地命令", value: srv.Command, hint: "在 mcp.toml 中修改命令及参数"}}
 		}
-		return []preference{endpoint, credential("令牌变量", "mcp", srv.TokenEnv, func(c *settings.Config, v string) { srv.TokenEnv = v; c.Servers[profile] = srv })}
+		display := "未设置"
+		if saved, err := c.HasContestToken(profile); err != nil {
+			display = "请重新设置"
+		} else if saved {
+			display = "已设置"
+		}
+		token := preference{label: "Token", display: display, secret: true, hint: "输入 Token，留空回车清除", submit: func(a *app, v string) error {
+			next, err := c.SetContestToken(profile, v)
+			if err != nil {
+				return err
+			}
+			a.cfg = next
+			a.note = "Token 已保存"
+			if v == "" {
+				a.note = "Token 已清除"
+			}
+			return nil
+		}}
+		return []preference{endpoint, token}
 	}
 	return nil
 }

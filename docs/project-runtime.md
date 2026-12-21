@@ -4,9 +4,9 @@
 
 | 操作 | 影响 |
 | --- | --- |
-| 首页 Q | 只退出客户端，正在运行的项目继续 |
-| 项目内 P / 首页选中项目后 P | 切换该项目，不影响其他项目 |
-| 首页选中已暂停项目后按 Delete 或点击行末「删除」 | 核对项目名，Y 确认永久删除，Enter 或 Esc 取消 |
+| 首页 Esc | 只退出客户端，正在运行的项目继续 |
+| 项目内 P | 切换该项目，不影响其他项目 |
+| 首页选中已暂停项目后按 Delete，或在项目设置按 Ctrl+D | 核对项目名，Y 确认永久删除，Enter 或 Esc 取消 |
 | 首页 X → Y | 停止该目录的后台和所有项目，退出当前界面；Enter、Esc 取消 |
 | `./ctfagent service status` | 查看 PID、项目状态、执行轮次与排队消息，不启动服务 |
 | `./ctfagent service stop` | 有序停止后台，保留记录 |
@@ -26,6 +26,10 @@
 项目配置属于用户。Main 的概览与详情分开：`project_status`、`project_usage`、`conversation_list`、`conversation_get`、`session_list`、`session_status`、`session_history`、`project_events`、`inbox` 和 `delivery_history`。列表默认从最新一条开始，续页传 `next_before` 到 `before`。历史仅提供用户消息、交接和回复，不包含隐藏推理。
 
 直接用户轮提供 `conversation_create`、`conversation_update`、`conversation_control`。Main 的文件接口按题号读取 source 和 shared。项目启停、赛程、模型、并发和工具配置不作为 Main 管理工具提供。项目 MCP 按本轮来源、运行窗口及平台可用方法动态装配；提交及回执仍由既有交付流程管理。
+
+## 比赛 MCP
+
+首页按 S → 比赛 MCP，选择 HTTP 服务后直接编辑 Token，回车保存，留空回车清除。输入以圆点显示。Token 绑定当前地址，单独保存在 config/private，不写入 mcp.toml，也不读取 HTTP 服务旧的环境变量。更换地址后需要重新填写。
 
 ## 消息、平台与赛程
 

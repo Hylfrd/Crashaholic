@@ -27,14 +27,17 @@ func TestHomeDeleteTargetsSelectedProject(t *testing.T) {
 		screen.SetSize(w, 20)
 		a.menu = projectOffset
 		a.draw()
-		// Click the other project's visible delete label without opening it.
-		x, y := (w+min(w-6, 86))/2-5, max(1, (20-15)/2)+8
-		if r, _, _, _ := screen.GetContent(x, y); r != '删' {
-			t.Fatalf("delete label missing at width %d", w)
+		for _, h := range a.hits[len(homeActions):] {
+			for x := h.x; x < h.x+h.w; x++ {
+				if r, _, _, _ := screen.GetContent(x, h.y); r == '删' {
+					t.Fatalf("unexpected row action at %d", w)
+				}
+			}
 		}
-		a.mouse(tcell.NewEventMouse(x, y, tcell.Button1, 0))
-		if a.pendingDelete == nil || a.pendingDelete.ID != "test2" || a.backend != nil {
-			t.Fatal("click did not target the second project")
+		a.menu = projectOffset + 1
+		press(tcell.KeyDelete)
+		if a.pendingDelete == nil || a.pendingDelete.ID != "test2" {
+			t.Fatal("wrong project pending")
 		}
 		press(tcell.KeyEnter)
 		if a.pendingDelete != nil {
@@ -85,7 +88,7 @@ func TestStopBackendRequiresConfirmation(t *testing.T) {
 		}
 	}
 	key := func(r rune) { a.key(tcell.NewEventKey(tcell.KeyRune, r, 0)) }
-	draw("X", "停止后台", "Q 仅退出界面", "Del 删除")
+	draw("X", "停止后台", "Esc 退出界面", "Del 删除")
 	key('X')
 	draw("全部项目", "中断", "保留项目和历史记录", "其他终端", "Enter 取消")
 	a.paste(true)
@@ -98,9 +101,15 @@ func TestStopBackendRequiresConfirmation(t *testing.T) {
 	if a.confirmStop || a.stopping != nil || a.quit {
 		t.Fatal("Enter must cancel by default")
 	}
-	key('Q')
+	for _, r := range "PpRrQq" {
+		key(r)
+	}
+	if a.quit || a.disconnected {
+		t.Fatal("retired home shortcuts still active")
+	}
+	a.key(tcell.NewEventKey(tcell.KeyEscape, 0, 0))
 	if !a.quit || a.stopping != nil {
-		t.Fatal("Q must exit only the interface")
+		t.Fatal("Esc must exit only the interface")
 	}
 	a.quit = false
 	draw()
