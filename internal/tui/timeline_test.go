@@ -21,10 +21,10 @@ func TestTimelineFoldingAndReceipts(t *testing.T) {
 	now := time.Now().UnixMilli()
 	events := []service.HistoryEntry{
 		{ID: 1, Label: "你", Text: "查看进展", Detail: "running", StartedMS: now - 1700},
-		{ID: 1, Position: 4, Label: "conversation_create", StartedMS: now - 1510, EndedMS: now - 1400, Detail: "completed", Text: "已登记拼图"},
-		{ID: 1, Position: 4, Label: "read_file", StartedMS: now - 1400, EndedMS: now - 200, Detail: "failed", Text: "缺少图块"},
+		{ID: 1, ActivityID: 21, Position: 4, Label: "conversation_create", StartedMS: now - 1510, EndedMS: now - 1400, Detail: "completed", Text: "已登记拼图", Execution: "创建：拼图\n结果：本地编号 041"},
+		{ID: 1, ActivityID: 22, Position: 4, Label: "read_file", StartedMS: now - 1400, EndedMS: now - 200, Detail: "failed", Text: "缺少图块", Execution: "读取：part2.png\n结果：文件不存在"},
 		{ID: 2, Position: 5, Label: "项目回执", Text: "拼图已派发，待补 1 件"},
-		{ID: 1, Position: 4, Label: "inbox", StartedMS: now - 100, Detail: "running"},
+		{ID: 1, ActivityID: 23, Position: 4, Label: "inbox", StartedMS: now - 100, Detail: "running"},
 		{ID: 1, Position: 3, StartedMS: now - 1700, ActivityVersion: 4, Text: "公开片段"},
 	}
 	a.lines, a.progress = renderHistory(events, "main", a.board, false)
@@ -44,6 +44,21 @@ func TestTimelineFoldingAndReceipts(t *testing.T) {
 		}
 		return b.String()
 	}
+	press := func(key rune) string {
+		a.key(tcell.NewEventKey(tcell.KeyRune, key, 0))
+		return draw()
+	}
+	click := func(label string) string {
+		t.Helper()
+		for y, txt := range strings.Split(draw(), "\n") {
+			if strings.Contains(txt, label) {
+				a.mouse(tcell.NewEventMouse(a.side()+3, y, tcell.Button1, 0))
+				return draw()
+			}
+		}
+		t.Fatalf("missing clickable %q", label)
+		return ""
+	}
 	for _, width := range []int{72, 120} {
 		screen.SetSize(width, 24)
 		got := draw()
@@ -52,8 +67,14 @@ func TestTimelineFoldingAndReceipts(t *testing.T) {
 				t.Fatalf("collapsed %d failed on %q: %s", width, s, got)
 			}
 		}
-		a.key(tcell.NewEventKey(tcell.KeyRune, 'T', 0))
-		got = draw()
+		display := strings.Split(got, "\n")
+		if !strings.Contains(display[a.h-1], "T 展开工具") || !strings.Contains(display[a.h-1], "H 展开消息") || strings.Contains(display[a.h-4], "展开") {
+			t.Fatal("T/H not in footer", got)
+		}
+		got = press('T')
+		if strings.Contains(got, "part2.png") || strings.Contains(got, "本地编号") {
+			t.Fatal("full details must start folded")
+		}
 		for _, s := range []string{"conversation_create", "已完成  110ms", "失败  1.2s", "缺少图块", "拼图已派发，待补 1 件", "inbox  运行中", "公开片段", "T 收起工具"} {
 			if !strings.Contains(got, s) {
 				t.Fatalf("expanded %d failed on %q: %s", width, s, got)
@@ -62,10 +83,32 @@ func TestTimelineFoldingAndReceipts(t *testing.T) {
 		if strings.Index(got, "read_file") > strings.Index(got, "拼图已派发") || strings.Index(got, "拼图已派发") > strings.Index(got, "inbox") {
 			t.Fatal("receipt order changed")
 		}
-		a.mouse(tcell.NewEventMouse(a.side()+3, a.h-4, tcell.Button1, 0))
+		a.mouse(tcell.NewEventMouse(3, a.h-1, tcell.Button1, 0))
 		if got := draw(); a.expandTools || strings.Contains(got, "read_file") {
 			t.Fatalf("mouse collapse failed: %s", got)
 		}
+		got = click("2 项工具调用")
+		if !strings.Contains(got, "read_file") || strings.Contains(got, "inbox") {
+			t.Fatal("single group expansion failed", got)
+		}
+		got = click("read_file")
+		if !strings.Contains(got, "part2.png") || !strings.Contains(got, "结果：文件不存在") || strings.Contains(got, "本地编号") || strings.Contains(got, "缺少图块") {
+			t.Fatal("expected exactly one expanded call", got)
+		}
+		got = press(' ')
+		if strings.Contains(got, "part2.png") {
+			t.Fatal("keyboard failed to close call", got)
+		}
+		press('[')
+		got = press(' ')
+		if !strings.Contains(got, "本地编号 041") || strings.Contains(got, "part2.png") {
+			t.Fatal("keyboard failed to open preceding call", got)
+		}
+		got = click("2 项工具调用")
+		if strings.Contains(got, "conversation_create") || !strings.Contains(got, "公开片段") {
+			t.Fatal("single group collapse failed", got)
+		}
+		a.resetToolFocus()
 	}
 }
 

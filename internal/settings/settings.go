@@ -23,7 +23,7 @@ type Limits struct {
 }
 
 const DefaultModel = "ccode/deepseek-v4.1-flash"
-const DefaultWindowK = 128
+const DefaultWindowK = agent.DefaultWindowK
 
 type Role struct {
 	Window       int    `toml:"context_window_k"`

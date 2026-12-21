@@ -43,7 +43,7 @@ func FlashModelCapabilities(model string) (FlashCapabilities, bool) {
 		return FlashCapabilities{}, false
 	}
 	return FlashCapabilities{
-		WorkingContextTokens: 128000,
+		WorkingContextTokens: DefaultWindowK * 1000,
 		MaxOutputTokens:      393216,
 		DefaultThinking:      true,
 		ReasoningEfforts:     []string{"low", "high", "max"},

@@ -17,6 +17,9 @@ type app struct {
 	historyRows                    markdownCache
 	expandMessages                 bool
 	expandTools                    bool
+	toolFold                       map[int64]bool
+	toolFocus                      int64
+	revealTool                     bool
 	disconnected                   bool
 	panelOptions                   *projectPanel
 	modelMenu                      *sessionMenu
@@ -204,6 +207,7 @@ func (a *app) list() {
 	}
 }
 func (a *app) close() {
+	a.resetToolFocus()
 	a.backend = nil
 	a.board = board{}
 	a.lines = nil
@@ -301,6 +305,7 @@ func (a *app) choose(index, member int) {
 		a.member = 0
 	}
 	a.scroll = 0
+	a.resetToolFocus()
 	a.read()
 }
 func (a *app) begin(form string) {
@@ -493,6 +498,12 @@ func (a *app) key(e *tcell.EventKey) {
 	t, s := a.current()
 	count := len(t.Sessions) + 1
 	switch {
+	case k == tcell.KeyEscape && a.toolFocus != 0:
+		a.toolFocus = 0
+	case (r == '[' || r == ']') && s.ID != "":
+		a.pickTool(r == ']')
+	case (r == ' ' || k == tcell.KeyEnter) && a.toolFocus != 0:
+		a.toggleTool(a.toolFocus)
 	case k == tcell.KeyEscape && a.selected > 0 && a.member >= 0:
 		a.choose(a.selected, -1)
 	case k == tcell.KeyEscape || r == 'q':
@@ -508,9 +519,7 @@ func (a *app) key(e *tcell.EventKey) {
 	case r == 's' || r == 'S':
 		a.openProjectPanel()
 	case (r == 'h' || r == 'H') && s.ID != "":
-		a.expandMessages = !a.expandMessages
-		a.scroll = 0
-		a.read()
+		a.toggleMessages()
 	case (r == 't' || r == 'T') && s.ID != "":
 		a.toggleTools()
 	case k == tcell.KeyPgUp && s.ID != "":
@@ -518,6 +527,7 @@ func (a *app) key(e *tcell.EventKey) {
 	case k == tcell.KeyPgDn && s.ID != "":
 		a.scroll = max(0, a.scroll-max(1, a.h-12))
 	case k == tcell.KeyEnd && s.ID != "":
+		a.toolFocus = 0
 		a.scroll = 0
 	case r == 'l' && s.ID != "":
 		a.openModels(s)

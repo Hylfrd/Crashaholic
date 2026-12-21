@@ -82,9 +82,7 @@ func (p *preferences) fields(c settings.Config) []preference {
 	case 0:
 		l := c.Limits
 		parallel := integer("项目并发上限", "settings", l.Parallel, 1, settings.MaxParallelSessions, func(c *settings.Config, v int) { c.Limits.Parallel = v })
-		parallel.hint = "所有题目合计能同时运行多少个会话。Main 不占名额。"
 		solvers := integer("每题 Solver 上限", "settings", l.Solvers, 1, 4, func(c *settings.Config, v int) { c.Limits.Solvers = v })
-		solvers.hint = "单题最多同时运行几个 Solver，仍受项目并发上限限制。"
 		return []preference{parallel, solvers,
 			integer("轮询间隔（秒）", "settings", l.Poll, 1, 86400, func(c *settings.Config, v int) { c.Limits.Poll = v }),
 			toggle("NOA", "settings", l.Noa, func(c *settings.Config, v bool) { c.Limits.Noa = v }),
@@ -145,7 +143,6 @@ func (p *preferences) fields(c settings.Config) []preference {
 			}
 			if srv.URL != v {
 				srv.TokenEnv = ""
-				srv.FileOrigins = nil
 			}
 			srv.URL = v
 			c.Servers[profile] = srv
@@ -172,18 +169,7 @@ func (p *preferences) fields(c settings.Config) []preference {
 			}
 			return nil
 		}}
-		origins := preference{label: "附件来源", section: "mcp", value: strings.Join(srv.FileOrigins, " "), hint: "额外允许的 HTTPS 来源，空格分隔", set: func(c *settings.Config, v string) error {
-			items := strings.Fields(v)
-			for _, item := range items {
-				if !contest.ValidFileOrigin(item) {
-					return fmt.Errorf("仅填写 https://域名，可带端口")
-				}
-			}
-			srv.FileOrigins = items
-			c.Servers[profile] = srv
-			return nil
-		}}
-		return []preference{endpoint, token, origins}
+		return []preference{endpoint, token}
 	}
 	return nil
 }

@@ -49,7 +49,7 @@ func TestSettingsLayout(t *testing.T) {
 		}
 		a.prefs = preferences{page: 1, profile: "solver"}
 		got = screen()
-		if !strings.Contains(got, "Solver 设置") || !strings.Contains(got, "128K") {
+		if !strings.Contains(got, "Solver 设置") || !strings.Contains(got, "256K") {
 			t.Fatal(got)
 		}
 		found := false

@@ -76,7 +76,7 @@ func (a *app) activity(x, y, w int, s session) {
 	case p.folded:
 		label = "处理内部消息"
 	case p.tool != "":
-		label = "调用 " + p.tool
+		label = "调用 " + toolLabel(p.tool)
 	case p.text != "":
 		label = "正在回复"
 	}

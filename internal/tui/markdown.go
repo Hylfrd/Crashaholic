@@ -19,10 +19,12 @@ import (
 // Cache only the active viewport's history. Editing a draft or moving the
 // scroll position does not require parsing or wrapping the transcript again.
 type markdownCache struct {
-	width    int
-	expanded bool
-	lines    []line
-	rows     []mdRow
+	width      int
+	expanded   bool
+	lines      []line
+	rows       []mdRow
+	nodes      []toolNode
+	openGroups int
 }
 
 type mdSpan struct {
@@ -39,7 +41,7 @@ var (
 	mdCode   = mdBody.Foreground(gold).Background(panel)
 )
 
-func (c *markdownCache) render(lines []line, w int, expanded bool) []mdRow {
+func (c *markdownCache) render(lines []line, w int, expanded bool, fold map[int64]bool) []mdRow {
 	if c.width == w && c.expanded == expanded && slices.Equal(c.lines, lines) {
 		return c.rows
 	}
@@ -47,6 +49,8 @@ func (c *markdownCache) render(lines []line, w int, expanded bool) []mdRow {
 	c.expanded = expanded
 	c.lines = slices.Clone(lines)
 	c.rows = nil
+	c.nodes = nil
+	c.openGroups = 0
 	for i := 0; i < len(lines); i++ {
 		l := lines[i]
 		if l.tool.turn != 0 {
@@ -54,7 +58,7 @@ func (c *markdownCache) render(lines []line, w int, expanded bool) []mdRow {
 			for end < len(lines) && lines[end].tool.turn == l.tool.turn {
 				end++
 			}
-			c.rows = append(c.rows, toolRows(lines[i:end], w, expanded)...)
+			c.toolRows(lines[i:end], w, expanded, fold)
 			i = end - 1
 			continue
 		}

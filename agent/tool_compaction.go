@@ -55,10 +55,10 @@ type toolCompactor struct {
 
 func newToolCompactor(cfg compaction.Config, summary compaction.Summarizer, store *transcript.Store, id string) *toolCompactor {
 	// Match the v0.4.3 micro gate, including its default summary reservation.
-	window, reserve := cfg.ContextWindow, cfg.MaxOutputTokens
-	if window == 0 {
-		window = 200000
+	if cfg.ContextWindow <= 0 {
+		cfg.ContextWindow = DefaultWindowK * 1000
 	}
+	window, reserve := cfg.ContextWindow, cfg.MaxOutputTokens
 	if reserve == 0 {
 		reserve = 8000
 	}

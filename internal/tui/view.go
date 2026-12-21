@@ -176,7 +176,7 @@ func memberName(t topic, j int) string {
 	return fmt.Sprintf("Solver %d", n)
 }
 func (a *app) messages(t topic, s session, x, w int) {
-	rows := a.historyRows.render(a.lines, w, a.expandTools)
+	rows := a.historyRows.render(a.lines, w, a.expandTools, a.toolFold)
 	divider := a.h - 4
 	if a.form == "chat" {
 		divider = a.drawDraft(x, w, memberName(t, a.member))
@@ -193,36 +193,45 @@ func (a *app) messages(t topic, s session, x, w int) {
 		}
 	}
 	visible := max(0, end-6)
+	if a.toolFocus != 0 {
+		found := false
+		for _, n := range a.historyRows.nodes {
+			if n.key != a.toolFocus {
+				continue
+			}
+			found = true
+			if a.revealTool {
+				// Leave space below the selected call for its first result lines.
+				a.scroll = max(0, len(rows)-visible-max(0, n.row-1))
+				a.revealTool = false
+			}
+			break
+		}
+		if !found {
+			a.toolFocus = 0
+		}
+	}
 	a.scroll = min(a.scroll, max(0, len(rows)-visible))
 	start := max(0, len(rows)-visible-a.scroll)
 	for i, r := range rows[start:min(start+visible, len(rows))] {
 		r.draw(a.screen, x, 6+i)
 	}
+	if a.form != "chat" {
+		for _, n := range a.historyRows.nodes {
+			if n.row < start || n.row >= start+visible {
+				continue
+			}
+			y := 6 + n.row - start
+			if n.key == a.toolFocus {
+				a.put(x, y, 1, "▌", mint, ground, true)
+			}
+			a.hits = append(a.hits, hit{x, y, w, 1, func() { a.toggleTool(n.key) }})
+		}
+	}
 	a.rule(x, divider, w)
 	if a.form != "chat" && s.ID != "" {
-		left := x
-		if a.progress.actions > 0 {
-			label := " T 展开工具 "
-			if a.expandTools {
-				label = " T 收起工具 "
-			}
-			n := rw.StringWidth(label)
-			a.put(left, divider, n, label, mint, ground, true)
-			a.hits = append(a.hits, hit{left, divider, n, 1, a.toggleTools})
-			left += n
-		}
 		if a.scroll > 0 {
-			a.put(left, divider, w-(left-x)-16, fmt.Sprintf(" ↑ %d 行 ", a.scroll), gold, ground, false)
-		}
-		if a.expandMessages {
-			a.put(x+max(0, w-16), divider, 16, " H 收起会话消息 ", mint, ground, false)
-		} else {
-			for _, l := range a.lines {
-				if l.Label == "简讯" {
-					a.put(x+max(0, w-16), divider, 16, " H 展开会话消息 ", mint, ground, false)
-					break
-				}
-			}
+			a.put(x, divider, w, fmt.Sprintf(" ↑ %d 行 ", a.scroll), gold, ground, false)
 		}
 		a.fill(x, divider+1, w, 1, panel)
 		a.put(x+1, divider+1, w-2, "›  给 "+memberName(t, a.member)+" 发消息", text, panel, false)

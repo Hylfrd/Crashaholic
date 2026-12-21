@@ -17,7 +17,7 @@ func publicAction(name string, input []byte) string {
 		return ""
 	}
 	switch name {
-	case "bash", "start_job":
+	case "bash", "task_start":
 		switch first, _, _ := strings.Cut(strings.TrimSpace(in.Command), " "); first {
 		case "sleep":
 			return "等待"

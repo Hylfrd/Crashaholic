@@ -140,11 +140,6 @@ func (a *app) configView() {
 		a.configDialog(x, w)
 		return
 	}
-	if p.page == 1 && !p.details {
-		a.put(x, a.h-3, w, "Enter 换模型    Tab 调整所选角色的参数", dim, ground, false)
-	} else if len(fields) > 0 {
-		a.put(x, a.h-3, w, fields[p.row].hint, dim, ground, false)
-	}
 	footer := "← → 切页   ↑ ↓ 选择   Enter 编辑   R 重载   Esc 返回"
 	if p.page >= 2 {
 		footer += "   N 新增"
@@ -168,8 +163,12 @@ func (a *app) configDialog(x, w int) {
 		a.picker(x, w)
 		return
 	}
-	y := (a.h - 9) / 2
-	a.fill(x, y, w, 9, panel)
+	height := 7
+	if f.hint != "" {
+		height = 9
+	}
+	y := (a.h - height) / 2
+	a.fill(x, y, w, height, panel)
 	a.put(x, y, w, strings.Repeat("━", w), brand, panel, false)
 	a.put(x+3, y+2, w-6, f.label, mint, panel, true)
 	if f.secret {
@@ -177,7 +176,9 @@ func (a *app) configDialog(x, w int) {
 	} else {
 		a.input(x+3, y+4, w-6)
 	}
-	a.put(x+3, y+6, w-6, f.hint, dim, panel, false)
+	if f.hint != "" {
+		a.put(x+3, y+6, w-6, f.hint, dim, panel, false)
+	}
 	a.footer("Enter 确认    Esc 取消", text)
 }
 

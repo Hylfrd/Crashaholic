@@ -117,7 +117,7 @@ func TestSettingsProviderFlow(t *testing.T) {
 			if m.ThinkingType != "enabled" || m.ReasoningEffort != "high" || m.CompactionWindow() != 96000 {
 				t.Fatalf("wrong role settings: %+v (%s)", next.Agents[role], a.note)
 			}
-		} else if m.ThinkingType != "" || m.ReasoningEffort != "" || m.CompactionWindow() != 128000 {
+		} else if m.ThinkingType != "" || m.ReasoningEffort != "" || m.CompactionWindow() != 256000 {
 			t.Fatalf("unexpected change to %s", role)
 		}
 		if !next.Models[next.Agents[role].Model].Vision {

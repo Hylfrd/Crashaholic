@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
@@ -19,6 +20,10 @@ CREATE TABLE IF NOT EXISTS tool_activity(
  started_ms INTEGER NOT NULL, ended_ms INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS activity_turn ON tool_activity(turn_id,id);
+CREATE TABLE IF NOT EXISTS tool_execution(
+ activity_id INTEGER PRIMARY KEY REFERENCES tool_activity(id) ON DELETE CASCADE,
+ detail TEXT NOT NULL
+);
 CREATE INDEX IF NOT EXISTS progress_events ON events(id) WHERE kind='progress';
 UPDATE tool_activity SET status='interrupted',summary='后台中断，结束时间未知',ended_ms=started_ms WHERE status='running';
 `
@@ -33,17 +38,34 @@ var activityName = regexp.MustCompile(`^[a-zA-Z0-9_.-]{1,128}$`)
 func (r *Runtime) recordTool(s project.Session, p *livePreview, a agent.ToolActivity) error {
 	if !activityName.MatchString(a.Name) || agent.RedactResearchText(a.Name) != a.Name {
 		a.Name = "unknown_tool"
+		a.Execution, a.Summary = "", ""
+	}
+	if len(a.Execution) > 1024 || strings.ContainsAny(a.Execution, "\r\x00\x1b") || strings.Contains(a.Execution, "://") || agent.RedactResearchText(a.Execution) != a.Execution {
+		a.Execution = ""
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	now := time.Now().UnixMilli()
 	if a.Status == "running" {
-		res, err := r.P.DB.Exec("INSERT INTO tool_activity(turn_id,name,status,started_ms,summary) VALUES(?,?,'running',?,?)", p.id, a.Name, now, a.Summary)
+		tx, err := r.P.DB.Begin()
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		res, err := tx.Exec("INSERT INTO tool_activity(turn_id,name,status,started_ms,summary) VALUES(?,?,'running',?,?)", p.id, a.Name, now, a.Summary)
 		if err != nil {
 			return err
 		}
 		id, err := res.LastInsertId()
 		if err != nil {
+			return err
+		}
+		if a.Execution != "" {
+			if _, err = tx.Exec("INSERT INTO tool_execution(activity_id,detail) VALUES(?,?)", id, a.Execution); err != nil {
+				return err
+			}
+		}
+		if err = tx.Commit(); err != nil {
 			return err
 		}
 		p.pending = append(p.pending, pendingTool{a.CallID, a.Name, id})
@@ -79,7 +101,20 @@ func (r *Runtime) recordTool(s project.Session, p *livePreview, a agent.ToolActi
 	default:
 		return nil
 	}
-	if _, err := r.P.DB.Exec("UPDATE tool_activity SET status=?,summary=CASE WHEN summary='' THEN ? ELSE summary || ' · ' || ? END,ended_ms=max(started_ms,?) WHERE id=?", a.Status, summary, summary, now, v.row); err != nil {
+	tx, err := r.P.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec("UPDATE tool_activity SET status=?,summary=CASE WHEN summary='' THEN ? ELSE summary || ' · ' || ? END,ended_ms=max(started_ms,?) WHERE id=?", a.Status, summary, summary, now, v.row); err != nil {
+		return err
+	}
+	if a.Execution != "" {
+		if _, err = tx.Exec("INSERT INTO tool_execution(activity_id,detail) VALUES(?,?) ON CONFLICT(activity_id) DO UPDATE SET detail=detail||char(10)||excluded.detail", v.row, a.Execution); err != nil {
+			return err
+		}
+	}
+	if err = tx.Commit(); err != nil {
 		return err
 	}
 	p.pending = slices.Delete(p.pending, i, i+1)

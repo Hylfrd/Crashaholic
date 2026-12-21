@@ -7,13 +7,13 @@ import (
 )
 
 type HistoryEntry struct {
-	ID                  int64
-	StartedMS           int64
-	EndedMS             int64
-	ActivityID          int64
-	ActivityVersion     int64
-	Position            int
-	Label, Text, Detail string
+	ID                             int64
+	StartedMS                      int64
+	EndedMS                        int64
+	ActivityID                     int64
+	ActivityVersion                int64
+	Position                       int
+	Label, Text, Detail, Execution string
 }
 
 // A preview belongs to a live turn, never to its durable transcript.
@@ -48,7 +48,7 @@ func history(r *rt.Runtime, id string) ([]HistoryEntry, error) {
 	for rows.Next() {
 		var x HistoryEntry
 		var ts int64
-		if err := rows.Scan(&ts, &x.ID, &x.Position, &x.Label, &x.Text, &x.Detail, &x.ActivityID, &x.EndedMS); err != nil {
+		if err := rows.Scan(&ts, &x.ID, &x.Position, &x.Label, &x.Text, &x.Detail, &x.ActivityID, &x.EndedMS, &x.Execution); err != nil {
 			return nil, err
 		}
 		if x.Position == 4 || x.Position == 5 {
@@ -98,12 +98,12 @@ SELECT queued_ms AS ts, id, 0 AS pos,
       WHEN request_key LIKE 'review:%' OR request_key LIKE 'verdict:%' OR request_key LIKE 'return:%' THEN '项目回执'
       WHEN request_key IS NOT NULL THEN '系统'
       WHEN session_id GLOB 'solver-*' OR session_id GLOB 'command-*' THEN '输入'
-      ELSE '你' END AS label, CASE WHEN request_key GLOB 'watch:*' THEN '平台更新摘要' ELSE message END AS body, status AS detail, 0 AS activity_id, 0 AS ended FROM recent
+      ELSE '你' END AS label, CASE WHEN request_key GLOB 'watch:*' THEN '平台更新摘要' ELSE message END AS body, status AS detail, 0 AS activity_id, 0 AS ended, '' AS execution FROM recent
 UNION ALL SELECT finished_ms,id,1,CASE WHEN status='completed' THEN ? ELSE '系统' END,
  CASE WHEN status='interrupted' AND (result='' OR instr(lower(result),'context canceled')>0) THEN '上次运行中断，未重放原请求。'
       WHEN status='cancelled' AND (result='' OR instr(lower(result),'context canceled')>0) THEN '本轮已取消，详情见题目状态。'
-      WHEN result='' THEN status ELSE result END, '', 0, 0 FROM recent WHERE finished_ms IS NOT NULL
-UNION ALL SELECT created_ms,id,2,kind,name,detail,0,0 FROM inbox
-UNION ALL SELECT created_ms,id,5,'项目回执',detail,challenge_id,id,0 FROM receipts
-UNION ALL SELECT started_ms,turn_id,4,name,summary,status,id,ended_ms FROM actions
+      WHEN result='' THEN status ELSE result END, '', 0, 0,'' FROM recent WHERE finished_ms IS NOT NULL
+UNION ALL SELECT created_ms,id,2,kind,name,detail,0,0,'' FROM inbox
+UNION ALL SELECT created_ms,id,5,'项目回执',detail,challenge_id,id,0,'' FROM receipts
+UNION ALL SELECT started_ms,turn_id,4,name,summary,status,id,ended_ms,coalesce(x.detail,'') FROM actions LEFT JOIN tool_execution x ON x.activity_id=actions.id
 ) ORDER BY ts,id,pos=1,pos,activity_id`

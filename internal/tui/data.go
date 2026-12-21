@@ -170,7 +170,7 @@ func renderHistory(rows []service.HistoryEntry, role string, board board, expand
 	var out []line
 	folded := make(map[int64]bool)
 	var progress turnProgress
-	for _, row := range rows {
+	for i, row := range rows {
 		key, pos, detail := row.ID, row.Position, row.Detail
 		x := line{Label: row.Label, Text: row.Text}
 		if pos == 3 {
@@ -182,7 +182,12 @@ func renderHistory(rows []service.HistoryEntry, role string, board board, expand
 				continue
 			}
 			progress.actions++
-			x.tool = toolActivity{turn: key, state: detail, elapsed: toolDuration(row)}
+			id := row.ActivityID
+			if id == 0 {
+				// Older service builds did not identify individual activities.
+				id = int64(i + 1)
+			}
+			x.tool = toolActivity{turn: key, id: id, state: detail, elapsed: toolDuration(row), execution: row.Execution}
 		}
 		if pos == 5 {
 			// These are actual dispatch/attachment receipts, not model replies

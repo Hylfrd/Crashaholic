@@ -249,9 +249,6 @@ func (a *app) dashboard() {
 		pause = "启用赛程"
 	}
 	hint := "↑↓ 题目   ←→ 会话   Enter " + action + "   M 总控   P " + pause + "   Esc " + back
-	if s.ID != "" {
-		hint = "↑↓ 题目  ←→ 会话  Enter 输入  L 模型  M 总控  P " + pause + "  Esc " + back
-	}
 	if a.w >= 88 {
 		hint += "   S 项目设置"
 	} else {
@@ -269,9 +266,56 @@ func (a *app) dashboard() {
 	if a.sending != nil {
 		a.screen.HideCursor()
 		a.footer(activityIcon()+" 正在发送给 "+memberName(t, a.member)+"…", mint)
+	} else if s.ID != "" && a.form == "" {
+		a.sessionFooter(pause, back)
 	} else {
 		a.footer(hint, text)
 	}
+}
+
+func (a *app) sessionFooter(pause, back string) {
+	tools, messages := "T 展开工具", "H 展开消息"
+	if a.historyRows.openGroups > 0 {
+		tools = "T 收起工具"
+	}
+	if a.expandMessages {
+		messages = "H 收起消息"
+	}
+	x := 2
+	a.footer("", text)
+	for _, item := range []struct {
+		label  string
+		action func()
+	}{{tools, a.toggleTools}, {messages, a.toggleMessages}} {
+		w := rw.StringWidth(item.label)
+		a.put(x, a.h-1, w, item.label, mint, panel, true)
+		if a.note == "" {
+			a.hits = append(a.hits, hit{x, a.h - 1, w, 1, item.action})
+		}
+		x += w + 2
+	}
+	// Keep both controls visible even at the minimum 72-column width.
+	room := a.w - x - 1
+	hint := "[ ] 定位  Enter 输入  P " + pause + "  S 设置  Esc " + back
+	full := "[ ] 定位  ↑↓ 题目  ←→ 会话  Enter 输入  L 模型  M 总控  P " + pause + "  S 项目设置  Esc " + back
+	if a.toolFocus != 0 {
+		hint = "[ ] 选择  空格 展开/收起  Esc 退出选择"
+		if room >= rw.StringWidth(hint)+17 {
+			hint += "  PgUp/PgDn 翻页"
+		}
+	} else if rw.StringWidth(full) <= room {
+		hint = full
+	} else {
+		if rw.StringWidth(hint) > room {
+			hint = strings.ReplaceAll(hint, "  ", " ")
+		}
+		for _, extra := range []string{"  L 模型", "  M 总控", "  ↑↓ 题目  ←→ 会话"} {
+			if rw.StringWidth(hint+extra) <= room {
+				hint += extra
+			}
+		}
+	}
+	a.put(x, a.h-1, room, hint, text, panel, false)
 }
 
 func (a *app) team(t topic, s session) {

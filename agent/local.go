@@ -37,8 +37,8 @@ type LocalTurn struct {
 // CallID is an opaque, turn-local correlation key. Never display or persist
 // it, tool arguments, result text, or private reasoning in activity records.
 type ToolActivity struct {
-	CallID, Name, Status, Summary string
-	TextBytes                     int
+	CallID, Name, Status, Summary, Execution string
+	TextBytes                                int
 }
 
 // RunLocal keeps the model history separate from the session's private files.
@@ -141,6 +141,10 @@ func RunLocal(ctx context.Context, cfg Config, req LocalTurn) (string, error) {
 	text, err := runSession(ctx, opts, req.Message, research, func(a activity) {
 		if a.Tool != "" && !names[a.Tool] && !(strings.HasPrefix(a.Tool, "mcp__") && strings.Contains(req.Prompt, "\n"+a.Tool+"\n")) {
 			a.Tool = "unknown_tool"
+			a.Public, a.Execution = "", ""
+		}
+		if cfg.APIKey != "" && strings.Contains(a.Execution, cfg.APIKey) {
+			a.Execution = ""
 		}
 		req.progress(a)
 	})
@@ -170,7 +174,7 @@ func (r LocalTurn) progress(a activity) {
 				status = "completed"
 			}
 		}
-		r.OnTool(ToolActivity{CallID: a.CallID, Name: a.Tool, Status: status, TextBytes: a.TextBytes, Summary: a.Public})
+		r.OnTool(ToolActivity{CallID: a.CallID, Name: a.Tool, Status: status, TextBytes: a.TextBytes, Summary: a.Public, Execution: a.Execution})
 		return
 	}
 	if r.Emit == nil {

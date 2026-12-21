@@ -19,6 +19,19 @@ import (
 // A real LocalTurn with a mocked model, including the SDK's transcript recorder
 // and compaction boundary. Do not re-run a command to reconstruct its output.
 func TestMicroCompactModelRoundTrip(t *testing.T) {
+	for _, tc := range []struct {
+		profile                string
+		window, micro, summary int
+	}{
+		{"default_256K", 0, 148801, 236000},
+		{"explicit_128K", 128, 72001, 108000},
+	} {
+		t.Run(tc.profile, func(t *testing.T) {
+			runMicroCompactRoundTrip(t, tc.window, tc.micro, tc.summary)
+		})
+	}
+}
+func runMicroCompactRoundTrip(t *testing.T, window, micro, summary int) {
 	const session = "main-compact"
 	dir := t.TempDir()
 	var mu sync.Mutex
@@ -79,14 +92,14 @@ func TestMicroCompactModelRoundTrip(t *testing.T) {
 		}
 		n, input, used := "bash", "{}", 1000
 		if step == 10 {
-			used = 72001
+			used = micro
 		}
 		if step == 11 || step == 13 {
 			n = "recall_tool_result"
 			input = fmt.Sprintf(`{"ref":%q}`, key)
 		}
 		if step == 11 {
-			used = 108000
+			used = summary
 		}
 		fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"item%d","type":"function","function":{"name":%q,"arguments":%q}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":%d}}`, step, n, input, used)
 	}))
@@ -97,7 +110,7 @@ func TestMicroCompactModelRoundTrip(t *testing.T) {
 	}})
 	cfg := agent.ConfigFrom("openai", "fixture", server.URL+"/v1", "test", "")
 	cfg.Stream = false
-	cfg.ContextWindowK = 128
+	cfg.ContextWindowK = window
 	turn := agent.LocalTurn{ID: session, Role: "main", TranscriptDir: dir, WorkDir: filepath.Join(dir, "work"), Prompt: "fixture", Message: "local sample", Tools: []tool.CoreTool{mock}, MaxTurns: 16}
 	for i := 0; i < 2; i++ {
 		_, err := agent.RunLocal(t.Context(), cfg, turn)

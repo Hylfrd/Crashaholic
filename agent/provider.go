@@ -98,18 +98,18 @@ type RetryConfig struct {
 // threshold math (window − summary reserve − buffer) would go non-positive and
 // compaction would fire every turn; above the cap it would never fire.
 const (
-	defaultWindowK = 200  // unset → assume a 200K window (Claude default)
+	DefaultWindowK = 256  // Local working window, in thousands of tokens.
 	minWindowK     = 32   // floor so effectiveWindow stays comfortably positive
 	maxWindowK     = 1000 // cap at 1M tokens (user request)
 )
 
 // CompactionWindow returns the model context window in TOKENS for compaction
 // thresholds, resolved from the user-configured size (ContextWindowK). 0/unset →
-// a 200K default; otherwise clamped to [32K, 1M] so compaction stays effective.
+// a 256K default; otherwise clamped to [32K, 1M] so compaction stays effective.
 func (c Config) CompactionWindow() int {
 	k := c.ContextWindowK
 	if k <= 0 {
-		k = defaultWindowK
+		k = DefaultWindowK
 		if cap, ok := FlashModelCapabilities(c.Model); ok {
 			k = cap.WorkingContextTokens / 1000
 		}
@@ -126,7 +126,7 @@ func (c Config) CompactionWindow() int {
 // Both the SDK default and the host tool compactor use this window in tokens.
 func compactionConfig(windowTokens int) *compaction.Config {
 	if windowTokens <= 0 {
-		windowTokens = defaultWindowK * 1000
+		windowTokens = DefaultWindowK * 1000
 	}
 	return &compaction.Config{ContextWindow: windowTokens}
 }
