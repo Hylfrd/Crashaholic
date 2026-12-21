@@ -29,8 +29,7 @@ func (r *Runtime) mainReads() []tool.CoreTool {
 		spec("session_list", "按题列出成员及运行状态。", paging(field{name: "challenge_id"}), r.sessionList),
 		spec("session_status", "查看项目内指定成员最近结果、队列和 Token。", fields("session_id"), r.sessionStatus),
 		spec("session_history", "分页读指定会话的消息和回复摘要；长文本传 turn_id、part 和 offset 续读。不包含内部推理。", paging(field{name: "session_id"}, field{name: "turn_id", min: 1, max: 1<<53 - 1, optional: true}, field{name: "part", choices: []string{"message", "result"}, optional: true}, field{name: "byte_offset", min: 0, max: 1<<53 - 1, optional: true}, field{name: "offset", min: 1, max: 1<<53 - 1, optional: true}), r.sessionHistory),
-		spec("project_events", "分页查看项目或单题活动。", paging(optionalID), func(a args) (any, error) { return r.eventPage(a, false) }),
-		spec("inbox", "分页查成员回报和交付事件。传 after 获取上次最新事件编号以后的增量。", paging(optionalID, field{name: "after", min: 0, max: 1<<53 - 1, optional: true}), func(a args) (any, error) { return r.eventPage(a, true) }),
+		spec("project_events", "分页查看项目或单题活动。", paging(optionalID), r.eventPage),
 		spec("delivery_history", "按项目或题号查历次交付、判定和版本来源，current 表示本版当前记录。", paging(optionalID), r.deliveryPage),
 		spec("list_files", "列出题目原件或已发布共享文件。根目录用 .。", pageFields(files, true), r.mainFile("list")),
 		spec("read_file", "按页读题目原件或已发布共享文件。", pageFields(files, false), r.mainFile("read")),
@@ -42,12 +41,20 @@ func (r *Runtime) summary(args) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	unread, err := r.unreadCount()
+	if err != nil {
+		return nil, err
+	}
+	watch, err := r.watchStatus(o)
+	if err != nil {
+		return nil, err
+	}
 	var total, running, queued, accepted, delivered, unknown, last int64
 	err = r.P.DB.QueryRow(`SELECT (SELECT count(*) FROM challenges),
  (SELECT count(*) FROM turns WHERE status='running'),(SELECT count(*) FROM turns WHERE status='queued'),
  count(*) FILTER(WHERE status='ACCEPTED'),count(*) FILTER(WHERE status='DELIVERED'),count(*) FILTER(WHERE status='UNKNOWN'),
  (SELECT coalesce(max(id),0) FROM events) FROM current_flags`).Scan(&total, &running, &queued, &accepted, &delivered, &unknown, &last)
-	return map[string]any{"name": r.P.Info.Name, "mode": r.P.Info.Mode, "options": o, "in_window": o.InWindow(r.P.Info.Mode), "conversations": total, "running_turns": running, "queued_turns": queued, "accepted": accepted, "delivered_local": delivered, "unknown": unknown, "latest_event": last}, err
+	return map[string]any{"inbox_unread": unread, "platform_watch": watch, "name": r.P.Info.Name, "mode": r.P.Info.Mode, "options": o, "in_window": o.InWindow(r.P.Info.Mode), "conversations": total, "running_turns": running, "queued_turns": queued, "accepted": accepted, "delivered_local": delivered, "unknown": unknown, "latest_event": last}, err
 }
 
 func (r *Runtime) usageSummary(a args) (any, error) {
@@ -224,18 +231,11 @@ func (r *Runtime) sessionHistory(a args) (any, error) {
  FROM turns t LEFT JOIN turn_versions v ON v.turn_id=t.id WHERE t.session_id=? AND t.id<?`, s.ID)
 }
 
-func (r *Runtime) eventPage(a args, inbox bool) (any, error) {
+func (r *Runtime) eventPage(a args) (any, error) {
 	id := a["challenge_id"]
 	query := `SELECT id,json_object('id',id,'time_ms',created_ms,'kind',kind,'challenge_id',challenge_id,'session_id',session_id,
  'detail',substr(detail,1,800)) FROM events WHERE (?='' OR challenge_id=?) AND id>?`
-	if inbox {
-		query += ` AND (kind GLOB 'flag_*' OR kind IN ('writeup_ready','mapping_required','mcp_error','delivery_error','challenge_needs_human','challenge_timeout','challenge_stopped','report_result','historical_receipt','child_result','main_message','member_report'))`
-	}
-	after, err := pageNumber(a, "after", 0, 0, 1<<53-1)
-	if err != nil {
-		return nil, err
-	}
-	return r.feed(a, query+" AND id<?", id, id, after)
+	return r.feed(a, query+" AND id<?", id, id, 0)
 }
 
 func (r *Runtime) deliveryPage(a args) (any, error) {

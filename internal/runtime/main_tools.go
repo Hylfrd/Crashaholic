@@ -10,7 +10,7 @@ import (
 
 // Project configuration belongs to the operator, never a model turn.
 func (r *Runtime) mainTools(s project.Session) []tool.CoreTool {
-	out := r.mainReads()
+	out := append(r.mainReads(), r.inboxTools()...)
 	out = append(out, r.messenger(s), r.receiptTool(),
 		spec("read_writeup", "按行读取当前有效报告，续读传 next_offset 或 next_byte_offset 对应的行或字节位置。", pageFields(fields("challenge_id"), false), func(a args) (any, error) {
 			path, e := r.P.CurrentWriteup(a["challenge_id"])
@@ -26,7 +26,7 @@ func (r *Runtime) mainTools(s project.Session) []tool.CoreTool {
 		}),
 	)
 	if r.P.Info.Mode == "auto" {
-		out = append(out, r.mainContestTools()...)
+		out = append(out, r.platformUpdates())
 	}
 	return append(out, r.jobTools(s)...)
 }
@@ -46,10 +46,21 @@ func (r *Runtime) mainEdits() []tool.CoreTool {
 		}),
 		r.sourceTool(nil, ""),
 	}
-	if r.P.Info.Mode == "auto" {
-		out = append(out,
-			ctxSpec("contest_import", "仅在用户要求开始指定题目时使用。external_ids 为逗号分隔的平台题号，server 必须与目录返回值相同。逐题登记并按项目规则派发。", fields("server", "external_ids"), r.importSelected),
-		)
+	return out
+}
+
+// A turn receives one capability snapshot, regardless of how the project
+// was created. Internal reports never acquire the operator's edit tools.
+func (r *Runtime) mainTurnTools(o Options, direct bool) []tool.CoreTool {
+	var out []tool.CoreTool
+	if direct {
+		out = r.mainEdits()
+	}
+	if o.Server != "" {
+		out = append(out, r.mainContestTools()...)
+		if direct {
+			out = append(out, ctxSpec("contest_import", "仅按用户明确指定的平台题号导入，保留材料及平台来源。逐题核对结果。", fields("server", "external_ids"), r.importSelected))
+		}
 	}
 	return out
 }

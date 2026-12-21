@@ -7,153 +7,10 @@ import (
 	"fmt"
 	"strings"
 	"time"
-	_ "time/tzdata"
 
-	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/internal/contest"
 	"github.com/Autumn-27/artex/internal/settings"
 )
-
-type Options struct {
-	Zone     string `json:"timezone"`
-	Server   string `json:"server"`
-	Start    int64  `json:"start_ms"`
-	End      int64  `json:"end_ms"`
-	Writeups bool   `json:"writeups"`
-	Paused   bool   `json:"paused"`
-}
-
-func (r *Runtime) Options() (Options, error) {
-	var o Options
-	err := r.P.DB.QueryRow("SELECT server,start_ms,end_ms,writeups,paused,zone FROM options").Scan(&o.Server, &o.Start, &o.End, &o.Writeups, &o.Paused, &o.Zone)
-	return o, err
-}
-func (r *Runtime) Configure(server, start, end string, wp *bool) error {
-	o, e := r.Options()
-	if e != nil {
-		return e
-	}
-	before := o
-	if server != "" {
-		o.Server = server
-	}
-	if wp != nil {
-		o.Writeups = *wp
-	}
-	if start != "" || end != "" {
-		a, e := time.Parse(time.RFC3339, start)
-		if e != nil {
-			return e
-		}
-		b, e := time.Parse(time.RFC3339, end)
-		if e != nil {
-			return e
-		}
-		if !b.After(a) {
-			return errors.New("end must be after start")
-		}
-		o.Start, o.End = a.UnixMilli(), b.UnixMilli()
-	}
-	return r.SaveOptions(before, o)
-}
-
-// SaveOptions never silently resumes a paused project, or overwrites a
-// concurrent schedule change from another client while the user is editing.
-func (r *Runtime) SaveOptions(before, after Options) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	current, err := r.Options()
-	if err != nil {
-		return err
-	}
-	if current != before {
-		return errors.New("项目设置已变更，请重新打开设置")
-	}
-	if after.Zone == "" {
-		after.Zone = "Asia/Shanghai"
-	}
-	if _, err = time.LoadLocation(after.Zone); err != nil {
-		return errors.New("时区无效")
-	}
-	if r.P.Info.Mode == "manual" && (after.Start != before.Start || after.End != before.End) && !after.Unscheduled() {
-		return errors.New("手动项目由用户启停，不设赛程")
-	}
-	if (after.Start != 0 || after.End != 0) && (after.Start <= 0 || after.End <= after.Start) {
-		return errors.New("请填写完整赛程，结束时间须晚于开始时间")
-	}
-	if after.Server != "" {
-		if _, ok := r.Config.Servers[after.Server]; !ok {
-			return errors.New("请选择有效的 MCP 服务")
-		}
-	}
-	if r.P.Info.Mode == "auto" && after.Server != before.Server && before.Server != "" {
-		cs, err := r.P.Challenges()
-		if err != nil {
-			return err
-		}
-		for _, c := range cs {
-			if c.ExternalID != "" && c.Source == before.Server {
-				return errors.New("已有平台赛题，不能更换比赛来源")
-			}
-		}
-	}
-	if r.P.Info.Mode == "manual" && before.Server != after.Server {
-		var bound bool
-		if err := r.P.DB.QueryRow("SELECT EXISTS(SELECT 1 FROM platform_targets)").Scan(&bound); err != nil {
-			return err
-		}
-		if bound {
-			return errors.New("已有平台题号关联，不能切换提交服务")
-		}
-	}
-	after.Paused = current.Paused
-	// Changing a schedule or its source requires the user to arm it again.
-	if r.P.Info.Mode == "auto" && (after.Start != before.Start || after.End != before.End || after.Server != before.Server) {
-		after.Paused = true
-	}
-	_, err = r.P.DB.Exec("UPDATE options SET discovery=CASE WHEN server=? THEN discovery ELSE '' END,server=?,start_ms=?,end_ms=?,writeups=?,zone=?,paused=? WHERE id=1", after.Server, after.Server, after.Start, after.End, after.Writeups, after.Zone, after.Paused)
-	if err != nil {
-		return err
-	}
-	r.paused = after.Paused
-	r.syncSchedule(after)
-	r.signal()
-	return nil
-}
-
-func (o Options) InWindow(mode string) bool {
-	if o.Paused {
-		return false
-	}
-	if mode == "manual" {
-		return true
-	}
-	now := time.Now().UnixMilli()
-	return o.Server != "" && o.Start > 0 && now >= o.Start && now < o.End
-}
-
-func (o Options) Unscheduled() bool { return o.Start == 0 && o.End == 0 }
-
-// Caller holds mu. Preserve interrupted work so rescheduling remains reversible.
-func (r *Runtime) syncSchedule(o Options) {
-	ready := o.InWindow(r.P.Info.Mode)
-	if !ready && r.exchangeCancel != nil {
-		r.exchangeCancel()
-	}
-	if ready != r.windowOpen {
-		r.windowOpen = ready
-		if !ready {
-			r.stopJobs("", "")
-		}
-		r.signal()
-	}
-	for _, v := range r.active {
-		if v.session.Role != "main" && (!ready || v.session.Role == "writeup" && !o.Writeups) {
-			v.cancel(agent.AbortPausedByUser)
-		}
-	}
-}
-func (r *Runtime) Schedule(start, end string) error { return r.Configure("", start, end, nil) }
 
 func (r *Runtime) openContest(ctx context.Context, id string) (*contest.Client, error) {
 	r.mu.Lock()
@@ -170,8 +27,8 @@ func (r *Runtime) ImportContestJSON(document string) (settings.Config, error) {
 	if err != nil {
 		return r.Config, err
 	}
-	if r.P.Info.Mode == "auto" && (!o.Paused || !o.Unscheduled()) {
-		return r.Config, errors.New("请在已暂停且没有赛程的自动项目里导入比赛配置")
+	if r.P.Info.Mode == "auto" && !o.Paused {
+		return r.Config, errors.New("请先按 P 暂停项目再导入比赛配置，已填赛程会保留")
 	}
 	var input struct{ MCPServers map[string]json.RawMessage }
 	if json.Unmarshal([]byte(document), &input) != nil || len(input.MCPServers) != 1 {
@@ -337,14 +194,6 @@ func (r *Runtime) exchange() {
 		}
 	}
 }
-func (o Options) connectedWindow(mode string) bool {
-	return o.Server != "" && o.InWindow(mode)
-}
-func (r *Runtime) live(server string) bool {
-	o, e := r.Options()
-	return e == nil && o.Server == server && o.connectedWindow(r.P.Info.Mode)
-}
-
 func (r *Runtime) submitPending(ctx context.Context, c *contest.Client, d contest.Discovery, o Options, check bool) error {
 	flags, e := r.P.DeliveryFlags()
 	if e != nil {

@@ -121,6 +121,8 @@ func state(s string) (string, tcell.Color) {
 		return "已完成", green
 	case "queued":
 		return "队列中", gold
+	case "delivered":
+		return "已送达", blue
 	case "failed":
 		return "失败", red
 	case "blocked":

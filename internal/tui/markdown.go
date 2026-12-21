@@ -52,11 +52,11 @@ func (c *markdownCache) render(lines []line, w int) []mdRow {
 		}
 		color := mint
 		switch l.Label {
-		case "你", "输入":
+		case "你", "你 · 已排队", "你 · 处理中", "你 · 已送达", "输入":
 			color = blue
-		case "系统", "会话消息", "会话回报":
+		case "系统", "会话消息", "会话回报", "平台检查异常":
 			color = gold
-		case "Flag", "Writeup":
+		case "Flag", "Writeup", "平台检查恢复":
 			color = green
 		}
 		c.rows = append(c.rows, mdRow{{l.Label, mdBody.Foreground(color).Bold(true)}})

@@ -10,11 +10,11 @@ import (
 	"github.com/google/uuid"
 )
 
-// Inbox is a durable Main view over the same committed records that drive
-// delivery. Never append to an in-flight model's JSONL from another writer.
+// Inbox keeps the delivery-only CLI cursor compatible. Main also sees
+// conversation and platform notifications via the paged mailbox.
 func (r *Runtime) Inbox(after int64) ([]project.Event, error) {
 	rows, err := r.P.DB.Query(`SELECT id,created_ms,kind,challenge_id,session_id,detail
- FROM events WHERE id>? AND (kind LIKE 'flag\_%' ESCAPE '\' OR kind IN
+ FROM events WHERE id>? AND (kind GLOB 'flag_*' OR kind IN
  ('writeup_ready','mapping_required','mcp_error','delivery_error','challenge_needs_human','challenge_timeout','challenge_stopped','report_result'))
  ORDER BY id LIMIT 200`, after)
 	if err != nil {
@@ -159,7 +159,11 @@ func (r *Runtime) Status() (map[string]any, error) {
 		}
 		items = append(items, item)
 	}
-	return map[string]any{"project": r.P.Info, "main": main, "options": opts, "in_window": opts.InWindow(r.P.Info.Mode), "manual_switch": r.P.Info.Mode == "manual", "challenges": items, "flags": flags}, nil
+	watch, err := r.watchStatus(opts)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"platform_watch": watch, "project": r.P.Info, "main": main, "options": opts, "in_window": opts.InWindow(r.P.Info.Mode), "manual_switch": r.P.Info.Mode == "manual", "challenges": items, "flags": flags}, nil
 }
 
 func (r *Runtime) conversationState(c project.Challenge, opts Options) (map[string]any, error) {
@@ -272,7 +276,7 @@ func (r *Runtime) localDelivery(id string) (bool, error) {
 		return true, nil
 	}
 	c, err := r.P.Challenge(id)
-	return c.Source == "manual" && c.ExternalID == "", err
+	return (c.Source == "manual" || c.Source == "") && c.ExternalID == "", err
 }
 
 func (r *Runtime) Report(sid, value string) (project.Flag, bool, error) {

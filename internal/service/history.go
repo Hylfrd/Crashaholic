@@ -36,7 +36,7 @@ func history(r *rt.Runtime, id string) ([]HistoryEntry, error) {
 	// Include the live request even if a burst of newer queued messages has
 	// pushed it out of the recent window. The DB confirms its status below.
 	live := preview(r, id)
-	rows, err := r.P.DB.Query(historyQuery, id, live.ID, id == r.P.Info.MainID, role)
+	rows, err := r.P.DB.Query(historyQuery, id, live.ID, id == r.P.Info.MainID, r.P.Info.Mode == "auto", role)
 	if err != nil {
 		return nil, err
 	}
@@ -67,13 +67,14 @@ func history(r *rt.Runtime, id string) ([]HistoryEntry, error) {
 // at the database so long sessions don't reload their entire transcripts.
 const historyQuery = `
 WITH recent_ids AS (
- SELECT id FROM turns WHERE session_id=? ORDER BY id DESC LIMIT 30
+ SELECT id FROM turns WHERE session_id=? AND (request_key IS NULL OR request_key NOT GLOB 'watch:*' OR status!='superseded') ORDER BY id DESC LIMIT 30
 ), recent AS (
  SELECT * FROM turns WHERE id IN (SELECT id FROM recent_ids UNION ALL SELECT ?)
 ), inbox AS (
  SELECT e.id,e.created_ms,e.kind,e.detail,coalesce(c.name,'') AS name
  FROM events e LEFT JOIN challenges c ON c.id=e.challenge_id
- WHERE ? AND (e.kind GLOB 'flag_*' OR e.kind IN ('writeup_ready','mapping_required','mcp_error','delivery_error'))
+ WHERE ? AND (e.kind GLOB 'flag_*' OR e.kind IN ('writeup_ready','mapping_required','mcp_error','delivery_error')
+   OR (? AND e.kind IN ('platform_update','platform_error','platform_recovered')))
  ORDER BY e.id DESC LIMIT 20
 )
 SELECT queued_ms AS ts, id, 0 AS pos,
@@ -84,7 +85,7 @@ SELECT queued_ms AS ts, id, 0 AS pos,
       WHEN request_key LIKE 'review:%' OR request_key LIKE 'verdict:%' OR request_key LIKE 'return:%' THEN '项目回执'
       WHEN request_key IS NOT NULL THEN '系统'
       WHEN session_id GLOB 'solver-*' OR session_id GLOB 'command-*' THEN '输入'
-      ELSE '你' END AS label, message AS body, status AS detail FROM recent
+      ELSE '你' END AS label, CASE WHEN request_key GLOB 'watch:*' THEN '平台更新摘要' ELSE message END AS body, status AS detail FROM recent
 UNION ALL SELECT finished_ms,id,1,CASE WHEN status='completed' THEN ? ELSE '系统' END,
  CASE WHEN status='interrupted' AND (result='' OR instr(lower(result),'context canceled')>0) THEN '上次运行中断，未重放原请求。'
       WHEN status='cancelled' AND (result='' OR instr(lower(result),'context canceled')>0) THEN '本轮已取消，详情见题目状态。'

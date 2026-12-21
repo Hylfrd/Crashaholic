@@ -47,7 +47,7 @@ func (c Command) importInput(p *project.Project) (project.Input, error) {
 		if err != nil {
 			return in, err
 		}
-		if in.Source != "manual" || (p.Info.Mode == "auto" && in.ExternalID != "") {
+		if (in.Source != "" && in.Source != "manual") || (p.Info.Mode == "auto" && in.ExternalID != "") {
 			return in, errors.New("平台原件不能在本地覆盖")
 		}
 		if c.Name != "" {

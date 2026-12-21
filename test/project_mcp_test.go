@@ -84,6 +84,25 @@ func TestProjectMCPDynamicSchema(t *testing.T) {
 			_, err = r.SendFiles("main", "save a note", nil)
 			check(t, err)
 			main := receiveTurn(t, turns)
+			countBeforeInspect := calls.Load()
+			for _, name := range []string{"list_challenges", "contest_catalog", "contest_import", "conversation_create", "conversation_update"} {
+				found := false
+				for _, tool := range main.Tools {
+					if tool.Name() == name {
+						found = true
+					}
+				}
+				if !found {
+					t.Fatalf("%s: missing %s", mode, name)
+				}
+			}
+			gotSchema := reviewCall(t, main, "discover_contest", map[string]string{"method": "room.note-v2"}, false)
+			if !strings.Contains(gotSchema, "input_schema") || !strings.Contains(gotSchema, "mcp__project_") {
+				t.Fatalf("missing schema: %s", gotSchema)
+			}
+			if calls.Load() != countBeforeInspect {
+				t.Fatal("inspection should not execute methods")
+			}
 			before := calls.Load()
 			var got, localCreate bool
 			for _, tool := range main.Tools {

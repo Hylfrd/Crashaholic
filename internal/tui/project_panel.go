@@ -104,6 +104,35 @@ func (a *app) projectSummary(x, bottom int) {
 		label := []string{"开始  ", "结束  "}[i]
 		a.put(x+2, 17+i, 22, label+time.UnixMilli(ms).In(loc).Format("01-02 15:04"), text, panel, false)
 	}
+	if watch := a.board.Watch; watch != nil && bottom > 20 {
+		status, color := watch.summary(loc, true)
+		a.put(x+2, 20, 22, status, color, panel, false)
+	}
+}
+
+// Display the last real check, never infer success from the schedule.
+func (p platformWatch) summary(loc *time.Location, compact bool) (string, tcell.Color) {
+	if !p.Enabled {
+		return "平台检查待命", dim
+	}
+	if p.Error != "" {
+		if compact {
+			return "平台检查异常 · S 详情", gold
+		}
+		return "平台检查异常：" + p.Error, gold
+	}
+	if p.LastCheckedMS == 0 {
+		return "等待首次平台检查", dim
+	}
+	checked := time.UnixMilli(p.LastCheckedMS).In(loc).Format("15:04:05")
+	if compact {
+		return "平台检查 " + checked, mint
+	}
+	status := fmt.Sprintf("平台检查 %s  ·  目录及公告 %d 项", checked, p.Items)
+	if p.LastChangedMS > 0 {
+		status += "  ·  变化 " + time.UnixMilli(p.LastChangedMS).In(loc).Format("15:04:05")
+	}
+	return status, text
 }
 
 func (p *projectPanel) clock(ms int64) string {
@@ -298,6 +327,10 @@ func (a *app) drawProjectPanel() {
 		status += fmt.Sprintf("   时长 %d 小时 %d 分", minutes/60, minutes%60)
 	}
 	a.put(x+3, y+3, w-6, modeName(a.board.Mode)+"    "+status, mint, panel, false)
+	if watch := a.board.Watch; a.board.Mode == "auto" && watch != nil && o.Server == a.board.Options.Server {
+		summary, color := watch.summary(p.zone, false)
+		a.put(x+3, y+4, w-6, summary, color, panel, false)
+	}
 	values := p.fields()
 	for i, name := range []string{"比赛时区", "开始时间", "结束时间", "生成 Writeup", "项目 MCP", "保存设置"} {
 		if i < p.first {

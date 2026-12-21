@@ -8,18 +8,28 @@ import (
 	"github.com/Autumn-27/artex/internal/project"
 )
 
-// Keep user messages, uploads, assignments and platform operations as
-// separate turns. A non-message at the head is a barrier, not a filter.
+// The Main user lane follows dispatch priority: older internal notifications
+// do not block newer user text, but an upload must keep its own tools/bytes.
+// A persisted pre-restart turn must never take over a new user's request.
 func (r *Runtime) turnInbox(s project.Session, q pendingTurn) *agent.TurnInbox {
-	// Main's interactive turns can hold user-only project tools. Do not mix
-	// internal requests into those turns or automated receipt reviews.
-	if s.Role == "main" && (strings.HasPrefix(q.key, "user:") || strings.HasPrefix(q.key, "upload:") || strings.HasPrefix(q.key, "review:")) {
+	direct := s.Role == "main" && userTurn(q.key)
+	if s.Role == "main" && (strings.HasPrefix(q.key, "review:") || direct && q.id <= r.startupCursor) {
 		return nil
 	}
+	query := `SELECT id,coalesce(request_key,''),message FROM turns
+ WHERE session_id=? AND status='queued' AND id>?`
+	ack := `UPDATE turns SET status='delivered' WHERE session_id=? AND id>? AND id<=? AND status='queued'`
+	if direct {
+		query += ` AND (request_key GLOB 'user:*' OR request_key GLOB 'upload:*')`
+		ack += ` AND request_key GLOB 'user:*'`
+	} else {
+		ack += ` AND (request_key GLOB 'peer:*' OR request_key GLOB 'report:*' OR request_key GLOB 'scope:*')`
+	}
+	query += ` ORDER BY id LIMIT 8`
 	return &agent.TurnInbox{
+		UserInput: direct,
 		Peek: func(ctx context.Context, after int64) []agent.TurnMessage {
-			rows, err := r.P.DB.QueryContext(ctx, `SELECT id,coalesce(request_key,''),message FROM turns
- WHERE session_id=? AND status='queued' AND id>? ORDER BY id LIMIT 8`, s.ID, max(after, q.id))
+			rows, err := r.P.DB.QueryContext(ctx, query, s.ID, max(after, q.id))
 			if err != nil {
 				return nil
 			}
@@ -32,7 +42,11 @@ func (r *Runtime) turnInbox(s project.Session, q pendingTurn) *agent.TurnInbox {
 				if rows.Scan(&v.ID, &key, &v.Text) != nil {
 					return nil
 				}
-				if (!strings.HasPrefix(key, "peer:") && !strings.HasPrefix(key, "report:") && !strings.HasPrefix(key, "scope:")) || len(v.Text) > left {
+				accept := strings.HasPrefix(key, "peer:") || strings.HasPrefix(key, "report:") || strings.HasPrefix(key, "scope:")
+				if direct {
+					accept = strings.HasPrefix(key, "user:")
+				}
+				if !accept || len(v.Text) > left {
 					break
 				}
 				left -= len(v.Text)
@@ -46,9 +60,7 @@ func (r *Runtime) turnInbox(s project.Session, q pendingTurn) *agent.TurnInbox {
 		Delivered: func(last int64) {
 			// No finished_ms: an inline message is not a completed model turn
 			// and must not replace the owner's last result or trigger a handoff.
-			_, err := r.P.DB.Exec(`UPDATE turns SET status='delivered'
- WHERE session_id=? AND id>? AND id<=? AND status='queued'
- AND (request_key GLOB 'peer:*' OR request_key GLOB 'report:*' OR request_key GLOB 'scope:*')`, s.ID, q.id, last)
+			_, err := r.P.DB.Exec(ack, s.ID, q.id, last)
 			if err != nil {
 				r.mainEvent("storage_error", s, err.Error())
 			}

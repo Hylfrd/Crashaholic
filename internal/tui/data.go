@@ -1,22 +1,31 @@
 package tui
 
 import (
-	"github.com/Autumn-27/artex/internal/service"
 	"strings"
 
 	"github.com/Autumn-27/artex/internal/contest"
 	"github.com/Autumn-27/artex/internal/project"
 	"github.com/Autumn-27/artex/internal/runtime"
+	"github.com/Autumn-27/artex/internal/service"
 	"github.com/Autumn-27/artex/internal/settings"
 )
 
 type board struct {
 	Options    runtime.Options
+	Watch      *platformWatch
 	Phase      string
 	Tokens     int64
 	Name, Mode string
 	Paused     bool
 	Topics     []topic
+}
+
+type platformWatch struct {
+	Enabled       bool   `json:"enabled"`
+	LastCheckedMS int64  `json:"last_checked_ms"`
+	LastChangedMS int64  `json:"last_changed_ms"`
+	Items         int    `json:"items"`
+	Error         string `json:"error"`
 }
 
 type topic struct {
@@ -53,6 +62,7 @@ func (b *backend) snapshot() (board, error) {
 	var raw struct {
 		Project    project.Info
 		Options    runtime.Options
+		Watch      *platformWatch `json:"platform_watch"`
 		Usage      map[string]runtime.SessionTokens
 		Main       []runtime.SessionState
 		Flags      []project.Flag
@@ -68,6 +78,9 @@ func (b *backend) snapshot() (board, error) {
 	}
 	info, opts, usage := raw.Project, raw.Options, raw.Usage
 	view := board{Name: info.Name, Mode: info.Mode, Options: opts, Paused: opts.Paused, Phase: matchPhase(opts, info.Mode)}
+	if info.Mode == "auto" {
+		view.Watch = raw.Watch
+	}
 	for _, u := range usage {
 		view.Tokens += u.Total
 	}
@@ -183,6 +196,18 @@ func renderHistory(rows []service.HistoryEntry, role string, board board, expand
 			progress.id, progress.startedMS = key, row.StartedMS
 			progress.folded = x.Label == "简讯" && role == "main"
 		}
+		// Inline delivery is not execution. Keep its acknowledgement on
+		// the original message, not as a separate assistant response.
+		if pos == 0 && x.Label == "你" {
+			switch detail {
+			case "queued":
+				x.Label = "你 · 已排队"
+			case "running":
+				x.Label = "你 · 处理中"
+			case "delivered":
+				x.Label = "你 · 已送达"
+			}
+		}
 		out = append(out, x)
 	}
 	return out, progress
@@ -221,6 +246,12 @@ func displayRole(role string) string {
 
 func inboxLine(kind, name, detail string) line {
 	switch kind {
+	case "platform_update":
+		return line{"平台动态", detail}
+	case "platform_error":
+		return line{"平台检查异常", detail}
+	case "platform_recovered":
+		return line{"平台检查恢复", detail}
 	case "flag_found":
 		return line{"Flag", name + "  " + detail}
 	case "writeup_ready":

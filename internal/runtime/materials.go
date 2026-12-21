@@ -51,7 +51,7 @@ func (r *Runtime) updateSource(a args, files []project.Upload) (project.Challeng
 	if e != nil {
 		return c, e
 	}
-	if c.Source != "manual" || (r.P.Info.Mode == "auto" && c.ExternalID != "") {
+	if (c.Source != "" && c.Source != "manual") || (r.P.Info.Mode == "auto" && c.ExternalID != "") {
 		return c, errors.New("平台原件由比赛接口维护，不可在本地覆盖")
 	}
 	version := a["expected_version"]

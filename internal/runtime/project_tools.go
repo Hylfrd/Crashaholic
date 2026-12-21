@@ -4,10 +4,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"sync"
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/internal/contest"
 	"github.com/Autumn-27/artex/internal/project"
 	"github.com/Autumn-27/norma/tool"
 )
@@ -54,6 +56,9 @@ func (r *Runtime) projectTools(ctx context.Context, s project.Session, turn *age
 		return nil, nil
 	}
 	failed := func() ([]tool.CoreTool, func()) {
+		turn.Tools = append(turn.Tools, spec("discover_contest", "查看当前项目平台连接状态。", nil, func(args) (any, error) {
+			return map[string]any{"server": o.Server, "connected": false, "reason": "本轮工具发现失败，平台能力未知"}, nil
+		}))
 		turn.Prompt += "\n项目 MCP 本轮未能读取工具清单。本地交互仍可用，不要把连接错误当成平台缺少接口。"
 		r.mainEvent("tool_unavailable", s, "项目 MCP 发现失败："+o.Server)
 		return nil, nil
@@ -122,9 +127,7 @@ func (r *Runtime) projectTools(ctx context.Context, s project.Session, turn *age
 		}
 	}
 	names["discover_contest"] = true
-	turn.Tools = append(turn.Tools, spec("discover_contest", "列出当前项目 MCP 的实际工具名、本轮可调用别名及未开放原因。", nil, func(args) (any, error) {
-		return map[string]any{"server": o.Server, "platform_tools": d.PlatformTools(), "callable": available, "unavailable": excluded, "bindings": d.Mapping}, nil
-	}))
+	turn.Tools = append(turn.Tools, discoveryTool(o.Server, d, available, excluded))
 	turn.Prompt += projectMCPGuidance
 	if interactive && o.InWindow(r.P.Info.Mode) {
 		turn.Prompt += operatorMCPGuidance
@@ -132,4 +135,65 @@ func (r *Runtime) projectTools(ctx context.Context, s project.Session, turn *age
 		turn.Prompt += "\n本轮是内部通知或项目不在运行窗口，宿主仅开放查询。这不是平台权限错误。平台回执由交付系统单独处理。请核对 conversation_get 的实际关联和判定，不要把未直接暴露的提交工具说成平台不支持。"
 	}
 	return deferred, close
+}
+
+// A method can be advertised but not callable in the current turn. Do not
+// expose transport settings, fixed argument values or credentials as metadata.
+func discoveryTool(server string, d contest.Discovery, available, excluded map[string]string) tool.CoreTool {
+	return spec("discover_contest", "分页查看平台方法、本轮可调用别名、不可用原因和兼容映射。传 method 查看单个方法的声明。", []field{
+		{name: "method", optional: true}, {name: "offset", min: 1, max: 2049, optional: true}, {name: "limit", min: 1, max: 48, optional: true},
+	}, func(a args) (any, error) {
+		bindings := map[string]string{}
+		for kind, b := range d.Mapping {
+			bindings[kind] = b.Tool
+		}
+		out := map[string]any{"server": server, "connected": true, "bindings": bindings, "issues": d.Issues, "total": len(d.Tools)}
+		if name := a["method"]; name != "" {
+			for _, def := range d.Tools {
+				if def.Name == name {
+					out["method"] = name
+					out["callable"] = available[name]
+					out["unavailable"] = excluded[name]
+					out["description"] = agent.RedactResearchText(excerpt(def.Description))
+					out["read_only"] = def.Annotations["readOnlyHint"] == true && def.Annotations["destructiveHint"] != true
+					if len(marshal(def.InputSchema)) < 12000 {
+						out["input_schema"] = def.InputSchema
+					} else {
+						out["schema_omitted"] = true
+					}
+					return out, nil
+				}
+			}
+			return nil, errors.New("本轮清单没有该方法")
+		}
+		start, err := pageNumber(a, "offset", 1, 1, int64(len(d.Tools))+1)
+		if err != nil {
+			return nil, err
+		}
+		limit, err := pageNumber(a, "limit", 30, 1, 48)
+		if err != nil {
+			return nil, err
+		}
+		names := []string{}
+		yes, no := map[string]string{}, map[string]string{}
+		size := len(marshal(out))
+		for _, name := range d.PlatformTools()[start-1:] {
+			size += 2*len(marshal(name)) + len(marshal(available[name])) + len(marshal(excluded[name])) + 12
+			if int64(len(names)) >= limit || size > pageContentBytes {
+				if len(names) == 0 {
+					return nil, errors.New("平台工具名称或映射过长")
+				}
+				out["next_offset"] = int(start) + len(names)
+				break
+			}
+			names = append(names, name)
+			if alias, ok := available[name]; ok {
+				yes[name] = alias
+			} else {
+				no[name] = excluded[name]
+			}
+		}
+		out["platform_tools"], out["callable"], out["unavailable"] = names, yes, no
+		return out, nil
+	})
 }

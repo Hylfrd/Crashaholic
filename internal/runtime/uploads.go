@@ -49,8 +49,12 @@ func (r *Runtime) SendFiles(id, msg string, files []project.Upload) (int64, erro
 }
 
 func (r *Runtime) runTurn(ctx context.Context, cfg agent.Config, turn agent.LocalTurn, s project.Session, key, profile string) (string, error) {
-	if s.Role == "main" && userTurn(key) {
-		turn.Tools = append(turn.Tools, r.mainEdits()...)
+	if s.Role == "main" {
+		o, err := r.Options()
+		if err != nil {
+			return "", err
+		}
+		turn.Tools = append(turn.Tools, r.mainTurnTools(o, userTurn(key))...)
 	}
 	closeTools := r.attachExtensions(ctx, s, &turn, key)
 	defer closeTools()

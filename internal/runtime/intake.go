@@ -1,0 +1,87 @@
+package runtime
+
+import (
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/Autumn-27/artex/internal/project"
+)
+
+func (r *Runtime) Import(in project.Input) (project.Challenge, bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	local := in.Source == "" || in.Source == "manual"
+	fromPlatform := !local || (r.P.Info.Mode == "auto" && in.ExternalID != "")
+	if fromPlatform && !r.live(in.Source) {
+		return project.Challenge{}, false, errors.New("contest is not live or source changed")
+	}
+	if in.Source == "" && in.ID == "" {
+		in.Source = "manual"
+	}
+	c, changed, err := r.P.Import(in)
+	if err != nil {
+		return c, false, err
+	}
+	err = r.intake(c)
+	return c, changed, err
+}
+func (r *Runtime) recoverInputs() error {
+	all, err := r.P.Challenges()
+	if err != nil {
+		return err
+	}
+	for _, c := range all {
+		if err := r.intake(c); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// One triage session and one intake message per source revision. A restart
+// between publishing the files and queuing the turn repairs the missing turn.
+func (r *Runtime) intake(c project.Challenge) error {
+	if _, err := r.P.DB.Exec("INSERT OR IGNORE INTO challenge_control(challenge_id) VALUES(?)", c.ID); err != nil {
+		return err
+	}
+	key := fmt.Sprintf("intake:%s:%d", c.ID, c.Version)
+	var seen int
+	if e := r.P.DB.QueryRow("SELECT count(*) FROM turns WHERE request_key=?", key).Scan(&seen); e != nil || seen > 0 {
+		return e
+	}
+	sessions, err := r.P.Sessions(c.ID)
+	if err != nil {
+		return err
+	}
+	var s project.Session
+	for _, v := range sessions {
+		if v.Role == "triage" {
+			s = v
+			break
+		}
+	}
+	if s.ID == "" {
+		s, err = r.P.NewSession(c.ID, r.P.Info.MainID, "triage")
+		if err != nil {
+			return err
+		}
+	}
+	msg := fmt.Sprintf("题目 %s (%s) 已收到第 %d 版材料。请盘点 source，按需求分派。", c.Name, c.Category, c.Version)
+	if c.Version > 1 {
+		// A version change never replays old queued assignments or reports.
+		if _, err = r.P.DB.Exec(`UPDATE challenge_control SET reason='',detail='' WHERE challenge_id=? AND reason IN ('complete','needs_human') AND NOT EXISTS(SELECT 1 FROM current_flags WHERE challenge_id=? AND status='ACCEPTED')`, c.ID, c.ID); err != nil {
+			return err
+		}
+		if _, err = r.P.DB.Exec(`UPDATE turns SET status='superseded',finished_ms=? WHERE status='queued' AND session_id IN (SELECT id FROM sessions WHERE challenge_id=? AND version<>?) AND coalesce(request_key,'') NOT LIKE 'user:%' AND coalesce(request_key,'') NOT LIKE 'upload:%'`, time.Now().UnixMilli(), c.ID, c.Version); err != nil {
+			return err
+		}
+		for _, other := range sessions {
+			if other.ID != s.ID {
+				r.mainEvent("source_available", other, msg)
+			}
+		}
+	}
+	_, err = r.enqueue(s, msg, key)
+	return err
+}
