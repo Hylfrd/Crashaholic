@@ -138,8 +138,8 @@ func (p *preferences) fields(c settings.Config) []preference {
 			return nil
 		}
 		endpoint := preference{label: "MCP 地址", section: "mcp", value: srv.URL, set: func(c *settings.Config, v string) error {
-			if err := checkURL(v); err != nil {
-				return err
+			if !settings.ValidContestEndpoint(v) {
+				return errors.New("请填写 HTTPS 地址（本机可用 HTTP），不含凭据、查询或片段")
 			}
 			if srv.URL != v {
 				srv.TokenEnv = ""
@@ -151,13 +151,15 @@ func (p *preferences) fields(c settings.Config) []preference {
 		if srv.Command != "" {
 			return []preference{{label: "本地命令", value: srv.Command, hint: "在 mcp.toml 中修改命令及参数"}}
 		}
-		display := "未设置"
-		if saved, err := c.HasContestToken(profile); err != nil {
+		display := "未设置 · 匿名访问"
+		if method, err := c.ContestAuthMethod(profile); err != nil {
 			display = "请重新设置"
-		} else if saved {
+		} else if method == "OAuth" {
+			display = "使用 OAuth"
+		} else if method == "Token" {
 			display = "已设置"
 		}
-		token := preference{label: "Token", display: display, secret: true, hint: "输入 Token，留空回车清除", submit: func(a *app, v string) error {
+		token := preference{label: "Token", display: display, secret: true, hint: "输入 Token；留空回车将清除当前凭据（含 OAuth）", submit: func(a *app, v string) error {
 			next, err := c.SetContestToken(profile, v)
 			if err != nil {
 				return err
@@ -169,7 +171,9 @@ func (p *preferences) fields(c settings.Config) []preference {
 			}
 			return nil
 		}}
-		return []preference{endpoint, token}
+		oauth := preference{label: "OAuth", display: "在浏览器中授权", action: func(a *app) { a.startContestAuthorization(profile, c.AuthorizeContest) }}
+		check := preference{label: "验证连接", display: "读取工具列表", action: func(a *app) { a.checkContest(c, profile) }}
+		return []preference{endpoint, token, oauth, check}
 	}
 	return nil
 }
@@ -187,7 +191,7 @@ func (p *preferences) newEntry() preference {
 			return nil
 		}}
 	}
-	return preference{label: "新 MCP 服务", section: "mcp", hint: "名称和网址以空格分隔，例如 game https://ctf.example/mcp", set: func(c *settings.Config, v string) error {
+	return preference{label: "新比赛 MCP", section: "mcp", hint: "粘贴单个 mcpServers JSON，或输入 名称 网址", set: func(c *settings.Config, v string) error {
 		parts := strings.Fields(v)
 		if len(parts) != 2 || !aliasName.MatchString(parts[0]) {
 			return errors.New("请填写服务名称和网址")
@@ -195,8 +199,8 @@ func (p *preferences) newEntry() preference {
 		if _, used := c.Servers[parts[0]]; used {
 			return errors.New("服务已存在")
 		}
-		if err := checkURL(parts[1]); err != nil {
-			return err
+		if !settings.ValidContestEndpoint(parts[1]) {
+			return errors.New("请填写 HTTPS 地址（本机可用 HTTP），不含凭据、查询或片段")
 		}
 		c.Servers[parts[0]] = contest.Config{URL: parts[1]}
 		return nil

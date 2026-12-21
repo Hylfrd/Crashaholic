@@ -45,6 +45,11 @@ type Client struct {
 
 const maxResponse = 32 << 20
 
+var (
+	ErrUnauthorized = errors.New("比赛 MCP 未授权或凭据已失效，请在设置中使用 OAuth 或填写 Token")
+	ErrForbidden    = errors.New("比赛 MCP 拒绝访问，请核对账号权限和所选 Agent")
+)
+
 // Open initializes one reusable MCP session. A closed session cannot be reopened.
 func Open(ctx context.Context, cfg Config) (*Client, error) {
 	return OpenWithToken(ctx, cfg, "")
@@ -211,6 +216,12 @@ func (c *Client) rpc(ctx context.Context, method string, params any, out any) er
 		return err
 	}
 	defer resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusUnauthorized:
+		return fmt.Errorf("MCP %s HTTP 401: %w", method, ErrUnauthorized)
+	case http.StatusForbidden:
+		return fmt.Errorf("MCP %s HTTP 403: %w", method, ErrForbidden)
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("MCP %s HTTP %d", method, resp.StatusCode)
 	}

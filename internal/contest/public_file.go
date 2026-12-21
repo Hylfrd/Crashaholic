@@ -53,35 +53,46 @@ func publicFileAddress(ip netip.Addr) bool {
 }
 
 type fileNetwork struct {
+	proxy  func(*http.Request) (*url.URL, error)
 	lookup func(context.Context, string, string) ([]netip.Addr, error)
 	dial   func(context.Context, string, string) (net.Conn, error)
 }
 
-// Resolve inside DialContext, not during URL validation. Never give the
-// original hostname to the socket dialer, even during fallback to another IP.
-func (n fileNetwork) dialPublic(ctx context.Context, network, address string) (net.Conn, error) {
-	denied := errors.New("附件地址不可用或非公网地址")
-	host, port, err := net.SplitHostPort(address)
-	if err != nil {
-		return nil, denied
-	}
+var errFileAddress = errors.New("附件地址不可用或非公网地址")
+var errFileDNS = errors.New("附件域名解析失败")
+
+func (n fileNetwork) resolvePublic(ctx context.Context, host string) ([]netip.Addr, error) {
+	var err error
 	var ips []netip.Addr
 	if literal, e := netip.ParseAddr(host); e == nil {
 		ips = []netip.Addr{literal}
 	} else {
 		name := strings.TrimSuffix(strings.ToLower(host), ".")
 		if !strings.Contains(name, ".") || strings.HasSuffix(name, ".invalid") || strings.HasSuffix(name, ".localhost") || strings.HasSuffix(name, ".local") {
-			return nil, denied
+			return nil, errFileAddress
 		}
 		ips, err = n.lookup(ctx, "ip", host)
 		if err != nil || len(ips) == 0 {
-			return nil, denied
+			return nil, errFileDNS
 		}
 	}
 	for _, ip := range ips {
 		if !publicFileAddress(ip) {
-			return nil, denied
+			return nil, errFileAddress
 		}
+	}
+	return ips, nil
+}
+
+// Pass only previously checked numeric addresses to the socket dialer.
+func (n fileNetwork) dialPublic(ctx context.Context, network, address string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return nil, errFileAddress
+	}
+	ips, err := n.resolvePublic(ctx, host)
+	if err != nil {
+		return nil, err
 	}
 	for _, ip := range ips {
 		if ctx.Err() != nil {
@@ -92,11 +103,11 @@ func (n fileNetwork) dialPublic(ctx context.Context, network, address string) (n
 			return conn, nil
 		}
 	}
-	return nil, denied
+	return nil, errors.New("附件连接失败")
 }
 
 func (c *Client) publicFile(ctx context.Context, meta map[string]any, limit int) ([]byte, error) {
-	return c.fetchFile(ctx, meta, limit, fileNetwork{lookup: net.DefaultResolver.LookupNetIP, dial: (&net.Dialer{Timeout: 10 * time.Second}).DialContext})
+	return c.fetchFile(ctx, meta, limit, fileNetwork{proxy: http.ProxyFromEnvironment, lookup: net.DefaultResolver.LookupNetIP, dial: (&net.Dialer{Timeout: 10 * time.Second}).DialContext})
 }
 
 func (c *Client) fetchFile(ctx context.Context, meta map[string]any, limit int, network fileNetwork) ([]byte, error) {
@@ -136,26 +147,73 @@ func (c *Client) fetchFile(ctx context.Context, meta map[string]any, limit int, 
 		}
 	}
 
-	// Direct GET without proxies, redirects, a cookie jar, HTTP credentials,
+	// Separate GET without redirects, a cookie jar, HTTP credentials,
 	// client certificates or the MCP transport's session headers.
-	transport := &http.Transport{DialContext: network.dialPublic, DisableKeepAlives: true, DisableCompression: true}
+	transport := &http.Transport{DialContext: network.dialPublic, DisableKeepAlives: true, DisableCompression: true, TLSHandshakeTimeout: 10 * time.Second, ResponseHeaderTimeout: 20 * time.Second}
 	if c.http != nil {
 		if base, ok := c.http.Transport.(*http.Transport); ok && base.TLSClientConfig != nil {
 			transport.TLSClientConfig = &tls.Config{RootCAs: base.TLSClientConfig.RootCAs}
 		}
 	}
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 75*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
 	if err != nil {
 		return nil, denied
 	}
+	// Use the same system proxy policy as the MCP client (including NO_PROXY).
+	// CONNECT must target a vetted IP, while Host and TLS keep the CDN name.
+	route := "直连"
+	if network.proxy != nil {
+		proxy, e := network.proxy(req)
+		if e != nil {
+			return nil, errors.New("系统代理配置无效")
+		}
+		if proxy != nil {
+			route = "系统代理"
+			ips, e := network.resolvePublic(ctx, u.Hostname())
+			if e != nil {
+				return nil, e
+			}
+			port := u.Port()
+			if port == "" {
+				port = "443"
+			}
+			target := ips[0]
+			for _, ip := range ips {
+				if ip.Unmap().Is4() {
+					target = ip
+					break
+				}
+			}
+			req.Host = u.Host
+			req.URL.Host = net.JoinHostPort(target.Unmap().String(), port)
+			transport.Proxy = http.ProxyURL(proxy)
+			transport.DialContext = network.dial
+			if transport.TLSClientConfig == nil {
+				transport.TLSClientConfig = &tls.Config{}
+			}
+			transport.TLSClientConfig.ServerName = u.Hostname()
+			if proxy.Scheme == "https" {
+				// The proxy and the file host have distinct TLS identities.
+				proxyTLS := &tls.Dialer{NetDialer: &net.Dialer{Timeout: 10 * time.Second}, Config: &tls.Config{ServerName: proxy.Hostname()}}
+				transport.DialTLSContext = proxyTLS.DialContext
+			}
+		}
+	}
 	res, err := transport.RoundTrip(req)
 	if err != nil {
-		if ctx.Err() != nil {
+		if errors.Is(err, errFileAddress) || errors.Is(err, errFileDNS) {
+			return nil, err
+		}
+		if errors.Is(ctx.Err(), context.Canceled) {
 			return nil, ctx.Err()
 		}
-		return nil, errors.New("无法获取公开附件")
+		var timeout net.Error
+		if ctx.Err() != nil || errors.As(err, &timeout) && timeout.Timeout() {
+			return nil, fmt.Errorf("附件连接或响应超时（%s）", route)
+		}
+		return nil, fmt.Errorf("附件连接失败（%s）", route)
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
@@ -172,6 +230,9 @@ func (c *Client) fetchFile(ctx context.Context, meta map[string]any, limit int, 
 		return nil, errors.New("附件大小超过限制")
 	}
 	data, err := io.ReadAll(io.LimitReader(res.Body, int64(limit)+1))
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return nil, fmt.Errorf("附件传输超时（%s）", route)
+	}
 	if err != nil || len(data) == 0 || len(data) > limit || res.ContentLength >= 0 && int64(len(data)) != res.ContentLength {
 		return nil, errors.New("附件为空、超限或内容不完整")
 	}

@@ -108,7 +108,7 @@ func (a *app) draftKey(e *tcell.EventKey) bool {
 // The chat input grows to half the screen, keeping recent messages visible.
 func (a *app) drawDraft(x, w int, recipient string) int {
 	extra := a.composeHeight()
-	if isContestDocument(string(a.draft.text)) {
+	if a.contestDraft() {
 		top := a.h - 6
 		a.fill(x, top, w, 4, panel)
 		a.put(x+2, top, w-4, "项目 MCP 配置", mint, panel, true)

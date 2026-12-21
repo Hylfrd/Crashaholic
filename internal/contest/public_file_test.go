@@ -174,3 +174,57 @@ func TestPublicFileRechecksDNSOnNewDial(t *testing.T) {
 		t.Fatalf("lookups=%d dials=%d", lookups, dials)
 	}
 }
+
+// A local CONNECT proxy routes a simulated public address to a local TLS
+// fixture. Neither the CDN nor the proxy receives the MCP credential.
+func TestPublicFileProxy(t *testing.T) {
+	var hits atomic.Int32
+	cdn := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host != "example.com" || r.TLS.ServerName != "example.com" || r.URL.RawQuery != "signed=yes" || r.Header.Get("Authorization") != "" || r.Header.Get("Proxy-Authorization") != "" {
+			t.Error("incorrect CDN identity or credentials")
+		}
+		io.WriteString(w, "payload")
+	}))
+	defer cdn.Close()
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if r.Method != "CONNECT" || r.Host != "8.8.8.8:443" || r.Header.Get("Authorization") != "" {
+			t.Error("proxy did not receive a vetted numeric destination")
+			w.WriteHeader(403)
+			return
+		}
+		target, err := net.Dial("tcp", cdn.Listener.Addr().String())
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer target.Close()
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.Close()
+		io.WriteString(conn, "HTTP/1.1 200 Connection Established\r\n\r\n")
+		go io.Copy(target, conn)
+		io.Copy(conn, target)
+	}))
+	defer proxy.Close()
+	p, _ := url.Parse(proxy.URL)
+	netcfg := fileNetwork{proxy: http.ProxyURL(p), dial: (&net.Dialer{}).DialContext, lookup: func(_ context.Context, _, host string) ([]netip.Addr, error) {
+		if host != "example.com" {
+			t.Errorf("unexpected lookup for %q", host)
+		}
+		return []netip.Addr{netip.MustParseAddr("8.8.8.8")}, nil
+	}}
+	c := &Client{http: cdn.Client(), token: "fixture-mcp-token"}
+	meta := map[string]any{"download_url": "https://example.com/file?signed=yes", "requires_auth": false}
+	b, e := c.fetchFile(t.Context(), meta, 4096, netcfg)
+	if e != nil || string(b) != "payload" {
+		t.Fatal("proxied file", e)
+	}
+	meta["download_url"] = "https://127.0.0.1/file"
+	if _, e = c.fetchFile(t.Context(), meta, 4096, netcfg); e == nil || hits.Load() != 1 {
+		t.Fatal("private target sent to proxy")
+	}
+}

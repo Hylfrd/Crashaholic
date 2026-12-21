@@ -55,9 +55,17 @@ func (r *Runtime) projectTools(ctx context.Context, s project.Session, turn *age
 	if err != nil || o.Server == "" {
 		return nil, nil
 	}
-	failed := func() ([]tool.CoreTool, func()) {
+	failed := func(cause error) ([]tool.CoreTool, func()) {
+		reason := "本轮工具发现失败，平台能力未知"
+		for _, known := range []error{contest.ErrUnauthorized, contest.ErrForbidden} {
+			if errors.Is(cause, known) {
+				reason = known.Error()
+				r.progress("", reason)
+				break
+			}
+		}
 		turn.Tools = append(turn.Tools, spec("discover_contest", "查看当前项目平台连接状态。", nil, func(args) (any, error) {
-			return map[string]any{"server": o.Server, "connected": false, "reason": "本轮工具发现失败，平台能力未知"}, nil
+			return map[string]any{"server": o.Server, "connected": false, "reason": reason}, nil
 		}))
 		turn.Prompt += "\n项目 MCP 本轮未能读取工具清单。本地交互仍可用，不要把连接错误当成平台缺少接口。"
 		r.mainEvent("tool_unavailable", s, "项目 MCP 发现失败："+o.Server)
@@ -65,7 +73,7 @@ func (r *Runtime) projectTools(ctx context.Context, s project.Session, turn *age
 	}
 	c, err := r.openContest(ctx, o.Server)
 	if err != nil {
-		return failed()
+		return failed(err)
 	}
 	close := func() { _ = c.Close() }
 	discovery, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -73,7 +81,7 @@ func (r *Runtime) projectTools(ctx context.Context, s project.Session, turn *age
 	cancel()
 	if err != nil {
 		close()
-		return failed()
+		return failed(err)
 	}
 	interactive := userTurn(key)
 	if r.P.Info.Mode == "manual" && interactive && o.InWindow("manual") && d.Mapping["submit"].Tool != "" {

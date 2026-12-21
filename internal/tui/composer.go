@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -16,6 +17,7 @@ import (
 )
 
 type composer struct {
+	contestConfig    bool
 	columns, target  int
 	moving, dragging bool
 	pickCaret        func(int, int, bool)
@@ -37,8 +39,22 @@ type clipResult struct {
 }
 
 func isContestDocument(v string) bool {
-	v = strings.ToLower(v)
-	return strings.Contains(v, `"mcpservers"`)
+	lower := strings.ToLower(v)
+	if strings.Contains(lower, `"mcpservers"`) || strings.Contains(lower, `"authorization"`) && strings.Contains(lower, `"headers"`) {
+		return true
+	}
+	if strings.Contains(lower, `\u`) {
+		var spec struct{ MCPServers json.RawMessage }
+		return json.Unmarshal([]byte(v), &spec) == nil && spec.MCPServers != nil
+	}
+	return false
+}
+
+func (a *app) contestDraft() bool {
+	if !a.compose.contestConfig && isContestDocument(string(a.draft.text)) {
+		a.compose.contestConfig = true
+	}
+	return a.compose.contestConfig
 }
 
 func (a *app) resetComposer() {
@@ -50,6 +66,13 @@ func (a *app) resetComposer() {
 
 func (a *app) paste(start bool) {
 	a.pasted = start
+	if a.contestPasteTarget() {
+		if !start {
+			a.pasteContest(string(a.compose.paste))
+		}
+		a.compose.paste = nil
+		return
+	}
 	if a.settings || a.panelOptions != nil || a.modelMenu != nil {
 		return
 	}
@@ -84,7 +107,9 @@ func (a *app) insertPaste(v string) {
 	if v == "" {
 		return
 	}
-	if a.compose.path == nil {
+	if a.compose.path == nil && isContestDocument(v) {
+		a.compose.contestConfig = true
+	} else if a.compose.path == nil {
 		if paths := pastedPaths(v); len(paths) > 0 {
 			a.attach(paths, nil)
 			return
@@ -127,7 +152,7 @@ func (a *app) clipboard() {
 	}()
 }
 func (a *app) applyClip(c clipResult) {
-	if c.generation != a.compose.generation || a.form != "chat" || a.compose.cancel == nil {
+	if c.generation != a.compose.generation || a.compose.cancel == nil {
 		return
 	}
 	a.compose.cancel()
@@ -135,6 +160,17 @@ func (a *app) applyClip(c clipResult) {
 	a.note = ""
 	if c.err != nil {
 		a.note = c.err.Error()
+		return
+	}
+	if a.contestPasteTarget() {
+		if c.text == "" {
+			a.note = "请粘贴配置文本"
+			return
+		}
+		a.pasteContest(c.text)
+		return
+	}
+	if a.form != "chat" {
 		return
 	}
 	if c.text != "" {

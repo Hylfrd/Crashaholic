@@ -46,7 +46,14 @@ func (r *Runtime) ImportContestJSON(document string) (settings.Config, error) {
 			return r.Config, errors.New("已有平台题号关联，不能切换提交服务")
 		}
 	}
-	id, err := r.Config.ImportContest(strings.NewReader(document))
+	if len(r.active) != 0 {
+		return r.Config, errors.New("当前有会话在执行，请在本轮结束后导入 MCP 配置")
+	}
+	current, err := settings.Load(r.Config.Root)
+	if err != nil {
+		return r.Config, err
+	}
+	id, err := current.ImportContest(strings.NewReader(document))
 	if err != nil {
 		return r.Config, err
 	}

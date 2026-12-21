@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Autumn-27/artex/internal/contest"
@@ -104,59 +105,115 @@ func (r *Runtime) importBatch(ctx context.Context, a args, uploads map[string][]
 	if !r.live(server) {
 		return nil, errors.New("比赛未运行或来源已变更，请查看 project_status")
 	}
-	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
-	defer cancel()
 	c, err := r.openContest(ctx, server)
 	if err != nil {
 		return nil, err
 	}
 	defer c.Close()
-	results := make([]importResult, 0, len(ids))
-	var queued, pending, unchanged int
-	for _, id := range ids {
-		result := importResult{ExternalID: id, State: "failed"}
-		if ctx.Err() != nil || !r.live(server) {
-			result.Error = "已停止或超时，未导入"
-		} else {
-			entry, err := c.ReadMaterials(ctx, id, uploads)
-			result.Name = entry.Name
-			result.Attachments, result.Hints = len(entry.Attachments), len(entry.Hints)
-			var missing *contest.PendingMaterials
-			switch {
-			case errors.As(err, &missing):
-				if saveErr := r.saveDraft(ctx, server, entry, err.Error()); saveErr != nil {
-					err = saveErr
-				} else {
-					result.State = "pending"
-					pending++
-					r.progress("", entry.Name+" · 未派发 · "+err.Error())
-				}
-			case err == nil:
-				result.LocalID, result.Changed, err = r.importEntry(ctx, server, entry)
-				if err == nil {
-					if result.Changed {
-						result.State = "queued"
-						queued++
-					} else {
-						result.State = "unchanged"
-						unchanged++
-					}
-				}
-			}
-			if err != nil {
-				result.Error = err.Error()
-			}
-		}
-		if result.State == "failed" {
-			r.progress("", id+" · 导入失败 · "+result.Error)
-		}
-		results = append(results, result)
+	// Discover once before sharing the client. RPCs remain serialized on the
+	// MCP session; independent CDN reads do not hold the session lock.
+	if _, err = c.Discover(ctx); err != nil {
+		return nil, err
 	}
+	results := r.collectMaterials(ctx, server, ids, func(ctx context.Context, id string) (contest.Challenge, error) {
+		return c.ReadMaterials(ctx, id, uploads)
+	})
 	if len(ids) > 1 {
-		r.progress("", fmt.Sprintf("%d 题 · 入队 %d · 待补 %d · 未变 %d · 失败 %d", len(ids), queued, pending, unchanged, len(ids)-queued-pending-unchanged))
+		counts := map[string]int{}
+		for _, v := range results {
+			counts[v.State]++
+		}
+		detail := fmt.Sprintf("%d 题 · 入队 %d · 待补 %d", len(ids), counts["queued"], counts["pending"])
+		for _, item := range []struct{ state, label string }{{"unchanged", "未变"}, {"failed", "失败"}, {"skipped", "跳过"}} {
+			if n := counts[item.state]; n > 0 {
+				detail += fmt.Sprintf(" · %s %d", item.label, n)
+			}
+		}
+		r.progress("", detail)
 	}
 	return results, nil
 }
+
+type readMaterials func(context.Context, string) (contest.Challenge, error)
+
+// Limit concurrent file buffers and give each item its own budget when a
+// worker actually takes it. Output order follows the user's selection.
+func (r *Runtime) collectMaterials(ctx context.Context, server string, ids []string, read readMaterials) []importResult {
+	results := make([]importResult, len(ids))
+	jobs := make(chan int, len(ids))
+	for i := range ids {
+		jobs <- i
+	}
+	close(jobs)
+	var group sync.WaitGroup
+	for range min(len(ids), 3) {
+		group.Go(func() {
+			for i := range jobs {
+				if ctx.Err() != nil || !r.live(server) {
+					results[i] = importResult{ExternalID: ids[i], State: "skipped", Error: "项目已暂停、来源已变更或本轮已结束"}
+					continue
+				}
+				results[i] = r.collectOne(ctx, server, ids[i], read)
+			}
+		})
+	}
+	group.Wait()
+	return results
+}
+
+func (r *Runtime) collectOne(parent context.Context, server, id string, read readMaterials) importResult {
+	result := importResult{ExternalID: id, State: "failed"}
+	ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
+	defer cancel()
+	entry, err := read(ctx, id)
+	result.Name = entry.Name
+	result.Attachments, result.Hints = len(entry.Attachments), len(entry.Hints)
+	var missing *contest.PendingMaterials
+	switch {
+	case parent.Err() != nil || !r.live(server):
+		result.State = "skipped"
+		err = errors.New("项目已暂停、来源已变更或本轮已结束")
+	case errors.As(err, &missing):
+		if e := r.saveDraft(parent, server, entry, err.Error()); e != nil {
+			err = e
+		} else {
+			result.State = "pending"
+			r.progress("", entry.Name+" · 未派发 · "+err.Error())
+		}
+	case errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded):
+		err = errors.New("单题材料读取超时")
+		if entry.Name != "" && entry.ID == id {
+			// A cancelled scan may contain only the first few file entries.
+			entry.Manifest.Known = false
+			if e := r.saveDraft(parent, server, entry, err.Error()); e != nil {
+				err = e
+			} else {
+				result.State = "pending"
+				r.progress("", entry.Name+" · 未派发 · "+err.Error())
+			}
+		}
+	case err == nil:
+		result.LocalID, result.Changed, err = r.importEntry(ctx, server, entry)
+		if err == nil {
+			result.State = "unchanged"
+			if result.Changed {
+				result.State = "queued"
+			}
+		}
+	}
+	if err != nil {
+		result.Error = err.Error()
+	}
+	if result.State == "failed" {
+		label := entry.Name
+		if label == "" {
+			label = id
+		}
+		r.progress("", label+" · 导入失败 · "+result.Error)
+	}
+	return result
+}
+
 func (r *Runtime) importEntry(ctx context.Context, server string, v contest.Challenge) (string, bool, error) {
 	if ctx.Err() != nil {
 		return "", false, ctx.Err()

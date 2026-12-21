@@ -343,7 +343,7 @@ func (a *app) submit() {
 	switch a.form {
 	case "chat":
 		_, s := a.current()
-		if isContestDocument(value) {
+		if a.contestDraft() {
 			if s.Role != "main" || len(a.compose.files) != 0 {
 				a.note = "请在项目的 Main 中单独粘贴 MCP 配置"
 				return
@@ -361,7 +361,7 @@ func (a *app) submit() {
 			a.cfg = cfg
 			a.backend.cfg = cfg
 			a.refresh()
-			a.note = "项目 MCP 已保存，按 S 查看配置"
+			a.note = contestSaved(cfg, a.board.Options.Server, true)
 			break
 		}
 		if _, e := a.cfg.WithSessionModel(s.Role, s.Override).Model(s.Role); e != nil {

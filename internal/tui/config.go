@@ -103,7 +103,7 @@ func (a *app) configView() {
 		} else if p.page == providerPage {
 			a.put(x, y, w, "按 N 添加提供商 · 预设或自定义模型 API", mint, ground, true)
 		} else if p.page == 3 {
-			a.put(x, y, w, "按 N 添加 MCP 服务", text, ground, false)
+			a.put(x, y, w, "直接粘贴比赛 MCP JSON，或按 N 添加服务", text, ground, false)
 		}
 		y += 1
 		a.rule(x, y, w)
@@ -150,6 +150,9 @@ func (a *app) configView() {
 	if p.page == 2 {
 		footer = "[ ] 切换模型    Enter 编辑    D 删除    Esc 返回提供商"
 	}
+	if p.page == 3 {
+		footer = "← → 切页   Enter 编辑   N 新增   粘贴 JSON 导入   Esc 返回"
+	}
 	if p.page == 1 {
 		footer = "← → 切页   ↑ ↓ 选择   Tab 切换左右栏   Enter 编辑   Esc 返回"
 	}
@@ -171,7 +174,9 @@ func (a *app) configDialog(x, w int) {
 	a.fill(x, y, w, height, panel)
 	a.put(x, y, w, strings.Repeat("━", w), brand, panel, false)
 	a.put(x+3, y+2, w-6, f.label, mint, panel, true)
-	if f.secret {
+	if p := &a.prefs; p.page == 3 && isContestDocument(string(a.draft.text)) {
+		a.put(x+3, y+4, w-6, "已收到 MCP 配置 · 内容已隐藏", white, panel, false)
+	} else if f.secret {
 		a.put(x+3, y+4, w-6, strings.Repeat("•", min(w-6, len(a.draft.text))), white, panel, false)
 	} else {
 		a.input(x+3, y+4, w-6)
@@ -185,8 +190,21 @@ func (a *app) configDialog(x, w int) {
 func (a *app) configKey(e *tcell.EventKey) {
 	p := &a.prefs
 	k, r := e.Key(), e.Rune()
+	if a.contestPasteTarget() && !a.pasted {
+		if a.compose.cancel != nil {
+			if k == tcell.KeyEscape {
+				a.resetComposer()
+				a.note = "已取消读取剪贴板"
+			}
+			return
+		}
+		if k == tcell.KeyCtrlV || k == tcell.KeyCtrlG {
+			a.clipboard()
+			return
+		}
+	}
 	if p.pending != nil || p.checking != nil {
-		if k == tcell.KeyEscape {
+		if !a.pasted && (k == tcell.KeyEscape || k == tcell.KeyCtrlC) {
 			p.cancel()
 			p.pending = nil
 			p.checking = nil
@@ -196,6 +214,10 @@ func (a *app) configKey(e *tcell.EventKey) {
 		return
 	}
 	if a.pasted {
+		if a.contestPasteTarget() {
+			a.pasteKey(e)
+			return
+		}
 		if p.edit != nil && len(p.edit.options) == 0 && (k == tcell.KeyRune || k == tcell.KeyTab || k == tcell.KeyEnter) {
 			a.draft.edit(e, true)
 		}
@@ -215,6 +237,14 @@ func (a *app) configKey(e *tcell.EventKey) {
 			a.draft = editor{}
 		case k == tcell.KeyEnter:
 			v := strings.TrimSpace(string(a.draft.text))
+			if p.page == 3 && (isContestDocument(v) || p.adding && strings.HasPrefix(v, "{")) {
+				if !p.adding {
+					a.note = "请按 Esc 返回比赛 MCP 页，直接粘贴完整配置"
+					return
+				}
+				a.importContest(v)
+				return
+			}
 			if len(f.options) > 0 && len(p.matches()) == 0 {
 				a.note = "没有匹配项"
 				return
@@ -310,7 +340,7 @@ func (a *app) configKey(e *tcell.EventKey) {
 		return
 	case k == tcell.KeyEnter && p.row < len(fields) && (fields[p.row].set != nil || fields[p.row].submit != nil):
 		p.edit = &fields[p.row]
-	case r == 'n' && p.page == 3:
+	case (r == 'n' || r == 'N') && p.page == 3:
 		f := p.newEntry()
 		p.edit = &f
 		p.adding = true
@@ -330,7 +360,7 @@ func (a *app) configKey(e *tcell.EventKey) {
 }
 
 func (a *app) configMouse(e *tcell.EventMouse) {
-	if a.prefs.pending != nil || a.prefs.checking != nil || a.prefs.edit != nil && len(a.prefs.edit.options) == 0 {
+	if a.prefs.pending != nil || a.prefs.checking != nil || a.compose.cancel != nil || a.prefs.edit != nil && len(a.prefs.edit.options) == 0 {
 		return
 	}
 	x, y := e.Position()

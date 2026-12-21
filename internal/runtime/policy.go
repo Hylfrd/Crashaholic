@@ -7,6 +7,7 @@ import (
 	_ "time/tzdata"
 
 	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/internal/settings"
 )
 
 type Options struct {
@@ -76,8 +77,23 @@ func (r *Runtime) SaveOptions(before, after Options) error {
 	if (after.Start != 0 || after.End != 0) && (after.Start <= 0 || after.End <= after.Start) {
 		return errors.New("请填写完整赛程，结束时间须晚于开始时间")
 	}
+	// A user may register a new service while this manual project is open.
+	// Refresh only the MCP catalog on explicit binding, not the run switch.
+	servers := r.Config.Servers
+	if r.managed && after.Server != "" && before.Server != after.Server {
+		if len(r.active) > 0 {
+			return errors.New("请在当前会话结束后切换比赛 MCP")
+		}
+		latest, e := settings.Load(r.Config.Root)
+		if e != nil {
+			return e
+		}
+		if _, ok := latest.Servers[after.Server]; ok {
+			servers = latest.Servers
+		}
+	}
 	if after.Server != "" {
-		if _, ok := r.Config.Servers[after.Server]; !ok {
+		if _, ok := servers[after.Server]; !ok {
 			return errors.New("请选择有效的 MCP 服务")
 		}
 	}
@@ -122,6 +138,9 @@ func (r *Runtime) SaveOptions(before, after Options) error {
 	}
 	if err = tx.Commit(); err != nil {
 		return err
+	}
+	if r.managed && after.Server != "" && before.Server != after.Server {
+		r.Config.Servers = servers
 	}
 	r.paused = after.Paused
 	r.syncSchedule(after)

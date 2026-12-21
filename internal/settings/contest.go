@@ -1,66 +1,175 @@
 package settings
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/url"
 	"reflect"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/Autumn-27/artex/internal/contest"
 )
 
-// ImportContest reads a single HTTP MCP definition directly from stdin. Secrets
-// stay out of mcp.toml and are bound to the URL used during registration.
-func (c Config) ImportContest(in io.Reader) (string, error) {
-	var spec struct {
-		MCPServers map[string]struct {
-			Type, URL string
-			Headers   map[string]string
+type contestDefinition struct {
+	Type    string            `json:"type"`
+	URL     string            `json:"url"`
+	Headers map[string]string `json:"headers"`
+}
+
+// ValidContestEndpoint permits plaintext HTTP only on loopback. Endpoints never contain
+// credentials or a query string because mcp.toml is not a secret store.
+func ValidContestEndpoint(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" || u.User != nil || u.Opaque != "" || strings.ContainsAny(raw, "?#\\ \t\r\n") || strings.HasSuffix(u.Host, ":") {
+		return false
+	}
+	if p := u.Port(); p != "" {
+		port, err := strconv.ParseUint(p, 10, 16)
+		if err != nil || port == 0 {
+			return false
 		}
 	}
+	return u.Scheme == "https" || u.Scheme == "http" && (strings.EqualFold(u.Hostname(), "localhost") || net.ParseIP(u.Hostname()).IsLoopback())
+}
+
+var contestPlaceholder = regexp.MustCompile(`(?i)^(?:token|access[_-]?token|api[_-]?key|placeholder|replace[_-]?me|change[_-]?me|(?:your|replace[_-]with|insert|put)[_-](?:[a-z0-9_-]+[_-])?(?:token|key|secret)(?:[_-]here)?|[.*x]{3,})$`)
+var contestVariable = regexp.MustCompile(`^[A-Z][A-Z0-9_]*_(?:TOKEN|KEY|SECRET)$`)
+
+// A pasted template is not a request to read this process's environment.
+// A missing key is acceptable on import; a manual edit must be explicit.
+func contestToken(value string, template bool) (string, error) {
+	invalid := errors.New("请输入有效的 Bearer Token")
+	if strings.ContainsAny(value, "\r\n\x00") {
+		return "", invalid
+	}
+	token := strings.TrimSpace(value)
+	if len(token) >= 7 && strings.EqualFold(token[:6], "Bearer") && (token[6] == ' ' || token[6] == '\t') {
+		token = strings.TrimSpace(token[7:])
+	}
+	if token == "" || strings.EqualFold(token, "Bearer") || strings.HasPrefix(token, contestOAuthPrefix) {
+		return "", invalid
+	}
+	if contestPlaceholder.MatchString(token) || contestVariable.MatchString(token) || strings.ContainsAny(token, "$<>{}[]%*") || strings.EqualFold(token, "REDACTED") {
+		if template {
+			return "", nil
+		}
+		return "", invalid
+	}
+	if !validAPIKey(token) || strings.ContainsAny(token, " ,") {
+		return "", invalid
+	}
+	return token, nil
+}
+
+func (c Config) ImportContest(in io.Reader) (string, error) {
+	var spec struct {
+		MCPServers map[string]contestDefinition `json:"mcpServers"`
+	}
 	data, err := io.ReadAll(io.LimitReader(in, 1<<20))
-	if err != nil || len(data) >= 1<<20 || json.Unmarshal(data, &spec) != nil || len(spec.MCPServers) != 1 {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err != nil || len(data) >= 1<<20 || dec.Decode(&spec) != nil || dec.Decode(new(any)) != io.EOF || len(spec.MCPServers) != 1 {
 		return "", errors.New("请提供一个 HTTP MCP 服务的 JSON 配置")
 	}
 	for id, s := range spec.MCPServers {
-		u, e := url.Parse(s.URL)
-		if !contestName.MatchString(id) || s.Type != "http" || e != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-			return "", errors.New("请检查服务名及 HTTPS 地址")
+		switch strings.ToLower(s.Type) {
+		case "", "http", "streamable-http", "streamablehttp":
+		default:
+			return "", errors.New("仅支持 HTTP MCP 配置")
 		}
-		if old, found := c.Servers[id]; found && (old.URL != s.URL || old.Command != "") {
+		if !contestName.MatchString(id) || !ValidContestEndpoint(s.URL) {
+			return "", errors.New("请检查服务名及 HTTPS 地址（本机可用 HTTP）")
+		}
+		old, exists := c.Servers[id]
+		if exists && (old.URL != s.URL || old.Command != "") {
 			return "", errors.New("已有同名 MCP 服务使用其他地址")
 		}
-		token := strings.TrimSpace(s.Headers["Authorization"])
-		if len(token) >= 7 && strings.EqualFold(token[:7], "Bearer ") {
-			token = strings.TrimSpace(token[7:])
-		}
-		if token == "TOKEN" && len(s.Headers) == 1 && c.Servers[id].URL == s.URL {
-			if key, err := ReadCredential(c.Root, contestKeyID(id), "contest|"+s.URL); err == nil && key != "" {
-				return id, nil
+		var token string
+		for key, value := range s.Headers {
+			if len(s.Headers) != 1 || !strings.EqualFold(key, "Authorization") {
+				return "", errors.New("仅支持 Authorization: Bearer 请求头")
+			}
+			if token, err = contestToken(value, true); err != nil {
+				return "", err
 			}
 		}
-		if len(s.Headers) > 1 || !validAPIKey(token) || token == "TOKEN" {
-			return "", errors.New("请提供有效的 Authorization 凭据")
+		lock := grantLock(c.Root, id)
+		lock.Lock()
+		defer lock.Unlock()
+		saved, err := storedContestKey(c.Root, id, s.URL)
+		if err != nil {
+			return "", err
 		}
-		if e = SaveCredential(c.Root, contestKeyID(id), "contest|"+s.URL, token); e != nil {
-			return "", e
+		server := old
+		server.URL = s.URL
+		server.TokenEnv = ""
+		// Import can provision a new credential, not rotate an existing one.
+		// Explicit replacement or clearing is reserved for SetContestToken.
+		var change *string
+		if saved == "" && token != "" {
+			change = &token
 		}
-		_, e = Update(c, "mcp", func(next *Config) error {
-			server := next.Servers[id]
-			server.URL = s.URL
-			server.TokenEnv = ""
+		if _, err = c.saveContest(id, server, change); err != nil {
+			return "", err
+		}
+		return id, nil
+	}
+	return "", errors.New("未提供 MCP 服务")
+}
+
+// Validate the current configuration before changing the private credential.
+// On a failed key write, revert only our own edit using the same stale check.
+func (c Config) saveContest(id string, server contest.Config, change *string) (Config, error) {
+	previous, exists := c.Servers[id]
+	changed := !exists || !reflect.DeepEqual(server, previous)
+	var updated Config
+	var err error
+	if changed {
+		updated, err = Update(c, "mcp", func(next *Config) error {
 			next.Servers[id] = server
 			return nil
 		})
-		return id, e
+	} else {
+		// Re-import and token-only edits must not rewrite the public file.
+		updated, err = Load(c.Root)
+		if err == nil && !reflect.DeepEqual(updated.Servers[id], server) {
+			return c, errors.New("MCP 配置已更改，请重新加载")
+		}
 	}
-	return "", errors.New("未提供 MCP 服务")
+	if err != nil {
+		return c, err
+	}
+	if change == nil {
+		return updated, nil
+	}
+	if *change == "" {
+		err = DeleteCredential(c.Root, contestKeyID(id))
+	} else {
+		err = SaveCredential(c.Root, contestKeyID(id), "contest|"+server.URL, *change)
+	}
+	if err == nil {
+		return updated, nil
+	}
+	if !changed {
+		return c, err
+	}
+	_, undoErr := Update(updated, "mcp", func(next *Config) error {
+		if exists {
+			next.Servers[id] = previous
+		} else {
+			delete(next.Servers, id)
+		}
+		return nil
+	})
+	return c, errors.Join(err, undoErr)
 }
 
 // Preserve existing private files. Older TUI profiles also allow uppercase
@@ -76,12 +185,23 @@ func contestKeyID(id string) string {
 }
 
 func (c Config) HasContestToken(id string) (bool, error) {
+	method, err := c.ContestAuthMethod(id)
+	return method != "", err
+}
+
+func (c Config) ContestAuthMethod(id string) (string, error) {
 	srv, ok := c.Servers[id]
 	if !ok || srv.URL == "" {
-		return false, errors.New("请先设置 MCP 地址")
+		return "", errors.New("请先设置 MCP 地址")
 	}
-	token, err := ReadCredential(c.Root, contestKeyID(id), "contest|"+srv.URL)
-	return token != "", err
+	token, err := storedContestKey(c.Root, id, srv.URL)
+	if err != nil || token == "" {
+		return "", err
+	}
+	if strings.HasPrefix(token, contestOAuthPrefix) {
+		return "OAuth", nil
+	}
+	return "Token", nil
 }
 
 func (c Config) SetContestToken(id, value string) (Config, error) {
@@ -89,37 +209,20 @@ func (c Config) SetContestToken(id, value string) (Config, error) {
 	if !ok || srv.URL == "" || srv.Command != "" {
 		return c, errors.New("请先设置 MCP 地址")
 	}
-	value = strings.TrimSpace(value)
-	clearToken := value == ""
-	if len(value) >= 7 && strings.EqualFold(value[:7], "Bearer ") {
-		value = strings.TrimSpace(value[7:])
-	}
-	if !clearToken && (!validAPIKey(value) || strings.Contains(value, " ") || strings.EqualFold(value, "Bearer")) {
-		return c, errors.New("请输入有效的 Token")
-	}
-	current, err := Load(c.Root)
-	if err != nil {
-		return c, err
-	}
-	if !reflect.DeepEqual(current.Servers[id], srv) {
-		return c, errors.New("MCP 配置已更改，请重新加载")
-	}
-	if clearToken {
-		err = DeleteCredential(c.Root, contestKeyID(id))
+	if strings.TrimSpace(value) != "" {
+		var err error
+		value, err = contestToken(value, false)
+		if err != nil {
+			return c, err
+		}
 	} else {
-		err = SaveCredential(c.Root, contestKeyID(id), "contest|"+srv.URL, value)
+		value = ""
 	}
-	if err != nil {
-		return c, err
-	}
-	if srv.TokenEnv == "" {
-		return current, nil
-	}
-	return Update(current, "mcp", func(next *Config) error {
-		srv.TokenEnv = ""
-		next.Servers[id] = srv
-		return nil
-	})
+	srv.TokenEnv = ""
+	lock := grantLock(c.Root, id)
+	lock.Lock()
+	defer lock.Unlock()
+	return c.saveContest(id, srv, &value)
 }
 
 func (c Config) OpenContest(ctx context.Context, id string) (*contest.Client, error) {
@@ -136,9 +239,9 @@ func (c Config) OpenContest(ctx context.Context, id string) (*contest.Client, er
 	var key string
 	if c.Root != "" {
 		var err error
-		key, err = ReadCredential(c.Root, contestKeyID(id), "contest|"+server.URL)
+		key, err = readContestKey(ctx, c.Root, id, server.URL)
 		if err != nil {
-			return nil, errors.New("比赛 Token 与地址不匹配或无法读取，请重新设置")
+			return nil, err
 		}
 	}
 	return contest.OpenWithToken(ctx, server, key)
