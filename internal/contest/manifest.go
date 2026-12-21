@@ -33,7 +33,10 @@ func (m Manifest) Missing() []string {
 			out = append(out, f.Name+"："+f.Reason)
 		}
 	}
-	if m.Environment == "pending" {
+	switch m.Environment {
+	case "reported":
+		out = append(out, "平台报告环境已运行，尚未确认会话收到环境信息")
+	case "pending":
 		out = append(out, "环境未就绪或缺少可用信息")
 	}
 	return out
@@ -73,14 +76,9 @@ func environment(parts []map[string]any) string {
 				return "pending"
 			}
 		}
-		if rows, ok := current["endpoints"].([]any); ok {
-			for _, row := range rows {
-				ep, _ := row.(map[string]any)
-				if field(ep, "url") != "" || (field(ep, "host") != "" && field(ep, "external_port", "port") != "") {
-					return "ready"
-				}
-			}
-		}
+		// A status receipt (even one containing endpoints) is not a
+		// delivery receipt. Do not release a task on this evidence alone.
+		return "reported"
 	}
 	return "pending"
 }
