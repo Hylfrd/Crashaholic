@@ -109,7 +109,7 @@ func (b *backend) snapshot() (board, error) {
 		c := item["challenge"].(project.Challenge)
 		f := flags[c.ID]
 		reviewable := false
-		if f.Status == "UNKNOWN" && info.Mode == "auto" {
+		if f.Status == "UNKNOWN" {
 			rec, ok := contest.ReviewableReceipt(f.Receipt)
 			reviewable = ok && rec.ReviewedBy == ""
 		}
@@ -158,7 +158,9 @@ SELECT queued_ms AS ts, id, 0 AS pos,
       WHEN session_id GLOB 'solver-*' OR session_id GLOB 'command-*' THEN '输入'
       ELSE '你' END AS label, message AS body, status AS detail FROM recent
 UNION ALL SELECT finished_ms,id,1,CASE WHEN status='completed' THEN ? ELSE '系统' END,
- CASE WHEN result='' THEN status ELSE result END, '' FROM recent WHERE finished_ms IS NOT NULL
+ CASE WHEN status='interrupted' AND (result='' OR instr(lower(result),'context canceled')>0) THEN '上次运行中断，未重放原请求。'
+      WHEN status='cancelled' AND (result='' OR instr(lower(result),'context canceled')>0) THEN '本轮已取消，详情见题目状态。'
+      WHEN result='' THEN status ELSE result END, '' FROM recent WHERE finished_ms IS NOT NULL
 UNION ALL SELECT created_ms,id,2,kind,name,detail FROM inbox
 ORDER BY ts,id,pos`
 

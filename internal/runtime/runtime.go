@@ -52,9 +52,10 @@ CREATE TABLE IF NOT EXISTS turns(
  status TEXT NOT NULL DEFAULT 'queued', result TEXT NOT NULL DEFAULT '', queued_ms INTEGER NOT NULL,
  started_ms INTEGER, finished_ms INTEGER, request_key TEXT UNIQUE);
 CREATE INDEX IF NOT EXISTS pending ON turns(status,id);
-UPDATE turns SET status='interrupted',finished_ms=unixepoch()*1000 WHERE status='running';
+UPDATE turns SET status='interrupted',result='上次运行中断，未重放原请求。',finished_ms=unixepoch()*1000 WHERE status='running';
 CREATE TABLE IF NOT EXISTS usage(challenge_id TEXT PRIMARY KEY, calls INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS session_models(session_id TEXT PRIMARY KEY REFERENCES sessions(id),profile TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS platform_targets(challenge_id TEXT PRIMARY KEY REFERENCES challenges(id),server TEXT NOT NULL,external_id TEXT NOT NULL,UNIQUE(server,external_id));
 `
 
 func Open(parent context.Context, p *project.Project, c settings.Config, run Runner) (*Runtime, error) {
@@ -264,7 +265,7 @@ func (r *Runtime) Stop(id string) error {
 		return errors.New("missing session id")
 	}
 	r.stopJobs("", id)
-	_, err := r.P.DB.Exec("UPDATE turns SET status='cancelled',finished_ms=? WHERE session_id=? AND status='queued'", time.Now().UnixMilli(), id)
+	_, err := r.P.DB.Exec("UPDATE turns SET status='cancelled',result='会话已停止，排队消息未执行。',finished_ms=? WHERE session_id=? AND status='queued'", time.Now().UnixMilli(), id)
 	return err
 }
 func (r *Runtime) Refresh(id string) (project.Session, error) {
@@ -350,6 +351,12 @@ func (r *Runtime) dispatch() error {
 			if e != nil {
 				return e
 			}
+			// Once a manual answer is delivered the research jobs are gated,
+			// but follow-up messages (including requests from Writeup) still
+			// belong to their recipient. Do not resume old work assignments.
+			if state.Verdict == "DELIVERED" && (strings.HasPrefix(q.key, "user:") || strings.HasPrefix(q.key, "upload:") || strings.HasPrefix(q.msg, "[会话消息，来源 ")) && s.Role != "writeup" {
+				state.Verdict = ""
+			}
 			if (!o.Writeups && s.Role == "writeup") || !r.available(s, state) {
 				continue
 			}
@@ -414,12 +421,23 @@ func (r *Runtime) execute(ctx context.Context, s project.Session, cfg agent.Conf
 	}()
 	if ctx.Err() != nil {
 		status = "cancelled"
+		result = "本轮已停止。"
 		if r.ctx.Err() != nil {
 			status = "interrupted"
+			result = "项目已关闭，本轮中断。未重放原请求。"
 		} else if errors.Is(context.Cause(ctx), agent.AbortPausedByUser) {
 			status = "paused"
+			result = "项目或本题已暂停。"
 		} else if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			status = "timed_out"
+			result = "本轮达到会话时间上限。"
+		} else if st, e := r.control(s.ChallengeID); e == nil {
+			switch st.Reason {
+			case "complete":
+				result = "本题已通过，结束本轮。"
+			case "stopped":
+				result = "本题已停止。"
+			}
 		}
 	}
 	if cfg.APIKey != "" {

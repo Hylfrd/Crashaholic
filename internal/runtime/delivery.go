@@ -58,7 +58,46 @@ func (r *Runtime) team(id string) ([]SessionState, error) {
 		}
 		out = append(out, st)
 	}
-	return out, rows.Err()
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, err
+	}
+	if id == "" {
+		return out, nil
+	}
+	control, err := r.control(id)
+	if err != nil {
+		return nil, err
+	}
+	opts, err := r.Options()
+	if err != nil {
+		return nil, err
+	}
+	for i := range out {
+		st := &out[i]
+		if st.State == "cancelled" && control.Reason == "needs_human" {
+			st.State = "blocked"
+		}
+		if st.State != "queued" {
+			continue
+		}
+		switch {
+		case opts.Paused || control.Paused:
+			st.State = "paused"
+		case !opts.InWindow(r.P.Info.Mode):
+			st.State = "outside_window"
+		case control.Reason == "needs_human":
+			st.State = "blocked"
+		case control.Reason == "stopped":
+			st.State = "cancelled"
+		case st.Role == "writeup" && !opts.Writeups:
+			st.State = "wp_disabled"
+		case st.Role != "writeup" && control.Verdict == "ACCEPTED":
+			st.State = "complete"
+		case st.Role != "writeup" && control.waiting() && control.Verdict != "DELIVERED":
+			st.State = "waiting_verdict"
+		}
+	}
+	return out, nil
 }
 
 func (r *Runtime) Status() (map[string]any, error) {
@@ -108,7 +147,15 @@ func (r *Runtime) Status() (map[string]any, error) {
 		if state.Verdict == "REJECTED" {
 			wp = "invalidated"
 		}
-		items = append(items, map[string]any{"control": state, "challenge": c, "sessions": team, "writeup": path, "writeup_state": wp, "model_calls": calls})
+		item := map[string]any{"control": state, "challenge": c, "sessions": team, "writeup": path, "writeup_state": wp, "model_calls": calls}
+		if r.P.Info.Mode == "manual" && opts.Server != "" {
+			var external string
+			if err := r.P.DB.QueryRow("SELECT coalesce((SELECT external_id FROM platform_targets WHERE challenge_id=? AND server=?),'')", c.ID, opts.Server).Scan(&external); err != nil {
+				return nil, err
+			}
+			item["platform_target"] = external
+		}
+		items = append(items, item)
 	}
 	return map[string]any{"project": r.P.Info, "main": main, "options": opts, "in_window": opts.InWindow(r.P.Info.Mode), "manual_switch": r.P.Info.Mode == "auto" && opts.Unscheduled(), "challenges": items, "flags": flags}, nil
 }
@@ -198,7 +245,7 @@ func (r *Runtime) deliverLocal() error {
 		return nil
 	}
 	for _, f := range flags {
-		if r.P.Info.Mode == "auto" && f.Status == "UNKNOWN" {
+		if f.Status == "UNKNOWN" {
 			if err := r.requestReview(f); err != nil {
 				return err
 			}

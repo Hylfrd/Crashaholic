@@ -8,6 +8,7 @@ import (
 
 	"github.com/Autumn-27/artex/internal/contest"
 	"github.com/Autumn-27/artex/internal/project"
+	"github.com/Autumn-27/norma/tool"
 )
 
 type pendingReceipt struct {
@@ -72,12 +73,16 @@ func (r *Runtime) requestReview(f project.Flag) error {
 	return err
 }
 
+func (r *Runtime) receiptTool() tool.CoreTool {
+	return spec("review_receipt", "只复核本项目已提交但未识别的回执。list 查看原文；accepted/rejected 需 flag_id 和完整判定原文 evidence。unknown 保留未决，不重交。", []field{
+		choice("action", "list", "accepted", "rejected", "unknown"),
+		{name: "flag_id", optional: true}, {name: "evidence", optional: true},
+	}, r.reviewReceipt)
+}
+
 // Only Main receives this tool. It can interpret platform evidence, not
 // supply a flag, resubmit a request, or override an existing verdict.
 func (r *Runtime) reviewReceipt(a args) (any, error) {
-	if r.P.Info.Mode != "auto" {
-		return nil, errors.New("仅自动项目有平台回执")
-	}
 	flags, err := r.P.CurrentFlags()
 	if err != nil {
 		return nil, err

@@ -92,6 +92,15 @@ func (r *Runtime) SaveOptions(before, after Options) error {
 			return errors.New("已有赛题，不能更换比赛来源")
 		}
 	}
+	if r.P.Info.Mode == "manual" && before.Server != after.Server {
+		var bound bool
+		if err := r.P.DB.QueryRow("SELECT EXISTS(SELECT 1 FROM platform_targets)").Scan(&bound); err != nil {
+			return err
+		}
+		if bound {
+			return errors.New("已有平台题号关联，不能切换提交服务")
+		}
+	}
 	after.Paused = current.Paused
 	// Clearing a schedule or switching the source must not implicitly
 	// enable a manually controlled contest.
@@ -164,6 +173,15 @@ func (r *Runtime) ImportContestJSON(document string) (settings.Config, error) {
 	if r.P.Info.Mode == "auto" && o.Server != "" && input.MCPServers[o.Server] == nil {
 		return r.Config, errors.New("请先在项目设置中取消现有服务绑定")
 	}
+	if r.P.Info.Mode == "manual" && o.Server != "" && input.MCPServers[o.Server] == nil {
+		var bound bool
+		if err := r.P.DB.QueryRow("SELECT EXISTS(SELECT 1 FROM platform_targets)").Scan(&bound); err != nil {
+			return r.Config, err
+		}
+		if bound {
+			return r.Config, errors.New("已有平台题号关联，不能切换提交服务")
+		}
+	}
 	id, err := r.Config.ImportContest(strings.NewReader(document))
 	if err != nil {
 		return r.Config, err
@@ -228,14 +246,19 @@ func (r *Runtime) exchange() {
 		if e := r.deliverLocal(); e != nil {
 			r.P.Emit("delivery_error", "", "", e.Error())
 		}
-		if r.P.Info.Mode != "auto" || time.Now().Before(nextCheck) {
+		if time.Now().Before(nextCheck) {
 			continue
 		}
 		r.mu.Lock()
 		o, e := r.Options()
 		var hasItems bool
 		if e == nil && o.live() {
-			e = r.P.DB.QueryRow("SELECT EXISTS(SELECT 1 FROM challenges WHERE source=? AND external_id IS NOT NULL)", o.Server).Scan(&hasItems)
+			if r.P.Info.Mode == "manual" {
+				e = r.P.DB.QueryRow(`SELECT EXISTS(SELECT 1 FROM platform_targets p JOIN current_flags f ON p.challenge_id=f.challenge_id
+ WHERE p.server=? AND f.status IN ('DELIVERED','UNKNOWN'))`, o.Server).Scan(&hasItems)
+			} else {
+				e = r.P.DB.QueryRow("SELECT EXISTS(SELECT 1 FROM challenges WHERE source=? AND external_id!='')", o.Server).Scan(&hasItems)
+			}
 		}
 		if e != nil || !o.live() || !hasItems {
 			r.mu.Unlock()
@@ -268,7 +291,9 @@ func (r *Runtime) exchange() {
 			e = r.submitPending(ctx, client, d, o, due)
 		}
 		if e == nil && due {
-			e = r.refreshSelected(ctx, client, remote)
+			if r.P.Info.Mode == "auto" {
+				e = r.refreshSelected(ctx, client, remote)
+			}
 			nextSync = time.Now().Add(time.Duration(r.Config.Limits.Poll) * time.Second)
 		}
 		r.mu.Lock()
@@ -319,7 +344,8 @@ func (r *Runtime) submitPending(ctx context.Context, c *contest.Client, d contes
 		if accepted[f.ChallengeID] {
 			continue
 		}
-		if f.Status != "FOUND" && !(check && f.Status == "UNKNOWN") {
+		ready := f.Status == "FOUND" && r.P.Info.Mode == "auto" || f.Status == "DELIVERED" && r.P.Info.Mode == "manual"
+		if !ready && !(check && f.Status == "UNKNOWN") {
 			continue
 		}
 		if !r.live(o.Server) {
@@ -336,7 +362,14 @@ func (r *Runtime) submitPending(ctx context.Context, c *contest.Client, d contes
 		if e != nil {
 			return e
 		}
-		if ch.Source != o.Server || ch.ExternalID == "" {
+		if r.P.Info.Mode == "manual" {
+			if e = r.P.DB.QueryRow("SELECT coalesce((SELECT external_id FROM platform_targets WHERE challenge_id=? AND server=?),'')", ch.ID, o.Server).Scan(&ch.ExternalID); e != nil {
+				return e
+			}
+		} else if ch.Source != o.Server {
+			continue
+		}
+		if ch.ExternalID == "" {
 			continue
 		}
 		var receipt contest.Receipt

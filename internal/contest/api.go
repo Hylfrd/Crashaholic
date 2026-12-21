@@ -300,6 +300,35 @@ func (c *Client) attachments(ctx context.Context, d Discovery, id string, raw an
 	return out, nil
 }
 
+// VerifyTarget checks identity only. Binding a receipt must never download
+// files, replace a manual snapshot or infer a remote ID from a title.
+func (c *Client) VerifyTarget(ctx context.Context, id, name string) error {
+	d, err := c.bindings(ctx)
+	if err != nil {
+		return err
+	}
+	if _, ok := d.Mapping["submit"]; !ok {
+		return errors.New("当前服务未识别到提交接口")
+	}
+	payload, err := c.call(ctx, d, "detail", map[string]string{"id": id})
+	if err != nil {
+		return err
+	}
+	obj, ok := payload.(map[string]any)
+	if !ok {
+		return errors.New("平台题目详情格式无法核对")
+	}
+	for _, key := range []string{"data", "challenge"} {
+		if inner, ok := obj[key].(map[string]any); ok {
+			obj = inner
+		}
+	}
+	if field(obj, "id", "challenge_id", "problem_id", "task_id") != id || strings.TrimSpace(field(obj, "name", "title")) != strings.TrimSpace(name) {
+		return errors.New("平台题号或题名与本地不一致，未关联、未提交")
+	}
+	return nil
+}
+
 // ChallengeByID reads one explicitly chosen challenge. Never turn a catalog
 // listing into an implicit batch of local work.
 func (c *Client) ChallengeByID(ctx context.Context, id string) (Challenge, error) {

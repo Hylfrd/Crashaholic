@@ -99,8 +99,13 @@ func TestProjectMCPDynamicSchema(t *testing.T) {
 				if result.IsError || result.Flatten() != "saved" {
 					t.Fatal(result.Flatten())
 				}
+				result, err = tool.Call(t.Context(), json.RawMessage(`{ "title" : "test" }`), nil)
+				check(t, err)
+				if !result.IsError || !strings.Contains(result.Flatten(), "未重复发送") {
+					t.Fatal("duplicate mutation not suppressed", result.Flatten())
+				}
 				check(t, r.PauseFromUI(true))
-				result, err = tool.Call(t.Context(), json.RawMessage(`{"title":"test"}`), nil)
+				result, err = tool.Call(t.Context(), json.RawMessage(`{"title":"new"}`), nil)
 				check(t, err)
 				if !result.IsError {
 					t.Fatal("stale tool usable while paused")

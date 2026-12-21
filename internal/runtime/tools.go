@@ -87,6 +87,7 @@ func (r *Runtime) tools(s project.Session) []tool.CoreTool {
 			}),
 		}
 		if r.P.Info.Mode == "manual" {
+			out = append(out, r.receiptTool())
 			out = append(out, r.sourceTool(nil, ""), spec("add_hint", "向指定手动题目追加用户给出的提示并保留原材料。", fields("challenge_id", "hint"), func(a args) (any, error) {
 				return r.updateSource(a, nil)
 			}))

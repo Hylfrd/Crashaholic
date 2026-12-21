@@ -149,8 +149,10 @@ func (p *Project) SetFlagStatus(id, status, receipt string) error {
 	}
 	valid := false
 	switch status {
-	case "DELIVERED", "SUBMITTING":
+	case "DELIVERED":
 		valid = f.Status == "FOUND"
+	case "SUBMITTING":
+		valid = f.Status == "FOUND" || (p.Info.Mode == "manual" && f.Status == "DELIVERED")
 	case "ACCEPTED", "REJECTED":
 		valid = f.Status == "SUBMITTING" || f.Status == "DELIVERED" || f.Status == "UNKNOWN" || f.Status == "FOUND"
 	case "UNKNOWN":

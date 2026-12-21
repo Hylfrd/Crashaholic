@@ -220,12 +220,33 @@ func (r *Runtime) finished(s project.Session, q pendingTurn, status, result stri
 	if current.Version != s.Version {
 		return r.mainEvent("child_result", s, summary)
 	}
-	if status == "blocked" {
-		if e = r.halt(s.ChallengeID, "needs_human", summary); e != nil {
-			return e
+	// Blocked is the outcome of one turn, not a request to cancel siblings.
+	// A child reports to its parent below. Only an idle root can put the
+	// entire challenge on hold. Never call halt for missing input.
+	if status == "blocked" && (s.ParentID == r.P.Info.MainID || s.ParentID == "") {
+		res, err := r.P.DB.Exec(`UPDATE challenge_control SET reason='needs_human',detail=?
+ WHERE challenge_id=? AND reason='' AND NOT EXISTS(
+ SELECT 1 FROM turns t JOIN sessions s ON s.id=t.session_id
+ WHERE s.challenge_id=? AND s.version=? AND t.status IN ('running','queued'))`, summary, s.ChallengeID, s.ChallengeID, s.Version)
+		if err != nil {
+			return err
 		}
-		_, e = r.Send("main", summary+"\n请向用户说明原因和恢复条件。")
-		return e
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return r.mainEvent("child_result", s, summary)
+		}
+		if err = r.mainEvent("challenge_needs_human", s, summary); err != nil {
+			return err
+		}
+		main, err := r.P.Session(r.P.Info.MainID)
+		if err != nil {
+			return err
+		}
+		_, err = r.enqueue(main, summary+"\n请向用户说明原因和恢复条件。", fmt.Sprintf("report:%d", q.id))
+		return err
 	}
 	if s.ParentID == r.P.Info.MainID || s.ParentID == "" {
 		if status == "failed" || status == "timed_out" || status == "stalled" {

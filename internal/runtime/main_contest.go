@@ -39,10 +39,7 @@ func (r *Runtime) mainContestTools() []tool.CoreTool {
 		}
 	}
 	return []tool.CoreTool{
-		spec("review_receipt", "只复核当前项目已提交但未识别的回执。list 查看原文；accepted/rejected 需 flag_id 和原文中的完整判定依据 evidence；unknown 保留未决。不会发送或重交 Flag。", []field{
-			choice("action", "list", "accepted", "rejected", "unknown"),
-			{name: "flag_id", optional: true}, {name: "evidence", optional: true},
-		}, r.reviewReceipt),
+		r.receiptTool(),
 		ctxSpec("list_challenges", "直接读取比赛 MCP 题目列表，返回题号、题名、类别、难度和页数。可传空对象查询首页。暂停时可用，不导入、不派发。", filters, list("challenges")),
 		ctxSpec("list_categories", "读取比赛 MCP 题目分类目录，暂停时可用。", nil, list("categories")),
 		ctxSpec("list_contests", "读取比赛 MCP 比赛列表，暂停时可用。", nil, list("contests")),

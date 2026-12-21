@@ -117,7 +117,21 @@ func state(s string) (string, tcell.Color) {
 		return "失败", red
 	case "blocked":
 		return "待补充", gold
-	case "cancelled", "interrupted":
+	case "paused":
+		return "已暂停", gold
+	case "outside_window":
+		return "等待赛程", dim
+	case "wp_disabled":
+		return "报告关闭", dim
+	case "waiting_verdict":
+		return "等回执", gold
+	case "complete":
+		return "已通过", green
+	case "interrupted":
+		return "已中断", gold
+	case "timed_out":
+		return "已超时", gold
+	case "cancelled":
 		return "已停止", dim
 	case "idle", "":
 		return "待命", dim
