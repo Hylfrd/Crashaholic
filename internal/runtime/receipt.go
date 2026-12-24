@@ -15,6 +15,8 @@ type pendingReceipt struct {
 	FlagID          string `json:"flag_id"`
 	ChallengeID     string `json:"challenge_id"`
 	Feedback        string `json:"platform_feedback"`
+	Unresolved      string `json:"unresolved,omitempty"`
+	ObservationRef  string `json:"observation_ref,omitempty"`
 	PreviousVersion bool   `json:"previous_version"`
 }
 
@@ -69,13 +71,13 @@ func (r *Runtime) requestReview(f project.Flag) error {
 	if err != nil {
 		return err
 	}
-	msg := fmt.Sprintf("[回执复核] 题目 %s 的候选 %s 已尝试提交。用 review_receipt 的 list 查阅本笔最新平台数据并复核。若已处理，无需再次操作。", f.ChallengeID, f.ID)
+	msg := fmt.Sprintf("[回执复核] 题目 %s 的候选 %s 提交结果未明。用 review_receipt 的 list 核对平台反馈或原始回执；unresolved 是本地说明，不能作为判定证据。无明确平台判定时保留 unknown，不要重复提交。", f.ChallengeID, f.ID)
 	_, err = r.enqueue(main, msg, key)
 	return err
 }
 
 func (r *Runtime) receiptTool() tool.CoreTool {
-	return spec("review_receipt", "只复核本项目已提交但未识别的回执。list 查看原文；accepted/rejected 需 flag_id 和完整判定原文 evidence。unknown 保留未决，不重交。", []field{
+	return spec("review_receipt", "只复核本项目已提交但未识别的回执。list 查看摘要、observation_ref 和原文；必要时用 read_observation 读取完整返回。accepted/rejected 需 flag_id 和完整判定原文 evidence。unknown 保留未决，不重交。", []field{
 		choice("action", "list", "accepted", "rejected", "unknown"),
 		{name: "flag_id", optional: true}, {name: "evidence", optional: true},
 	}, r.reviewReceipt)
@@ -103,7 +105,7 @@ func (r *Runtime) reviewReceipt(a args) (any, error) {
 			if err := r.P.DB.QueryRow("SELECT NOT EXISTS(SELECT 1 FROM current_flags WHERE id=?)", f.ID).Scan(&previous); err != nil {
 				return nil, err
 			}
-			list = append(list, pendingReceipt{f.ID, f.ChallengeID, rec.Feedback, previous})
+			list = append(list, pendingReceipt{f.ID, f.ChallengeID, rec.Feedback, rec.Unresolved, rec.ObservationRef, previous})
 			continue
 		case "unknown":
 			if a["flag_id"] == "" {

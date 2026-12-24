@@ -3,7 +3,7 @@ package runtime
 import (
 	"context"
 	"encoding/json"
-	"slices"
+	"runtime"
 	"strings"
 	"time"
 
@@ -15,94 +15,139 @@ import (
 	"github.com/Autumn-27/norma/tool"
 )
 
-// This snapshot belongs to the open project, not to a model or a resumed transcript.
-type extensions struct {
-	packs        []settings.Bundle
-	availability map[string]settings.Availability
-}
-
 func (r *Runtime) attachExtensions(ctx context.Context, s project.Session, turn *agent.LocalTurn, key string) func() {
+	if s.Role == "main" {
+		return func() {}
+	}
 	var cleanup []func()
 	reg := skill.NewRegistry()
-	var guides []skill.Skill
-	var services []string
-	var deferred []tool.CoreTool
 	var hints []string
-	hasShell := slices.ContainsFunc(turn.Tools, func(t tool.CoreTool) bool { return t.Name() == "bash" })
+	var deferred []tool.CoreTool
+	cfg := r.Config
+	// A managed project stays open across terminal sessions. Take one
+	// consistent snapshot of tool paths and registrations for the whole turn.
+	if r.managed {
+		fresh, err := settings.LoadTools(cfg.Root)
+		if err != nil {
+			r.mainEvent("tool_unavailable", s, err.Error())
+			cfg.Tools.List = nil
+			cfg.Tools.Manuals = nil
+		} else {
+			cfg.Tools = fresh
+		}
+	}
+	turn.Tools = append(turn.Tools, r.jobTools(s, cfg.Tools)...)
 	names := map[string]bool{}
 	for _, t := range turn.Tools {
 		names[t.Name()] = true
 	}
-	if s.Role == "main" {
-		added, close := r.projectTools(ctx, s, turn, key, names)
-		deferred = append(deferred, added...)
-		if close != nil {
-			cleanup = append(cleanup, close)
+	for _, file := range cfg.Tools.Manuals {
+		if g, err := cfg.ReadGuide(file); err == nil {
+			reg.Add(g)
+		} else {
+			r.mainEvent("tool_unavailable", s, err.Error())
 		}
 	}
-	for _, p := range r.ext.packs {
-		for _, e := range p.Entries {
-			if e.Disabled || e.Problem != "" {
+	manuals := reg.Tool().Prompt()
+	for _, v := range cfg.Tools.List {
+		if err := v.Validate(); err != nil {
+			r.mainEvent("tool_unavailable", s, v.Name+" · "+err.Error())
+			continue
+		}
+		var entry string
+		switch v.Kind {
+		case "CLI":
+			if runtime.GOOS != "linux" {
 				continue
 			}
-			switch {
-			case e.Skill != nil:
-				reg.Add(*e.Skill)
-			case e.Capability != nil && hasShell:
-				if f := r.ext.availability[e.Key].Found; len(f) > 0 {
-					hints = append(hints, e.Guide.Name+" · "+e.Description+" ("+strings.Join(f, ", ")+")")
-					guides = append(guides, *e.Guide)
-				}
-			case e.Server != nil:
-				endpoints, close, err := toolmcp.Open(ctx, *e.Server, s.WorkDir)
-				if err != nil {
-					r.mainEvent("tool_unavailable", s, e.Name+" · "+err.Error())
+			paths := []string{cfg.Tools.Command(v.Path)}
+			for _, path := range v.Members {
+				paths = append(paths, cfg.Tools.Command(path))
+			}
+			entry = strings.Join(paths, ", ")
+		case "Python":
+			if runtime.GOOS != "linux" {
+				continue
+			}
+			entry = cfg.Tools.Interpreter(v) + " · import " + v.Path
+		case "MCP":
+			server := v.Server()
+			if server.Command != "" {
+				server.Command = cfg.Tools.Command(server.Command)
+			}
+			endpoints, close, err := toolmcp.Open(ctx, server, s.WorkDir)
+			if err != nil {
+				r.mainEvent("tool_unavailable", s, v.Name+" · "+err.Error())
+				continue
+			}
+			cleanup = append(cleanup, close)
+			entry = "MCP: " + v.Name
+			for _, t := range endpoints {
+				if names[t.Name()] {
+					r.mainEvent("tool_unavailable", s, "重复工具名 "+t.Name())
 					continue
 				}
-				cleanup = append(cleanup, close)
-				var bindings []string
-				for i, t := range endpoints {
-					if names[t.Name()] {
-						r.mainEvent("tool_unavailable", s, "重复工具名 "+t.Name())
-						continue
-					}
-					names[t.Name()] = true
-					if g, ok := e.MethodGuides[e.Server.Allow[i]]; ok {
-						guides = append(guides, g)
-						bindings = append(bindings, e.Server.Allow[i]+"="+g.Name)
-					}
-					observed := &externalTool{CoreTool: t, record: func(method string, ok bool, elapsed time.Duration) {
-						r.mainEvent("tool_mcp", s, marshal(map[string]any{"name": method, "ok": ok, "elapsed_ms": elapsed.Milliseconds()}))
-					}}
-					if e.Server.Exposure == "direct" {
-						turn.Tools = append(turn.Tools, observed)
-					} else {
-						deferred = append(deferred, observed)
-					}
+				names[t.Name()] = true
+				observed := &externalTool{CoreTool: t, record: func(method string, ok bool, elapsed time.Duration) {
+					r.mainEvent("tool_mcp", s, marshal(map[string]any{"name": method, "ok": ok, "elapsed_ms": elapsed.Milliseconds()}))
+				}}
+				if server.Exposure == "direct" {
+					turn.Tools = append(turn.Tools, observed)
+				} else {
+					deferred = append(deferred, observed)
 				}
-				guides = append(guides, *e.Guide)
-				services = append(services, e.Name+" → "+e.Guide.Name+"  "+strings.Join(bindings, ", "))
 			}
 		}
+		hint := v.Name + " · " + entry
+		summary := v.Summary
+		if v.Guide != "" {
+			g, err := cfg.ReadGuide(v.Guide)
+			if err != nil {
+				r.mainEvent("tool_unavailable", s, v.Name+" · "+err.Error())
+			} else if _, exists := reg.Get(g.Name); exists {
+				r.mainEvent("tool_unavailable", s, "重复 Skill "+g.Name)
+			} else {
+				// Keep a guide portable when the VM interpreter or wrapper changes.
+				g.Instructions = strings.NewReplacer(
+					"{{entry}}", cfg.Tools.Command(v.Path),
+					"{{python}}", cfg.Tools.Interpreter(v),
+				).Replace(g.Instructions)
+				reg.Add(g)
+				hint += " · Skill=" + g.Name
+				if summary == "" {
+					summary = g.Description
+				}
+			}
+		}
+		if summary != "" {
+			hint += " · " + summary
+		}
+		hints = append(hints, hint)
 	}
-	if len(guides) > 0 {
-		turn.Prompt += "\n工具教学：遇到匹配的工具时，用 Skill 的 name 加载对应教学，再按实际入口和参数调用。同一会话已加载的教学可复用。"
+	if runtime.GOOS == "linux" && len(cfg.Tools.Environment) > 0 {
+		var paths []string
+		for _, name := range settings.RuntimeCommands {
+			if path := cfg.Tools.Environment[name]; path != "" {
+				paths = append(paths, name+"="+path)
+			}
+		}
+		turn.Prompt += "\n全局环境入口：" + strings.Join(paths, "，")
 	}
 	if len(hints) > 0 {
-		turn.Prompt += "\n当前 Linux 环境可从 bash 使用的命令和模块（按需选用）：\n" + strings.Join(hints, "\n")
+		turn.Prompt += "\n已登记的工具（通过 bash 工具调用所选 Shell 执行命令和 Python；标注 Skill 时可按名称读取操作说明）：\n" + strings.Join(hints, "\n")
 	}
-	if len(services) > 0 {
-		turn.Prompt += "\nMCP 服务 → 教学（方法=教学）：\n" + strings.Join(services, "\n")
-	}
-	if len(reg.List()) > 0 || len(guides) > 0 {
-		// Keep the independent manuals in the SDK listing. The tool catalog
-		// above already advertises guides; don't displace manuals or repeat them.
-		manuals := reg.Tool().Prompt()
-		for _, g := range guides {
-			reg.Add(g)
-		}
+	if len(reg.List()) > 0 {
 		turn.Tools = append(turn.Tools, catalogSkill{reg.Tool(), manuals})
 	}
+	attachDeferred(turn, deferred)
+	return func() {
+		for _, close := range cleanup {
+			close()
+		}
+	}
+}
+
+func attachDeferred(turn *agent.LocalTurn, deferred []tool.CoreTool) {
 	if len(deferred) > 0 {
 		// A separate registry prevents direct calls to hidden names. The SDK's
 		// DeferredTools option alone only removes their provider schemas.
@@ -113,11 +158,6 @@ func (r *Runtime) attachExtensions(ctx context.Context, s project.Session, turn 
 		}
 		turn.Prompt += "\n" + tool.RenderDeferredToolsBlock(ids)
 		turn.Tools = append(turn.Tools, tool.NewSearchExtraTools(extra, ids), tool.NewExecuteExtraTool(extra, tool.NewUnlockSet(ids...)))
-	}
-	return func() {
-		for _, close := range cleanup {
-			close()
-		}
 	}
 }
 

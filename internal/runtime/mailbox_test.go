@@ -38,9 +38,6 @@ func TestInboxAcksArePerEvent(t *testing.T) {
 	b := emit("main_message", "B")
 	c := emit("flag_delivered", "A")
 	noise := emit("tool_use", "A")
-	emit("platform_update", "")
-	emit("platform_error", "")
-	emit("platform_recovered", "")
 	count := func(want int64) {
 		t.Helper()
 		if n, e := r.unreadCount(); e != nil || n != want {
@@ -77,7 +74,7 @@ func TestInboxAcksArePerEvent(t *testing.T) {
 		}
 		return v
 	}
-	count(6)
+	count(3)
 	first := get(`{"challenge_id":"A","limit":1,"filter":"unread"}`)
 	if len(first.Items) != 1 || first.Items[0].ID != c || !first.Items[0].Unread || first.Next != c {
 		t.Fatal(first)
@@ -86,15 +83,15 @@ func TestInboxAcksArePerEvent(t *testing.T) {
 	if len(second.Items) != 1 || second.Items[0].ID != a || !second.Items[0].Unread {
 		t.Fatal(second)
 	}
-	count(6)
+	count(3)
 	for _, bad := range []int64{b, noise, 9999} {
 		call("inbox_ack", fmt.Sprintf(`{"event_id":%d,"challenge_id":"A"}`, bad), true)
 	}
-	count(6)
+	count(3)
 	for range 2 {
 		call("inbox_ack", fmt.Sprintf(`{"event_id":%d,"challenge_id":"A"}`, c), false)
 	}
-	count(5)
+	count(2)
 	if e := p.Close(); e != nil {
 		t.Fatal(e)
 	}
@@ -104,7 +101,7 @@ func TestInboxAcksArePerEvent(t *testing.T) {
 	}
 	p, r.P = reopened, reopened
 	initInbox()
-	count(5)
+	count(2)
 	both := get(`{"challenge_id":"A"}`)
 	if len(both.Items) != 2 || both.Items[0].Unread || !both.Items[1].Unread {
 		t.Fatal(both)

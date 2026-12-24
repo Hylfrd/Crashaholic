@@ -15,7 +15,7 @@ import (
 func (r *Runtime) Inbox(after int64) ([]project.Event, error) {
 	rows, err := r.P.DB.Query(`SELECT id,created_ms,kind,challenge_id,session_id,detail
  FROM events WHERE id>? AND (kind GLOB 'flag_*' OR kind IN
- ('writeup_ready','mapping_required','mcp_error','delivery_error','challenge_needs_human','challenge_timeout','challenge_stopped','report_result'))
+ ('writeup_ready','mcp_error','delivery_error','challenge_needs_human','challenge_timeout','challenge_stopped','report_result'))
  ORDER BY id LIMIT 200`, after)
 	if err != nil {
 		return nil, err
@@ -61,7 +61,7 @@ func initialScope(message string) string {
 	if !ok || len([]rune(title)) > 64 {
 		return ""
 	}
-	return agent.RedactResearchText(title)
+	return title
 }
 
 func (r *Runtime) team(id string) ([]SessionState, error) {
@@ -93,6 +93,13 @@ func (r *Runtime) team(id string) ([]SessionState, error) {
 		return nil, err
 	}
 	if id == "" {
+		if r.Held() {
+			for i := range out {
+				if out[i].State == "queued" {
+					out[i].State = "paused"
+				}
+			}
+		}
 		return out, nil
 	}
 	control, err := r.control(id)
@@ -159,11 +166,7 @@ func (r *Runtime) Status() (map[string]any, error) {
 		}
 		items = append(items, item)
 	}
-	watch, err := r.watchStatus(opts)
-	if err != nil {
-		return nil, err
-	}
-	return map[string]any{"platform_watch": watch, "project": r.P.Info, "main": main, "options": opts, "in_window": opts.InWindow(r.P.Info.Mode), "manual_switch": r.P.Info.Mode == "manual", "challenges": items, "flags": flags}, nil
+	return map[string]any{"project": r.P.Info, "main": main, "options": opts, "in_window": opts.InWindow(r.P.Info.Mode), "manual_switch": r.P.Info.Mode == "manual", "challenges": items, "flags": flags}, nil
 }
 
 func (r *Runtime) conversationState(c project.Challenge, opts Options) (map[string]any, error) {
@@ -212,9 +215,9 @@ func (r *Runtime) conversationState(c project.Challenge, opts Options) (map[stri
 		item["writeup_last_attempt"] = attempt
 	}
 	if r.P.Info.Mode == "manual" && opts.Server != "" {
-		var external string
-		if err := r.P.DB.QueryRow("SELECT coalesce((SELECT external_id FROM platform_targets WHERE challenge_id=? AND server=?),'')", c.ID, opts.Server).Scan(&external); err != nil {
-			return nil, err
+		external := ""
+		if c.Source == opts.Server {
+			external = c.ExternalID
 		}
 		item["platform_target"] = external
 	}
@@ -283,8 +286,8 @@ func (r *Runtime) Report(sid, value string) (project.Flag, bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	s, e := r.P.Session(sid)
-	if e != nil || s.Role != "solver" || len(value) > 4096 {
-		return project.Flag{}, false, errors.New("a solver and a bounded candidate are required")
+	if e != nil || (s.Role != "triage" && s.Role != "command" && s.Role != "solver") || len(value) > 4096 {
+		return project.Flag{}, false, errors.New("a challenge member and a bounded candidate are required")
 	}
 	state, e := r.control(s.ChallengeID)
 	if e != nil {

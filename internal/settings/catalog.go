@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"slices"
 	"strings"
 	"time"
@@ -27,42 +26,25 @@ type catalogPage struct {
 
 // FetchModels only contacts the selected API host. Never follow provider-
 // supplied URLs or include raw responses, keys, or request URLs in errors.
-func FetchModels(ctx context.Context, p Provider, key string) ([]string, error) {
-	protocol := strings.TrimSpace(p.Protocol)
-	base := agent.ConfigFrom(protocol, "", p.BaseURL, "", "").BaseURL
-	switch protocol {
-	case "anthropic":
-		if base == "" {
-			base = os.Getenv("ANTHROPIC_BASE_URL")
-		}
-		if base == "" {
-			base = "https://api.anthropic.com"
-		}
-		base = strings.TrimSuffix(strings.TrimRight(base, "/"), "/v1") + "/v1"
-	case "openai", "openai-responses":
-		if base == "" {
-			base = os.Getenv("OPENAI_BASE_URL")
-		}
-		if base == "" {
-			base = "https://api.openai.com/v1"
-		}
-	default:
-		return nil, errors.New("不支持该 API 协议")
+func (c Config) FetchModels(ctx context.Context, id string) ([]string, error) {
+	key, err := c.ProviderKey(id)
+	if err != nil {
+		return nil, err
 	}
-	endpoint, err := url.Parse(strings.TrimRight(base, "/") + "/models")
-	if err != nil || endpoint.Hostname() == "" || endpoint.User != nil || (endpoint.Scheme != "http" && endpoint.Scheme != "https") || endpoint.RawQuery != "" || endpoint.Fragment != "" {
+	p := c.Providers[id]
+	base := p.base()
+	if p.Protocol == "anthropic" {
+		base += "/v1"
+	}
+	endpoint, err := url.Parse(base + "/models")
+	if err != nil {
 		return nil, errors.New("模型目录地址无效")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	tr := http.DefaultTransport.(*http.Transport).Clone()
-	tr.Proxy = nil
-	if p.Proxy != "" {
-		addr, e := url.Parse(p.Proxy)
-		if e != nil || addr.Hostname() == "" || addr.User != nil {
-			return nil, errors.New("模型代理地址无效")
-		}
-		tr.Proxy = http.ProxyURL(addr)
+	tr, err := c.Limits.Transport()
+	if err != nil {
+		return nil, err
 	}
 	defer tr.CloseIdleConnections()
 	client := &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -75,7 +57,7 @@ func FetchModels(ctx context.Context, p Provider, key string) ([]string, error) 
 			return nil, errors.New("无法创建模型目录请求")
 		}
 		req.Header.Set("Accept", "application/json")
-		if protocol == "anthropic" {
+		if p.Protocol == "anthropic" {
 			req.Header.Set("anthropic-version", "2023-06-01")
 			if key != "" {
 				req.Header.Set("x-api-key", key)
@@ -92,14 +74,14 @@ func FetchModels(ctx context.Context, p Provider, key string) ([]string, error) 
 		}
 		if resp.StatusCode != http.StatusOK {
 			resp.Body.Close()
-			return nil, fmt.Errorf("模型目录返回 HTTP %d，可手动填写模型 ID", resp.StatusCode)
+			return nil, fmt.Errorf("模型目录返回 HTTP %d", resp.StatusCode)
 		}
 		const maxPage = 4 << 20
 		raw, e := io.ReadAll(io.LimitReader(resp.Body, maxPage+1))
 		resp.Body.Close()
 		var page catalogPage
 		if e != nil || len(raw) > maxPage || json.Unmarshal(raw, &page) != nil || page.Data == nil {
-			return nil, errors.New("模型目录响应无效，可手动填写模型 ID")
+			return nil, errors.New("模型目录响应无效")
 		}
 		for _, m := range page.Data {
 			id := strings.TrimSpace(m.ID)
@@ -109,7 +91,7 @@ func FetchModels(ctx context.Context, p Provider, key string) ([]string, error) 
 		}
 		if !page.HasMore {
 			if len(ids) == 0 {
-				return nil, errors.New("目录中没有可用模型，可手动填写模型 ID")
+				return nil, errors.New("目录中没有可用模型")
 			}
 			slices.Sort(ids)
 			return slices.Compact(ids), nil

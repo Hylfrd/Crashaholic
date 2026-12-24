@@ -96,7 +96,7 @@ func (s *flashResponseStream) observe(f flashResponsesFrame) error {
 		t.arguments.Reset()
 		t.arguments.WriteString(f.Arguments)
 		t.done = true
-		return validateFlashTool(llm.ContentBlock{ID: t.item.CallID, Name: t.item.Name, Input: json.RawMessage(f.Arguments)})
+		return validateFlashTool(llm.ContentBlock{ID: t.item.CallID, Name: t.item.Name, Input: json.RawMessage(f.Arguments)}, *f.Index)
 	case "response.output_item.done":
 		var item flashResponseItem
 		if json.Unmarshal(f.Item, &item) != nil {
@@ -116,7 +116,7 @@ func (s *flashResponseStream) observe(f flashResponsesFrame) error {
 		t.arguments.Reset()
 		t.arguments.WriteString(item.Arguments)
 		t.done = true
-		return validateFlashTool(llm.ContentBlock{ID: item.CallID, Name: item.Name, Input: json.RawMessage(item.Arguments)})
+		return validateFlashTool(llm.ContentBlock{ID: item.CallID, Name: item.Name, Input: json.RawMessage(item.Arguments)}, *f.Index)
 	}
 	return nil
 }

@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Autumn-27/artex/internal/contest"
 	"golang.org/x/oauth2"
 )
 
@@ -58,19 +59,34 @@ func oauthAddress(ip netip.Addr, local bool) bool {
 	return ip.IsGlobalUnicast() && !ip.IsPrivate() && !netip.MustParsePrefix("100.64.0.0/10").Contains(ip)
 }
 
-// Enforce the address policy on the actual dial, not only during URL
-// validation. A proxy or redirect must not reroute a registration or token.
+// All public requests (discovery, registration, exchange and refresh) use
+// the same guarded proxy routing. Local test/development MCP endpoints
+// remain loopback-only and never send a callback through a proxy.
 func contestHTTP(local bool) *http.Client {
+	c := &http.Client{Transport: contest.PublicTransport(), Timeout: 12 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	if !local {
+		return c
+	}
 	dialer := &net.Dialer{Timeout: 10 * time.Second, Control: func(_, addr string, _ syscall.RawConn) error {
 		host, _, _ := net.SplitHostPort(addr)
 		ip, err := netip.ParseAddr(host)
-		if err != nil || !oauthAddress(ip, local) {
+		if err != nil || !ip.IsLoopback() {
 			return errors.New("OAuth 地址不可用")
 		}
 		return nil
 	}}
-	tr := &http.Transport{DialContext: dialer.DialContext, DisableKeepAlives: true}
-	return &http.Client{Transport: tr, Timeout: 12 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	c.Transport = contestOAuthTransport{public: c.Transport, loopback: &http.Transport{DialContext: dialer.DialContext, DisableKeepAlives: true}}
+	return c
+}
+
+type contestOAuthTransport struct{ public, loopback http.RoundTripper }
+
+func (tr contestOAuthTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	host := req.URL.Hostname()
+	if strings.EqualFold(host, "localhost") || net.ParseIP(host).IsLoopback() {
+		return tr.loopback.RoundTrip(req)
+	}
+	return tr.public.RoundTrip(req)
 }
 
 func checkContestBinding(root, id, endpoint string) error {

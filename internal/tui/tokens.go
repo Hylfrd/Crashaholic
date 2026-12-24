@@ -67,6 +67,7 @@ func (a *app) sidebarTokens(t topic, s session, x int) int {
 		n := rw.StringWidth(value)
 		a.put(x+2, y, 21-n, name, dim, panel, false)
 		a.put(x+24-n, y, n, value, mint, panel, true)
+		a.hits = append(a.hits, hit{x, y, 25, 1, a.openTokens})
 	}
 	if a.member >= 0 {
 		metric("上下文", s.contextText())

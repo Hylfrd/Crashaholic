@@ -22,7 +22,6 @@ func (r *Runtime) mainReads() []tool.CoreTool {
 	}
 	files := []field{{name: "challenge_id"}, choice("area", "source", "shared"), {name: "path"}}
 	return []tool.CoreTool{
-		spec("material_drafts", "分页查看待补材料的平台题，按题号用 contest_import 复查。", paging(), r.draftList),
 		spec("project_status", "项目开关、运行窗口、题目与队列计数。题目详情用 conversation_get。", nil, r.summary),
 		spec("project_usage", "项目或单题累计 Token。", []field{optionalID}, r.usageSummary),
 		spec("conversation_list", "分页列出本地题目、版本及判定，非远端目录。", paging(), r.listConversations),
@@ -32,8 +31,8 @@ func (r *Runtime) mainReads() []tool.CoreTool {
 		spec("session_history", "分页读指定会话的消息和回复摘要；长文本传 turn_id、part 和 offset 续读。不包含内部推理。", paging(field{name: "session_id"}, field{name: "turn_id", min: 1, max: 1<<53 - 1, optional: true}, field{name: "part", choices: []string{"message", "result"}, optional: true}, field{name: "byte_offset", min: 0, max: 1<<53 - 1, optional: true}, field{name: "offset", min: 1, max: 1<<53 - 1, optional: true}), r.sessionHistory),
 		spec("project_events", "分页查看项目或单题活动。", paging(optionalID), r.eventPage),
 		spec("delivery_history", "按项目或题号查历次交付、判定和版本来源，current 表示本版当前记录。", paging(optionalID), r.deliveryPage),
-		spec("list_files", "列出题目原件或已发布共享文件。根目录用 .。", pageFields(files, true), r.mainFile("list")),
-		spec("read_file", "按页读题目原件或已发布共享文件。", pageFields(files, false), r.mainFile("read")),
+		spec("list_files", "列出题目原件或已发布共享文件。path 相对所选 area 根目录，根目录用 .；不要拼 v001/ 版次目录。", pageFields(files, true), r.mainFile("list")),
+		spec("read_file", "按页读题目原件或已发布共享文件。path 相对所选 area 根目录，不要再拼 area 名或 v001/ 版次目录。", pageFields(files, false), r.mainFile("read")),
 	}
 }
 
@@ -46,20 +45,12 @@ func (r *Runtime) summary(args) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	watch, err := r.watchStatus(o)
-	if err != nil {
-		return nil, err
-	}
-	var drafts int64
-	if err = r.P.DB.QueryRow("SELECT count(*) FROM material_drafts WHERE server=?", o.Server).Scan(&drafts); err != nil {
-		return nil, err
-	}
 	var total, running, queued, accepted, delivered, unknown, last int64
 	err = r.P.DB.QueryRow(`SELECT (SELECT count(*) FROM challenges),
  (SELECT count(*) FROM turns WHERE status='running'),(SELECT count(*) FROM turns WHERE status='queued'),
  count(*) FILTER(WHERE status='ACCEPTED'),count(*) FILTER(WHERE status='DELIVERED'),count(*) FILTER(WHERE status='UNKNOWN'),
  (SELECT coalesce(max(id),0) FROM events) FROM current_flags`).Scan(&total, &running, &queued, &accepted, &delivered, &unknown, &last)
-	return map[string]any{"pending_materials": drafts, "inbox_unread": unread, "platform_watch": watch, "name": r.P.Info.Name, "mode": r.P.Info.Mode, "options": o, "in_window": o.InWindow(r.P.Info.Mode), "conversations": total, "running_turns": running, "queued_turns": queued, "accepted": accepted, "delivered_local": delivered, "unknown": unknown, "latest_event": last}, err
+	return map[string]any{"inbox_unread": unread, "name": r.P.Info.Name, "mode": r.P.Info.Mode, "options": o, "in_window": o.InWindow(r.P.Info.Mode), "conversations": total, "running_turns": running, "queued_turns": queued, "accepted": accepted, "delivered_local": delivered, "unknown": unknown, "latest_event": last}, err
 }
 
 func (r *Runtime) usageSummary(a args) (any, error) {

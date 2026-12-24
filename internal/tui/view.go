@@ -76,9 +76,13 @@ func (a *app) draw() {
 	}
 	if a.panelOptions != nil {
 		a.drawProjectPanel()
+		return
 	}
 	if a.modelMenu != nil {
 		a.drawModels()
+	}
+	if a.tokenMenu != nil {
+		a.drawTokens()
 	}
 	if a.pendingDelete != nil {
 		a.deleteDialog()
@@ -193,23 +197,15 @@ func (a *app) messages(t topic, s session, x, w int) {
 		}
 	}
 	visible := max(0, end-6)
-	if a.toolFocus != 0 {
-		found := false
+	if anchor := a.revealFold; anchor.key != 0 {
+		// Keep the clicked header in view after expanding its content.
 		for _, n := range a.historyRows.nodes {
-			if n.key != a.toolFocus {
-				continue
-			}
-			found = true
-			if a.revealTool {
-				// Leave space below the selected call for its first result lines.
+			if n.key == anchor.key && n.message == anchor.message {
 				a.scroll = max(0, len(rows)-visible-max(0, n.row-1))
-				a.revealTool = false
+				break
 			}
-			break
 		}
-		if !found {
-			a.toolFocus = 0
-		}
+		a.revealFold = foldNode{}
 	}
 	a.scroll = min(a.scroll, max(0, len(rows)-visible))
 	start := max(0, len(rows)-visible-a.scroll)
@@ -222,10 +218,7 @@ func (a *app) messages(t topic, s session, x, w int) {
 				continue
 			}
 			y := 6 + n.row - start
-			if n.key == a.toolFocus {
-				a.put(x, y, 1, "▌", mint, ground, true)
-			}
-			a.hits = append(a.hits, hit{x, y, w, 1, func() { a.toggleTool(n.key) }})
+			a.hits = append(a.hits, hit{x, y, w, 1, func() { a.toggleFold(n) }})
 		}
 	}
 	a.rule(x, divider, w)

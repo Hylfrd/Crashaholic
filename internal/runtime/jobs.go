@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/Autumn-27/artex/internal/hostexec"
 	"github.com/Autumn-27/artex/internal/project"
+	"github.com/Autumn-27/artex/internal/settings"
 	"github.com/Autumn-27/norma/tool"
 	"github.com/google/uuid"
 )
@@ -28,6 +30,7 @@ type taskInfo struct {
 type shellTask struct {
 	mu               sync.Mutex
 	owner, challenge string
+	turnID           int64
 	info             taskInfo
 	cancel           context.CancelFunc
 	done             chan struct{}
@@ -63,11 +66,11 @@ func (r *Runtime) stopJobs(cid, sid string) {
 	}
 }
 
-func (r *Runtime) startJob(ctx context.Context, s project.Session, a args, background bool) (any, error) {
+func (r *Runtime) startJob(ctx context.Context, s project.Session, a args, background bool, tools settings.Tools, shell string) (any, error) {
 	if strings.TrimSpace(a["command"]) == "" {
 		return nil, errors.New("empty command")
 	}
-	timeout := time.Duration(r.Config.Tools.ShellTimeout) * time.Second
+	timeout := time.Duration(tools.ShellTimeout) * time.Second
 	if background {
 		timeout = 0
 	}
@@ -78,7 +81,7 @@ func (r *Runtime) startJob(ctx context.Context, s project.Session, a args, backg
 		}
 		timeout = time.Duration(n) * time.Millisecond
 	}
-	j, e := r.launch(ctx, s, a["command"], timeout, background)
+	j, e := r.launch(ctx, s, shell, a["command"], timeout, background, tools)
 	if e != nil {
 		return nil, e
 	}
@@ -93,7 +96,26 @@ func (r *Runtime) startJob(ctx context.Context, s project.Session, a args, backg
 	return result, nil
 }
 
-func (r *Runtime) launch(call context.Context, s project.Session, command string, timeout time.Duration, background bool) (*shellTask, error) {
+// Pass the command as one argument. Avoid Bash-only flags when a project
+// uses another shell and avoid loading interactive configuration.
+func shellArgs(shell, command string) []string {
+	switch strings.TrimSuffix(strings.ToLower(filepath.Base(shell)), ".exe") {
+	case "bash":
+		return []string{"--noprofile", "--norc", "-c", command}
+	case "zsh", "tcsh", "csh":
+		return []string{"-f", "-c", command}
+	case "fish":
+		return []string{"--no-config", "-c", command}
+	case "nu":
+		return []string{"--no-config-file", "-c", command}
+	case "pwsh", "powershell":
+		return []string{"-NoLogo", "-NoProfile", "-NonInteractive", "-Command", command}
+	default:
+		return []string{"-c", command}
+	}
+}
+
+func (r *Runtime) launch(call context.Context, s project.Session, shell, command string, timeout time.Duration, background bool, tools settings.Tools) (*shellTask, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if call.Err() != nil {
@@ -114,7 +136,8 @@ func (r *Runtime) launch(call context.Context, s project.Session, command string
 			return nil, errors.New("challenge not active")
 		}
 	}
-	if _, ok := r.active[s.ID]; !ok {
+	turn, ok := r.active[s.ID]
+	if !ok {
 		return nil, errors.New("inactive session")
 	}
 	// Recheck roots immediately before starting a process.
@@ -136,19 +159,20 @@ func (r *Runtime) launch(call context.Context, s project.Session, command string
 	} else {
 		ctx, cancel = context.WithCancel(parent)
 	}
-	j := &shellTask{owner: s.ID, challenge: s.ChallengeID, info: taskInfo{ID: uuid.NewString(), Status: "running", ExitCode: -1}, cancel: cancel, done: make(chan struct{})}
-	cmd, err := hostexec.Command(ctx, session.WorkDir, "/bin/bash", "--noprofile", "--norc", "-c", command)
+	j := &shellTask{turnID: turn.preview.id, owner: s.ID, challenge: s.ChallengeID, info: taskInfo{ID: uuid.NewString(), Status: "running", ExitCode: -1}, cancel: cancel, done: make(chan struct{})}
+	cmd, err := hostexec.Command(ctx, session.WorkDir, shell, shellArgs(shell, command)...)
 	if err != nil {
 		cancel()
 		return nil, err
 	}
-	cmd.Env = append(cmd.Env, "SHELL=/bin/bash", "CTF_SOURCE_DIR="+session.SourceDir, "CTF_SHARED_DIR="+session.SharedDir)
+	cmd.Env = append(cmd.Env, tools.ShellEnv()...)
+	cmd.Env = append(cmd.Env, "SHELL="+shell, "CTF_SOURCE_DIR="+session.SourceDir, "CTF_SHARED_DIR="+session.SharedDir)
 	cmd.Stdout = j
 	cmd.Stderr = j
 	cmd.WaitDelay = 200 * time.Millisecond
 	if err := cmd.Start(); err != nil {
 		cancel()
-		return nil, fmt.Errorf("session Bash unavailable: %w", err)
+		return nil, fmt.Errorf("会话 Shell %s 不可用：%w", shell, err)
 	}
 	if background {
 		if r.jobs == nil {
@@ -186,14 +210,15 @@ func (j *shellTask) finish(ctx context.Context, cmd *exec.Cmd, err error) {
 	close(j.done)
 }
 
-func (r *Runtime) jobTools(s project.Session) []tool.CoreTool {
-	if r.Config.Tools.DisableShell || runtime.GOOS != "linux" {
+func (r *Runtime) jobTools(s project.Session, tools settings.Tools) []tool.CoreTool {
+	if runtime.GOOS != "linux" {
 		return nil
 	}
 	input := []field{{name: "command"}, {name: "timeout_ms", min: 1, max: 86400000, optional: true}}
+	shell := tools.Command("shell")
 	return []tool.CoreTool{
-		ctxSpec("bash", fmt.Sprintf("使用宿主 Linux Bash。只写当前目录 $CTF_WORK_DIR，临时文件用 $TMPDIR。原始材料 $CTF_SOURCE_DIR 与共享文件 $CTF_SHARED_DIR 只读。默认 %d 秒。", r.Config.Tools.ShellTimeout), input, func(ctx context.Context, a args) (any, error) { return r.startJob(ctx, s, a, false) }),
-		ctxSpec("task_start", "在同一工作目录后台运行 Bash，返回 task_id。跨轮保留，未指定 timeout_ms 时持续至结束或被停止。", input, func(ctx context.Context, a args) (any, error) { return r.startJob(ctx, s, a, true) }),
+		ctxSpec("bash", fmt.Sprintf("使用宿主 Linux Shell %s，按该 Shell 的语法执行。只写当前目录 CTF_WORK_DIR，临时文件用 TMPDIR。原始材料 CTF_SOURCE_DIR 与共享文件 CTF_SHARED_DIR 只读。默认 %d 秒。", shell, tools.ShellTimeout), input, func(ctx context.Context, a args) (any, error) { return r.startJob(ctx, s, a, false, tools, shell) }),
+		ctxSpec("task_start", "在同一工作目录后台运行 Shell "+shell+"，返回 task_id。跨轮保留，未指定 timeout_ms 时持续至结束或被停止。", input, func(ctx context.Context, a args) (any, error) { return r.startJob(ctx, s, a, true, tools, shell) }),
 		spec("task_list", "列出本会话注册的后台任务及状态。", nil, func(args) (any, error) {
 			r.mu.Lock()
 			defer r.mu.Unlock()

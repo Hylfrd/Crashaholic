@@ -90,7 +90,7 @@ done`
 
 // Keep the SDK turn alive for tool calls. Completing one solver turn allows
 // the next one to open against the same persistent session.
-func shellFixture(t *testing.T) (*rt.Runtime, agent.LocalTurn, <-chan agent.LocalTurn, chan<- struct{}) {
+func shellFixture(t *testing.T, shell string) (*rt.Runtime, agent.LocalTurn, <-chan agent.LocalTurn, chan<- struct{}) {
 	t.Helper()
 	turns := make(chan agent.LocalTurn, 8)
 	finish := make(chan struct{})
@@ -107,6 +107,9 @@ func shellFixture(t *testing.T) (*rt.Runtime, agent.LocalTurn, <-chan agent.Loca
 		<-ctx.Done()
 		return "", ctx.Err()
 	})
+	if shell != "" {
+		r.Config.Tools.Environment = map[string]string{"shell": shell}
+	}
 	_, _, err := r.Import(project.Input{Name: "fixture", Description: "read-only input"})
 	check(t, err)
 	triage := receiveTurn(t, turns)
@@ -150,7 +153,7 @@ func shellReply(t *testing.T, v agent.LocalTurn, name string, args map[string]an
 
 func TestTaskRuntimeWorkspace(t *testing.T) {
 	t.Setenv("CTFAGENT_TEST_HOST_TOKEN", "fixture-secret")
-	r, v, _, _ := shellFixture(t)
+	r, v, _, _ := shellFixture(t, "/bin/sh")
 	s, err := r.P.Session(v.ID)
 	check(t, err)
 	parent, err := r.P.Session(s.ParentID)
@@ -164,6 +167,8 @@ func TestTaskRuntimeWorkspace(t *testing.T) {
 	check(t, os.Symlink(host, filepath.Join(s.WorkDir, "external-link")))
 	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'" }
 	script := `set -e
+test "$0" = /bin/sh
+test "$SHELL" = /bin/sh
 test -z "$CTFAGENT_TEST_HOST_TOKEN"
 test "$PWD" = "$CTF_WORK_DIR"
 test -r /etc/os-release
@@ -199,7 +204,7 @@ if sh -c 'printf changed > "$CTF_SHARED_DIR/note"'; then exit 41; fi
 }
 
 func TestTaskRuntimeTimeout(t *testing.T) {
-	_, v, _, _ := shellFixture(t)
+	_, v, _, _ := shellFixture(t, "")
 	before := time.Now()
 	got := shellReply(t, v, "bash", map[string]any{"timeout_ms": 100, "command": "(sleep 1; printf late > escaped) & printf ready > ready; wait"})
 	t.Logf("100ms deadline, returned after %v", time.Since(before))
@@ -217,7 +222,7 @@ func TestTaskRuntimeTimeout(t *testing.T) {
 }
 
 func TestTaskRuntimeClose(t *testing.T) {
-	r, v, _, _ := shellFixture(t)
+	r, v, _, _ := shellFixture(t, "")
 	job := shellReply(t, v, "task_start", map[string]any{"command": "printf started; sleep 20"})
 	key := map[string]any{"task_id": job.ID}
 	deadline := time.Now().Add(3 * time.Second)
@@ -238,7 +243,7 @@ func TestTaskRuntimeClose(t *testing.T) {
 }
 
 func TestTaskRuntimeSessionLifetime(t *testing.T) {
-	r, v, turns, finish := shellFixture(t)
+	r, v, turns, finish := shellFixture(t, "")
 	s, e := r.P.Session(v.ID)
 	check(t, e)
 	_, e = r.Delegate(s.ParentID, "solver", "second session")

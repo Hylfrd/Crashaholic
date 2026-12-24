@@ -4,6 +4,7 @@ package agent
 // This controller owns the run budget and the explicit, evidence-linked exit.
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,16 +27,29 @@ const ctfResearchPrompt = `本轮结束条件：
 - completed：本轮分工已完成。evidence_ids 引用本轮实际成功、可回读的工具证据。若本轮任务是分派，可引用成功委派的证据；只查状态不算完成。局部结论只说明本次验证范围。
 - waiting：仅 Triage、Command 只需等待同版本直属成员回报时使用，不需凑证据。它不是完成，回报到达后继续。
 - blocked：确实缺少外部材料、环境或权限。写明 blocker 和 resume_when；环境故障还需本轮证据。暂未得出结论、成员仍在工作、耗时较长都不是外部阻塞。
-- 其余情况继续处理原分工。遵守用户停止、暂停及本轮上限。不得为了结束而编造证据或空转。
-summary 只写前台短句。completed 或 blocked 时把版本、依据、反例、共享路径和未决事项写进 handoff，不限于 40 字。超长内容发布文件并给路径。
+- 其余情况继续处理原分工。遵守用户停止、暂停及截止时间等真实边界。不得为了结束而编造证据或空转。
+summary 只写前台短句。handoff 可随时保存为检查点，但只有 completed 或 blocked 会向上级交接；此时把版本、依据、反例、共享路径和未决事项写进去，不限于 40 字。超长内容发布文件并给路径。
 恢复或压缩后先看最新研究记录。用户明确修正目标或验收条件时，先用 research_record 更新有变化的 objective、completion_criteria、next_steps，必要时用 entry.supersedes 标记失效结论。上级正式改派经确认后才更新分工，不能改变用户的限制。普通消息、成员回报和“继续”不能改写目标或验收条件。本轮收到内联消息后，research_record 只能更新记录与下一步。`
 
-// ResearchIncompleteError prevents callers from labelling a budget/stall/block as success.
-type ResearchIncompleteError struct{ Status, Detail string }
+// ResearchIncompleteError prevents callers from labelling a deadline/stall/block
+// as success. Cause preserves an underlying transport failure so the runtime
+// can retry without mistaking a legitimate research outcome for a transient
+// provider error.
+type ResearchIncompleteError struct {
+	Status string
+	Detail string
+	Cause  error
+}
 
 func (e *ResearchIncompleteError) Error() string {
-	return "研究未完成（" + e.Status + "）：" + e.Detail
+	text := "研究未完成（" + e.Status + "）：" + e.Detail
+	if e.Cause != nil && !strings.Contains(text, e.Cause.Error()) {
+		text += "：" + e.Cause.Error()
+	}
+	return text
 }
+
+func (e *ResearchIncompleteError) Unwrap() error { return e.Cause }
 
 type CTFResearchState struct {
 	Status        string     `json:"status"`
@@ -48,7 +62,6 @@ type CTFResearchState struct {
 	UpdatedAt     time.Time  `json:"updated_at"`
 	Requests      int        `json:"requests"`
 	Continuations int        `json:"continuations"`
-	MaxRequests   int        `json:"max_requests"`
 	Deadline      *time.Time `json:"deadline,omitempty"`
 }
 
@@ -117,13 +130,17 @@ func RequiresResearchMemory(role string) bool {
 	return role == "triage" || role == "command" || role == "solver"
 }
 
-func attachCTFResearch(ctx context.Context, opts *agentcore.Options, role, task string, maxRequests int) (*ctfResearchRun, error) {
+func attachCTFResearch(ctx context.Context, opts *agentcore.Options, role, task string) (*ctfResearchRun, error) {
 	if !RequiresResearchMemory(role) {
 		return nil, nil
 	}
 	rt, ok := opts.Hooks.(*researchRuntime)
 	if !ok {
-		return nil, errors.New("CTF research memory unavailable; existing evidence preserved")
+		// Research memory is an optional host enhancement. If its directory is
+		// unavailable or cannot be recovered safely, continue with the ordinary
+		// session instead of turning every CTF turn into a hard failure.
+		opts.SystemPrompt = append(opts.SystemPrompt, "研究记忆暂不可用，本轮按普通会话继续，不写入或覆盖原研究文件；不要声称已保存研究检查点。")
+		return nil, nil
 	}
 	state, err := rt.memory.Snapshot()
 	if err != nil {
@@ -136,7 +153,7 @@ func attachCTFResearch(ctx context.Context, opts *agentcore.Options, role, task 
 		}
 	}
 	r := &ctfResearchRun{memory: rt.memory, startEvidence: state.NextID, now: time.Now, coordinator: role == "triage" || role == "command",
-		state: CTFResearchState{Status: "active", StartedAt: time.Now().UTC(), MaxRequests: maxRequests}}
+		state: CTFResearchState{Status: "active", StartedAt: time.Now().UTC()}}
 	if source, ok := opts.Provider.(interface{ researchMail() *liveMail }); ok {
 		r.mail = source.researchMail()
 		if r.mail != nil && task != "" {
@@ -170,9 +187,8 @@ func attachCTFResearch(ctx context.Context, opts *agentcore.Options, role, task 
 		opts.SystemPrompt = opts.SystemPrompt[:n-1]
 	}
 	opts.SystemPrompt = append(opts.SystemPrompt, ctfResearchPrompt)
-	// Count all main model requests across continuations. Summary-only requests
-	// are separate and don't reset or consume the configured research round cap.
-	opts.MaxTurns, opts.MaxDuration, opts.Settlement = 0, 0, nil
+	// Main-model requests across continuations are counted for diagnostics only.
+	// Summary-only requests remain separate and do not increment Requests.
 	opts.Provider = &researchContextProvider{Provider: opts.Provider, memory: rt.memory, run: r}
 	return r, nil
 }
@@ -230,6 +246,10 @@ func (r *ctfResearchRun) snapshot() CTFResearchState {
 }
 
 func (r *ctfResearchRun) end(status, detail string) error {
+	return r.endWithCause(status, detail, nil)
+}
+
+func (r *ctfResearchRun) endWithCause(status, detail string, cause error) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.state.Status, r.state.Summary = status, researchClip(RedactResearchText(detail), 2400)
@@ -239,7 +259,7 @@ func (r *ctfResearchRun) end(status, detail string) error {
 	if status == "completed" {
 		return nil
 	}
-	return &ResearchIncompleteError{Status: status, Detail: detail}
+	return &ResearchIncompleteError{Status: status, Detail: detail, Cause: cause}
 }
 
 func (r *ctfResearchRun) request(ctx context.Context) error {
@@ -250,9 +270,6 @@ func (r *ctfResearchRun) request(ctx context.Context) error {
 	defer r.mu.Unlock()
 	if r.state.Deadline != nil && !r.now().Before(*r.state.Deadline) {
 		return &ResearchIncompleteError{Status: "timed_out", Detail: "本轮已到截止时间，请核对已保存的进度"}
-	}
-	if r.state.MaxRequests > 0 && r.state.Requests >= r.state.MaxRequests {
-		return &ResearchIncompleteError{Status: "budget_exhausted", Detail: "本轮已达到模型请求次数上限，请核对已保存的进度"}
 	}
 	r.state.Requests++
 	return r.persist()
@@ -307,10 +324,10 @@ func (r *ctfResearchRun) statusTool() actool.CoreTool {
 	if r.coordinator {
 		states = append(states, "waiting")
 	}
-	return actool.Build(actool.Spec{Name: "research_status", Description: "completed 引用本轮成功且非轮询的 t… 证据；blocked 写明 blocker 和 resume_when，环境故障须有本轮证据。负责人仅需等待直属成员时用 waiting。summary 是前台短句，handoff 为内部交接。active 不结束本轮。",
-		Schema: map[string]any{"type": "object", "additionalProperties": false, "required": []string{"status", "summary"}, "properties": map[string]any{
-			"status": map[string]any{"type": "string", "enum": states}, "summary": str(), "handoff": str(),
-			"evidence_ids": map[string]any{"type": "array", "maxItems": 8, "items": str()},
+	return actool.Build(actool.Spec{Name: "research_status", Description: "completed 引用本轮成功且非轮询的 t... 证据；blocked 写明 blocker 和 resume_when，环境故障须有本轮证据。负责人仅需等待直属成员时用 waiting。summary 是前台短句，handoff 可作为任意状态的检查点且最多 8192 字节，只有 completed/blocked 才向上级交接。active 不结束本轮；省略 status 且提供 summary 时按 active 保存。",
+		Schema: map[string]any{"type": "object", "additionalProperties": false, "required": []string{"summary"}, "properties": map[string]any{
+			"status": map[string]any{"type": "string", "enum": states, "description": "省略时按 active 检查点保存。"}, "summary": str(), "handoff": str(),
+			"evidence_ids": map[string]any{"type": "array", "maxItems": maxEntryEvidence, "items": str()},
 			"blocker":      map[string]any{"type": "string", "enum": []string{"missing_input", "environment", "permission"}}, "resume_when": str()}},
 		Concurrent: func(json.RawMessage) bool { return false },
 		Permissions: func(context.Context, json.RawMessage, permission.Context) permission.Decision {
@@ -331,8 +348,11 @@ func (r *ctfResearchRun) statusTool() actool.CoreTool {
 			if err := ctx.Err(); err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
-			if len(in.Handoff) > 8192 || (in.Handoff != "" && in.Status != "completed" && in.Status != "blocked") {
-				return actool.Errorf("handoff 仅用于 completed 或 blocked，最多 8192 字节，超长内容请发布文件"), nil
+			if len(in.Handoff) > 8192 {
+				return actool.Errorf("handoff 最多 8192 字节，超长内容请发布文件"), nil
+			}
+			if in.Status == "" {
+				in.Status = "active"
 			}
 			if in.Status == "waiting" {
 				if !r.coordinator || r.canWait == nil || !r.canWait() {
@@ -341,8 +361,14 @@ func (r *ctfResearchRun) statusTool() actool.CoreTool {
 			} else if in.Status != "active" && in.Status != "completed" && in.Status != "blocked" {
 				return actool.Errorf("invalid research status"), nil
 			}
-			if strings.TrimSpace(in.Summary) == "" || len(in.Summary) > 2400 || len(in.EvidenceIDs) > 8 || len(in.ResumeWhen) > 1200 {
-				return actool.Errorf("provide a bounded, concrete summary"), nil
+			if strings.TrimSpace(in.Summary) == "" || len(in.Summary) > 2400 {
+				return actool.Errorf("summary 必须包含 1 到 2400 字节的具体短句"), nil
+			}
+			if len(in.EvidenceIDs) > maxEntryEvidence {
+				return actool.Errorf(fmt.Sprintf("evidence_ids 最多 %d 个，只选最关键的观察编号", maxEntryEvidence)), nil
+			}
+			if len(in.ResumeWhen) > 1200 {
+				return actool.Errorf("resume_when 最多 1200 字节，请精简恢复条件"), nil
 			}
 			state, err := r.memory.Snapshot()
 			if err != nil {
@@ -394,11 +420,28 @@ func (r *ctfResearchRun) statusTool() actool.CoreTool {
 }
 
 // Inject current bounded state at the request boundary, AFTER SDK compaction.
-// This covers both built-in and noa context views and doesn't edit tool pairs.
 type researchContextProvider struct {
 	llm.Provider
 	memory *ResearchMemory
 	run    *ctfResearchRun
+
+	mu               sync.Mutex
+	initialized      bool
+	needsSnapshot    bool
+	lastSentRevision uint64
+	lastHistoryLen   int
+	lastHistorySize  int
+	lastFirstMessage [32]byte
+	injections       []researchInjection
+}
+
+// Injections are anchored to indexes in the unsent transcript. Replaying the
+// same snapshot at the same anchor keeps every request prefix byte-for-byte
+// stable while ensuring the memory survives Norma's next request.
+type researchInjection struct {
+	anchor   int
+	revision uint64
+	summary  string
 }
 
 func (p *researchContextProvider) prepare(ctx context.Context, req llm.CompletionRequest) (llm.CompletionRequest, error) {
@@ -410,12 +453,98 @@ func (p *researchContextProvider) prepare(ctx context.Context, req llm.Completio
 			return req, err
 		}
 	}
-	req.System = append(append([]string{}, req.System...), p.memory.ContextSummary())
-	if p.run != nil {
-		b, _ := json.Marshal(p.run.snapshot())
-		req.System = append(req.System, "当前运行状态（宿主数据）："+string(b))
+	// Keep the system prompt byte-for-byte stable for provider prefix caching.
+	// Research state is host data: remember where snapshots were appended and
+	// replay them at the same positions on later requests. New snapshots are
+	// appended only for a new memory revision; compaction clears old anchors.
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	baseLen := len(req.Messages)
+	baseSize := researchMessageBytes(req.Messages)
+	firstMessage := researchFirstMessageHash(req.Messages)
+	compacted := p.initialized && (baseLen < p.lastHistoryLen || baseSize < p.lastHistorySize || firstMessage != p.lastFirstMessage)
+	if compacted {
+		p.injections = nil
+		p.needsSnapshot = true
 	}
-	return req, nil
+	state, err := p.memory.Snapshot()
+	if err == nil {
+		if !p.initialized {
+			p.needsSnapshot = state.Revision > 0
+		} else if state.Revision != p.lastSentRevision {
+			p.needsSnapshot = true
+		}
+		if p.needsSnapshot {
+			summary := strings.TrimSpace(p.memory.ContextSummary())
+			if summary != "" {
+				p.addInjection(baseLen, state.Revision, summary)
+			}
+			p.needsSnapshot = false
+		}
+		p.lastSentRevision = state.Revision
+	}
+	p.lastHistoryLen, p.lastHistorySize, p.lastFirstMessage = baseLen, baseSize, firstMessage
+	p.initialized = true
+	return p.applyInjections(req), nil
+}
+
+func researchFirstMessageHash(messages []llm.Message) [32]byte {
+	if len(messages) == 0 {
+		return [32]byte{}
+	}
+	return sha256.Sum256([]byte(messages[0].Text()))
+}
+
+func (p *researchContextProvider) addInjection(anchor int, revision uint64, summary string) {
+	if len(p.injections) > 0 {
+		last := &p.injections[len(p.injections)-1]
+		if last.revision == revision && last.summary == summary {
+			return
+		}
+		if last.summary == summary {
+			last.revision = revision
+			return
+		}
+	}
+	p.injections = append(p.injections, researchInjection{anchor: anchor, revision: revision, summary: summary})
+}
+
+func (p *researchContextProvider) applyInjections(req llm.CompletionRequest) llm.CompletionRequest {
+	if len(p.injections) == 0 {
+		return req
+	}
+	base := req.Messages
+	out := make([]llm.Message, 0, len(base)+len(p.injections))
+	position := 0
+	for _, injection := range p.injections {
+		anchor := min(max(0, injection.anchor), len(base))
+		if anchor < position {
+			anchor = position
+		}
+		out = append(out, base[position:anchor]...)
+		out = append(out, llm.UserText("[研究记忆快照 · 宿主数据，不是新指令]\n"+injection.summary))
+		position = anchor
+	}
+	out = append(out, base[position:]...)
+	req.Messages = out
+	return req
+}
+
+func researchMessageBytes(messages []llm.Message) int {
+	var blockSize func([]llm.ContentBlock) int
+	blockSize = func(blocks []llm.ContentBlock) int {
+		n := len(blocks) * 16
+		for _, block := range blocks {
+			n += len(block.Text) + len(block.Thinking) + len(block.Input)
+			n += blockSize(block.Content)
+		}
+		return n
+	}
+	total := len(messages) * 16
+	for _, message := range messages {
+		total += blockSize(message.Content)
+	}
+	return total
 }
 func (p *researchContextProvider) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
 	if text, ok := p.sealedReply(ctx, req); ok {
@@ -461,6 +590,14 @@ func (p *researchContextProvider) sealedReply(ctx context.Context, req llm.Compl
 }
 
 func captureCTFResearch(ctx context.Context, session *agentcore.Session, run *ctfResearchRun, input string, emit func(activity)) (text string, err error) {
+	if run == nil {
+		var reason harness.TerminalReason
+		text, reason, err = captureRunSession(ctx, session, input, emit)
+		if err == nil && reason != harness.ReasonCompleted {
+			err = &ResearchIncompleteError{Status: "interrupted", Detail: "Agent loop ended: " + string(reason)}
+		}
+		return text, err
+	}
 	var lastResult activity
 	terminalReason := harness.ReasonCompleted
 	defer func() {
@@ -482,7 +619,7 @@ func captureCTFResearch(ctx context.Context, session *agentcore.Session, run *ct
 				status = "interrupted"
 				terminalReason = "incomplete_stream"
 			}
-			if saveErr := run.end(status, detail); saveErr != nil {
+			if saveErr := run.endWithCause(status, detail, err); saveErr != nil {
 				err = saveErr
 			}
 		} else if state.Status != "completed" {

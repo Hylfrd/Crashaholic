@@ -34,7 +34,22 @@ const (
 	researchMaxCaptureBytes  = 32 << 10 // at most 256 MiB of captures per workspace
 	researchMaxEvidenceBytes = 16 << 20
 	researchMaxInputBytes    = 32 << 10
+	maxEntryEvidence         = 32
 )
+
+var errResearchStateCorrupt = errors.New("research state is corrupt or unsafe")
+
+type researchStateCorruptError struct {
+	message string
+	cause   error
+}
+
+func (e *researchStateCorruptError) Error() string { return e.message }
+func (e *researchStateCorruptError) Unwrap() error { return e.cause }
+
+func corruptResearchState(message string) error {
+	return &researchStateCorruptError{message: message, cause: errResearchStateCorrupt}
+}
 
 type ResearchMemory struct {
 	root string
@@ -105,6 +120,7 @@ type researchRequestReceipt struct {
 	Hash     string `json:"hash"`
 	EntryID  string `json:"entry_id,omitempty"`
 	Revision uint64 `json:"revision"`
+	Notice   string `json:"notice,omitempty"`
 }
 
 type ResearchMemoryState struct {
@@ -188,7 +204,19 @@ func NewResearchMemory(workDir string) (*ResearchMemory, error) {
 	}
 	m := &ResearchMemory{root: root, dir: filepath.Join(root, ".research")}
 	if _, err := m.readState(); err != nil {
-		return nil, err
+		if !errors.Is(err, errResearchStateCorrupt) {
+			return nil, err
+		}
+		// A damaged or secret-contaminated journal must not poison every
+		// turn. Move the original aside intact so it remains recoverable,
+		// then start from an empty in-memory state. Evidence files are left
+		// untouched, and the next successful write creates a fresh state.json.
+		if recoverErr := m.quarantineState(); recoverErr != nil {
+			return nil, fmt.Errorf("%w; quarantine failed: %v", err, recoverErr)
+		}
+		if _, err := m.readState(); err != nil {
+			return nil, err
+		}
 	}
 	return m, nil
 }
@@ -254,23 +282,68 @@ func (m *ResearchMemory) readState() (ResearchMemoryState, error) {
 	}
 	defer f.Close()
 	b, err := io.ReadAll(io.LimitReader(f, researchMaxStateBytes+1))
-	if err != nil || len(b) > researchMaxStateBytes {
-		return s, errors.New("research state exceeds size limit or is unreadable; original file preserved")
+	if err != nil {
+		return s, errors.New("research state cannot be read; original file preserved")
+	}
+	if len(b) > researchMaxStateBytes {
+		return s, corruptResearchState("research state exceeds size limit; original file preserved")
 	}
 	if err := strictResearchJSON(b, &s); err != nil {
-		return s, errors.New("research state is invalid; original file preserved")
+		return s, corruptResearchState("research state is invalid; original file preserved")
 	}
 	if s.Version != researchMemoryVersion || s.NextID == 0 || len(s.Entries) > researchMaxEntries || len(s.Observations) > researchMaxObservations {
-		return s, errors.New("research state version or capacity is invalid; original file preserved")
+		return s, corruptResearchState("research state version or capacity is invalid; original file preserved")
 	}
 	if err := validateResearchState(s); err != nil {
-		return s, err
+		return s, corruptResearchState(err.Error())
 	}
 	// Hand-edited or older files must not leak recognizable credentials via recall.
 	if researchContainsSecret(string(b)) {
-		return s, errors.New("research state contains possible plaintext credentials; refusing to expose it")
+		return s, corruptResearchState("research state contains possible plaintext credentials; refusing to expose it")
 	}
 	return s, nil
+}
+
+func (m *ResearchMemory) quarantineState() error {
+	unlock, err := m.lock(context.Background())
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	// Re-check under the same lock used by writers. Another process may have
+	// repaired the journal between the initial read and lock acquisition.
+	if _, err := m.readState(); err == nil {
+		return nil
+	} else if !errors.Is(err, errResearchStateCorrupt) {
+		return err
+	}
+	src, err := m.safeResearchPath(".research/state.json", false)
+	if err != nil {
+		return err
+	}
+	if _, err := os.Lstat(src); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	for attempt := 0; attempt < 16; attempt++ {
+		var nonce [4]byte
+		if _, err := rand.Read(nonce[:]); err != nil {
+			return err
+		}
+		name := fmt.Sprintf("state.corrupt-%s-%s.json", time.Now().UTC().Format("20060102T150405Z"), hex.EncodeToString(nonce[:]))
+		dst, err := m.safeResearchPath(".research/"+name, false)
+		if err != nil {
+			return err
+		}
+		if _, err := os.Lstat(dst); err == nil {
+			continue
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return os.Rename(src, dst)
+	}
+	return errors.New("could not allocate a quarantine filename")
 }
 
 func (m *ResearchMemory) Snapshot() (ResearchMemoryState, error) { return m.readState() }
@@ -287,7 +360,7 @@ func validateResearchState(s ResearchMemoryState) error {
 	}
 	ids := map[string]bool{}
 	for _, e := range s.Entries {
-		if !researchIDPattern.MatchString(e.ID) || !strings.HasPrefix(e.ID, "r") || ids[e.ID] || !researchKind(e.Kind) || e.Summary == "" || len(e.Summary) > 3000 || len(e.Scope) > 1200 || len(e.Evidence) > 8 || len(e.EvidenceIDs) > 8 {
+		if !researchIDPattern.MatchString(e.ID) || !strings.HasPrefix(e.ID, "r") || ids[e.ID] || !researchKind(e.Kind) || e.Summary == "" || len(e.Summary) > 3000 || len(e.Scope) > 1200 || len(e.Evidence) > maxEntryEvidence || len(e.EvidenceIDs) > maxEntryEvidence {
 			return invalid
 		}
 		ids[e.ID] = true
@@ -541,6 +614,7 @@ func (m *ResearchMemory) Record(ctx context.Context, in ResearchRecordInput) (Re
 			result.Revision = r.Revision
 			result.EntryID = r.EntryID
 			result.Duplicate = true
+			result.Notice += r.Notice
 			return result, nil
 		}
 	}
@@ -580,8 +654,8 @@ func (m *ResearchMemory) Record(ctx context.Context, in ResearchRecordInput) (Re
 		if err != nil {
 			return result, err
 		}
-		if len(e.Evidence) > 8 || len(e.EvidenceIDs) > 8 {
-			return result, errors.New("at most eight local files and eight tool evidence IDs per entry")
+		if len(e.Evidence) > maxEntryEvidence || len(e.EvidenceIDs) > maxEntryEvidence {
+			return result, fmt.Errorf("at most %d local files and %d tool evidence IDs per entry", maxEntryEvidence, maxEntryEvidence)
 		}
 		entry := ResearchMemoryEntry{Kind: e.Kind, Summary: summary, Scope: scope, Support: "unverified", CreatedAt: time.Now().UTC().Format(time.RFC3339Nano)}
 		for _, v := range e.Evidence {
@@ -591,7 +665,7 @@ func (m *ResearchMemory) Record(ctx context.Context, in ResearchRecordInput) (Re
 			}
 			entry.Evidence = append(entry.Evidence, ev)
 		}
-		entry.EvidenceIDs, err = researchTextList(e.EvidenceIDs, 8, 80)
+		entry.EvidenceIDs, err = researchTextList(e.EvidenceIDs, maxEntryEvidence, 80)
 		if err != nil {
 			return result, err
 		}
@@ -615,9 +689,9 @@ func (m *ResearchMemory) Record(ctx context.Context, in ResearchRecordInput) (Re
 		if entry.Kind == "fact" && len(entry.Evidence) == 0 && allToolErrors {
 			return result, errors.New("failed tool calls alone cannot support a fact; record failure or hypothesis, or obtain successful evidence")
 		}
-		knownEntries := map[string]bool{}
+		knownEntries := map[string]ResearchMemoryEntry{}
 		for _, v := range s.Entries {
-			knownEntries[v.ID] = true
+			knownEntries[v.ID] = v
 		}
 		entry.DependsOn, err = researchTextList(e.DependsOn, 16, 80)
 		if err != nil {
@@ -628,7 +702,7 @@ func (m *ResearchMemory) Record(ctx context.Context, in ResearchRecordInput) (Re
 			return result, err
 		}
 		for _, id := range append(append([]string{}, entry.DependsOn...), entry.Supersedes...) {
-			if !knownEntries[id] {
+			if _, ok := knownEntries[id]; !ok {
 				return result, errors.New("unknown entry ID in depends_on or supersedes; no record saved. " + researchEvidenceIDHint + " " + researchRecordShapeHint)
 			}
 		}
@@ -648,7 +722,23 @@ func (m *ResearchMemory) Record(ctx context.Context, in ResearchRecordInput) (Re
 			entry.Support = "observed_tool_evidence"
 		}
 		if (entry.Kind == "fact" || entry.Kind == "refutation" || entry.Kind == "failure") && entry.Support == "unverified" {
-			return result, errors.New("facts, refutations and failures require existing evidence; use hypothesis until evidence is available")
+			entry.Kind = "hypothesis"
+			result.Notice += "\n未附有效证据，条目已按 hypothesis 保存，不能视为已确认事实。"
+		}
+		if entry.Kind == "hypothesis" && entry.Support == "unverified" && len(entry.Supersedes) > 0 {
+			kept := make([]string, 0, len(entry.Supersedes))
+			var ignored []string
+			for _, id := range entry.Supersedes {
+				if researchVerifiedConclusion(knownEntries[id]) {
+					ignored = append(ignored, id)
+					continue
+				}
+				kept = append(kept, id)
+			}
+			entry.Supersedes = kept
+			if len(ignored) > 0 {
+				result.Notice += "\n未附有效证据的 hypothesis 不能取代已验证结论，已忽略 supersedes " + strings.Join(ignored, ", ") + "。"
+			}
 		}
 		entry.ID = fmt.Sprintf("r%06d", s.NextID)
 		s.NextID++
@@ -659,7 +749,8 @@ func (m *ResearchMemory) Record(ctx context.Context, in ResearchRecordInput) (Re
 	s.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	result.Revision = s.Revision
 	if in.RequestID != "" {
-		s.Receipts = append(s.Receipts, researchRequestReceipt{ID: in.RequestID, Hash: hash, EntryID: result.EntryID, Revision: s.Revision})
+		extraNotice := strings.TrimPrefix(result.Notice, researchMemoryNotice)
+		s.Receipts = append(s.Receipts, researchRequestReceipt{ID: in.RequestID, Hash: hash, EntryID: result.EntryID, Revision: s.Revision, Notice: extraNotice})
 		if len(s.Receipts) > 256 {
 			s.Receipts = s.Receipts[len(s.Receipts)-256:]
 		}
@@ -673,6 +764,17 @@ func (m *ResearchMemory) Record(ctx context.Context, in ResearchRecordInput) (Re
 func researchKind(kind string) bool {
 	switch kind {
 	case "fact", "hypothesis", "refutation", "failure", "decision":
+		return true
+	}
+	return false
+}
+
+func researchVerifiedConclusion(e ResearchMemoryEntry) bool {
+	if e.Support == "unverified" {
+		return false
+	}
+	switch e.Kind {
+	case "fact", "refutation", "failure":
 		return true
 	}
 	return false
@@ -935,8 +1037,15 @@ func (m *ResearchMemory) ContextSummary() string {
 
 func researchContextEntries(entries []ResearchMemoryEntry) []ResearchMemoryEntry {
 	superseded := map[string]bool{}
+	byID := make(map[string]ResearchMemoryEntry, len(entries))
+	for _, e := range entries {
+		byID[e.ID] = e
+	}
 	for _, e := range entries {
 		for _, id := range e.Supersedes {
+			if e.Kind == "hypothesis" && e.Support == "unverified" && researchVerifiedConclusion(byID[id]) {
+				continue
+			}
 			superseded[id] = true
 		}
 	}
@@ -992,7 +1101,11 @@ var researchSecretPatterns = []struct {
 }{
 	{regexp.MustCompile(`(?i)\b(?:authorization|proxy-authorization)["']?\s*[=:]\s*[^\r\n,}]+`), []string{"authorization"}},
 	{regexp.MustCompile(`(?i)\b(?:cookie|set-cookie)["']?\s*[=:]\s*[^\r\n}]+`), []string{"cookie"}},
-	{regexp.MustCompile(`(?i)\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|password|passwd|pwd|secret|secret[_-]?key|client[_-]?secret)["']?\s*[=:]\s*(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,"';&}]+)`), []string{"key", "token", "pass", "pwd", "secret"}},
+	// Require the credential name to begin a field, rather than matching an
+	// arbitrary "-token" suffix in a harmless header or identifier such as
+	// "X-Vought-Token:". Prefixes include JSON quote/comma/brace delimiters and
+	// ordinary prose separators.
+	{regexp.MustCompile(`(?i)(?:^|[\s,{;"'])(?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|password|passwd|pwd|secret|secret[_-]?key|client[_-]?secret)["']?\s*[=:]\s*(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,"';&}]+)`), []string{"key", "token", "pass", "pwd", "secret"}},
 	{regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{8,}`), []string{"bearer"}},
 	{regexp.MustCompile(`(?i)\bBasic\s+[A-Za-z0-9+/]{8,}={0,2}`), []string{"basic"}},
 	{regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}`), []string{"eyj"}},
@@ -1095,7 +1208,7 @@ func (m *ResearchMemory) Tools(readOnly bool) []actool.CoreTool {
 	if readOnly {
 		return []actool.CoreTool{recall}
 	}
-	record := actool.Build(actool.Spec{Name: "research_record", Description: "Persist an objective, completion criteria, next_steps and an evidence-linked entry. " + researchRecordShapeHint + " " + researchEvidenceIDHint + " Evidence file paths must be relative to the actual research root: " + m.root + ". Do not assume the worker's current directory is the research root. For a file outside this root, read it using an available tool, then cite the returned t... observation ID in entry.evidence_ids. Evidence existence does not prove a claim. Never store credentials; use cred:label. Reuse request_id only for an identical retry.", Schema: researchRecordSchema(), Concurrent: concurrent, Permissions: allow, Run: func(ctx context.Context, in json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
+	record := actool.Build(actool.Spec{Name: "research_record", Description: "Persist an objective, completion criteria, next_steps and an evidence-linked entry. " + researchRecordShapeHint + " " + researchEvidenceIDHint + " Evidence file paths must be relative to the actual research root: " + m.root + ". Do not assume the worker's current directory is the research root. For a file outside this root, read it using an available tool, then cite the returned t... observation ID in entry.evidence_ids. Evidence existence does not prove a claim. fact/refutation/failure without supporting evidence is saved as hypothesis and reported in notice. Never store credentials; use cred:label. Reuse request_id only for an identical retry.", Schema: researchRecordSchema(), Concurrent: concurrent, Permissions: allow, Run: func(ctx context.Context, in json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
 		var req ResearchRecordInput
 		if len(in) > researchMaxInputBytes {
 			return actool.Errorf("record input exceeds 32 KiB"), nil
@@ -1129,11 +1242,11 @@ func researchRecordSchema() map[string]any {
 		"description": str(1000),
 	}}
 	entry := map[string]any{"type": "object", "additionalProperties": false, "required": []string{"kind", "summary"}, "description": "One research entry. kind, summary and evidence references belong inside this object; next_steps belongs at the root.", "properties": map[string]any{
-		"kind":            map[string]any{"type": "string", "enum": []string{"fact", "hypothesis", "refutation", "failure", "decision"}, "description": "Entry type; use hypothesis until supporting evidence is available."},
+		"kind":            map[string]any{"type": "string", "enum": []string{"fact", "hypothesis", "refutation", "failure", "decision"}, "description": "Entry type; fact/refutation/failure without supporting evidence is saved as hypothesis."},
 		"summary":         described(str(3000), "Claim or observation to record, inside entry rather than at the root."),
 		"scope":           str(1200),
-		"evidence":        map[string]any{"type": "array", "items": evidence, "maxItems": 8},
-		"evidence_ids":    described(arr(8), "Existing host-created t... tool observation IDs only. These IDs belong here, never in depends_on or supersedes."),
+		"evidence":        described(map[string]any{"type": "array", "items": evidence, "maxItems": maxEntryEvidence}, fmt.Sprintf("最多 %d 项证据文件；选最关键的文件，更多内容写入 handoff 或共享文件。路径相对研究根目录，不是 worker 当前目录。", maxEntryEvidence)),
+		"evidence_ids":    described(arr(maxEntryEvidence), fmt.Sprintf("最多 %d 个宿主生成的 t... 工具观察编号，只选最关键的观察。它们属于这里，不能放进 depends_on 或 supersedes；更多细节写进 handoff/共享文件。", maxEntryEvidence)),
 		"depends_on":      described(arr(16), "Existing r... research entry IDs this entry depends on. Do not put t... tool observation IDs here; use evidence_ids for those."),
 		"supersedes":      described(arr(8), "Existing r... research entry IDs replaced by this entry. Do not put t... tool observation IDs here; use evidence_ids for those."),
 		"credential_refs": arr(8),

@@ -3,9 +3,7 @@ package tui
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,6 +12,7 @@ import (
 
 	"github.com/Autumn-27/artex/internal/project"
 	"github.com/gdamore/tcell/v2"
+	"github.com/google/uuid"
 )
 
 type composer struct {
@@ -180,74 +179,54 @@ func (a *app) applyClip(c clipResult) {
 	a.attach(c.paths, c.png)
 }
 
-func readLocalFile(path string, left int64) ([]byte, error) {
-	st, err := os.Lstat(path)
-	if err != nil {
-		return nil, err
-	}
-	if !st.Mode().IsRegular() {
-		return nil, errors.New("请选择普通文件")
-	}
-	if st.Size() > left {
-		return nil, errors.New("附件总大小超过 128 MiB")
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, left+1))
-	if int64(len(data)) > left {
-		return nil, errors.New("附件总大小超过 128 MiB")
-	}
-	return data, err
-}
-
 func (a *app) attach(paths []string, png []byte) {
 	c := &a.compose
 	list := slices.Clone(c.files)
-	left := int64(project.MaxUploadBytes)
 	used := map[string]bool{}
 	for _, f := range list {
-		left -= int64(len(f.Data))
 		used[strings.ToLower(f.Name)] = true
 	}
 	if len(png) > 0 {
 		paths = append(paths, "")
 	}
-	if len(paths)+len(list) > project.MaxFiles {
-		a.note = "最多添加 128 个附件"
-		return
-	}
 	for _, p := range paths {
 		name := filepath.Base(p)
-		var data []byte
+		var upload project.Upload
 		if p == "" {
-			data = png
 			for i := 1; ; i++ {
 				name = fmt.Sprintf("image-%03d.png", i)
 				if !used[name] {
 					break
 				}
 			}
+			dir := filepath.Join(a.cfg.Root, "temp", "tui-uploads")
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				a.note = err.Error()
+				return
+			}
+			target := filepath.Join(dir, uuid.NewString()+".png")
+			if err := os.WriteFile(target, png, 0600); err != nil {
+				a.note = err.Error()
+				return
+			}
+			upload = project.Upload{Name: name, Path: target, Size: int64(len(png)), IsImage: true}
 		} else {
 			if used[strings.ToLower(name)] {
 				a.note = "已有同名附件 " + name
 				return
 			}
-			var err error
-			data, err = readLocalFile(p, left)
+			st, err := os.Lstat(p)
 			if err != nil {
 				a.note = err.Error()
 				return
 			}
+			if !st.Mode().IsRegular() {
+				a.note = "请选择普通文件"
+				return
+			}
+			upload = project.Upload{Name: name, Path: p, Size: st.Size()}
 		}
-		left -= int64(len(data))
-		if left < 0 {
-			a.note = "附件总大小超过 128 MiB"
-			return
-		}
-		list = append(list, project.Upload{Name: name, Data: data})
+		list = append(list, upload)
 		used[strings.ToLower(name)] = true
 	}
 	c.files = list
@@ -395,5 +374,5 @@ func (a *app) drawComposer(x, w, y int) {
 	}
 	a.fill(x, y, w, 2, panel)
 	a.put(x+1, y, w-2, fmt.Sprintf("%s %d/%d   %s", kind, c.index+1, len(c.files), f.Name), mint, panel, true)
-	a.put(x+1, y+1, w-2, fmt.Sprintf("%.1f KiB   Tab 切换   Ctrl+X 移除", float64(len(f.Data))/1024), text, panel, false)
+	a.put(x+1, y+1, w-2, fmt.Sprintf("%.1f KiB   Tab 切换   Ctrl+X 移除", float64(f.Size)/1024), text, panel, false)
 }

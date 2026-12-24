@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -14,12 +15,29 @@ import (
 
 // activity carries one session event to the project progress callback.
 type activity struct {
-	Kind, Tool, Detail        string
-	CallID, Public, Execution string
-	TextBytes                 int
-	Interrupted               bool
-	IsError                   bool
-	Usage                     *llm.Usage
+	Kind, Tool, Detail  string
+	CallID              string
+	Instruction, Result string
+	Interrupted         bool
+	IsError             bool
+	Usage               *llm.Usage
+}
+
+const maxToolDetailBytes = 128 << 10
+
+func boundedToolDetail(s string) string {
+	if s == "" {
+		return ""
+	}
+	original := len(s)
+	if len(s) > maxToolDetailBytes {
+		n := maxToolDetailBytes
+		for n > 0 && !utf8.RuneStart(s[n]) {
+			n--
+		}
+		s = s[:n] + "\n…（已截断，原始 " + strconv.Itoa(original) + " 字节）"
+	}
+	return s
 }
 
 var ErrIncompleteRun = errors.New("执行流缺少有效终止事件，已保留收到的内容与用量")
@@ -85,10 +103,11 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 				continue
 			}
 			flush()
-			name, params := researchTarget(ev.ToolUse.Name, ev.ToolUse.Input)
+			rawInstruction := boundedToolDetail(string(ev.ToolUse.Input))
+			name, _ := researchTarget(ev.ToolUse.Name, ev.ToolUse.Input)
 			toolNames[ev.ToolUse.ID] = name
 			lastTool.start(ev.ToolUse.ID, name)
-			rec(activity{Kind: "tool_use", CallID: ev.ToolUse.ID, Tool: name, Public: publicAction(name, params), Execution: executionInput(name, params)})
+			rec(activity{Kind: "tool_use", CallID: ev.ToolUse.ID, Tool: name, Instruction: rawInstruction})
 		case harness.KindToolResult:
 			if ev.ToolResult == nil {
 				continue
@@ -96,20 +115,19 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 			flush()
 			lastTool.done(ev.ToolResult.ToolUseID)
 			a := activity{Kind: "tool_result", CallID: ev.ToolResult.ToolUseID, Tool: toolNames[ev.ToolResult.ToolUseID], IsError: ev.ToolResult.IsError}
+			var resultText strings.Builder
 			for _, block := range ev.ToolResult.Content {
 				if block.Type == llm.BlockText {
-					if a.TextBytes == 0 {
-						a.Execution = executionResult(a.Tool, block.Text, a.IsError)
+					if resultText.Len() > 0 {
+						resultText.WriteByte('\n')
 					}
-					a.TextBytes += len(block.Text)
-					if !a.IsError && a.Public == "" {
-						a.Public = publicResult(a.Tool, block.Text)
-					}
+					resultText.WriteString(block.Text)
 					if a.IsError && (ctx.Err() != nil || block.Text == "tool execution interrupted") {
 						a.Interrupted = true
 					}
 				}
 			}
+			a.Result = boundedToolDetail(resultText.String())
 			rec(a)
 			delete(toolNames, ev.ToolResult.ToolUseID)
 		case harness.KindText:

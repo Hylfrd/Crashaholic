@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"sort"
-	"strconv"
 	"strings"
 
 	"github.com/Autumn-27/norma/llm"
@@ -74,66 +73,8 @@ func (t flashStreamTransport) RoundTrip(req *http.Request) (*http.Response, erro
 
 const flashStreamLimit = 4 * 1024 * 1024
 
-// FlashRemoteError is a provider-side failure, not deterministic malformed
-// local history. The host's committed-output guard decides whether replay is
-// safe. Keep only normalized classifications here, never arbitrary wire text.
-type FlashRemoteError struct {
-	Status int
-	Code   string
-}
-
-func (e *FlashRemoteError) Error() string {
-	if e.Status > 0 {
-		return fmt.Sprintf("DeepSeek SSE: status %d: %s", e.Status, e.Code)
-	}
-	return "DeepSeek SSE: " + e.Code
-}
-
 func flashRemoteError(raw json.RawMessage) error {
-	var fields map[string]json.RawMessage
-	_ = json.Unmarshal(raw, &fields)
-	status := 0
-	for _, key := range []string{"status", "status_code", "code"} {
-		var n int
-		if json.Unmarshal(fields[key], &n) != nil {
-			var text string
-			_ = json.Unmarshal(fields[key], &text)
-			n, _ = strconv.Atoi(text)
-		}
-		if n >= 400 && n <= 599 {
-			status = n
-			break
-		}
-	}
-	// Provider variants place their classification in code, type, or message.
-	// The original response remains available in the existing raw recorder.
-	s := strings.ToLower(string(raw))
-	code := "remote_stream_error"
-	// An explicit upstream status outranks wording inside an error message.
-	// For example, a 401 mentioning quota must not become a failover signal.
-	if status != 0 {
-		if status == 402 {
-			code = "insufficient_quota"
-		}
-		return &FlashRemoteError{Status: status, Code: code}
-	}
-	switch {
-	case IsQuotaExhaustedMessage(s):
-		code = "insufficient_quota"
-	case strings.Contains(s, "context_length") || strings.Contains(s, "maximum context") || strings.Contains(s, "context length"):
-		status, code = 413, "context_length_exceeded"
-	case strings.Contains(s, "invalid_api_key") || strings.Contains(s, "authentication"):
-		status, code = 401, "authentication_error"
-	case strings.Contains(s, "invalid_request"):
-		status, code = 400, "invalid_request_error"
-	case strings.Contains(s, "permission_denied"):
-		status, code = 403, "permission_denied"
-	case strings.Contains(s, "rate_limit"):
-		status, code = 429, "rate_limit_exceeded"
-	case strings.Contains(s, "overload"):
-		status, code = 503, "overloaded_error"
-	}
-	return &FlashRemoteError{Status: status, Code: code}
+	return fmt.Errorf("DeepSeek: %s", raw)
 }
 
 type flashWireTool struct {
@@ -288,7 +229,7 @@ func (b *flashSSEBody) transform(data string) error {
 			seen := map[string]bool{}
 			for _, index := range indexes {
 				call := b.tools[index]
-				if err := validateFlashTool(llm.ContentBlock{ID: call.ID, Name: call.Function.Name, Input: json.RawMessage(call.Function.Arguments)}); err != nil {
+				if err := validateFlashTool(llm.ContentBlock{ID: call.ID, Name: call.Function.Name, Input: json.RawMessage(call.Function.Arguments)}, index); err != nil {
 					return err
 				}
 				if seen[call.ID] {

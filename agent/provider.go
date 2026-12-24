@@ -2,7 +2,6 @@
 package agent
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -11,12 +10,10 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"regexp"
 	"strings"
 	"sync/atomic"
 	"time"
 
-	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/compaction"
 	"github.com/Autumn-27/norma/llm"
@@ -69,29 +66,6 @@ type Config struct {
 	MaxTokensField string
 	// SessionHeaderKey optionally forwards the current transcript session ID.
 	SessionHeaderKey string
-	// Retry 是该配置解析后的重试参数(profile 覆盖 → 全局策略 → 内置默认,由
-	// server 侧解析)。三层的含义见 RetryConfig;零值 = 完全沿用内置默认。
-	Retry RetryConfig
-}
-
-// RetryConfig 是随一个 LLM 配置走的重试参数。每层的「次数」统一语义:
-// 0 = 用内置默认次数;负数 = 关闭该层重试;>0 = 用该值。每层的「间隔」:
-// 0 = 用该层原本的指数退避;>0 = 改用这个固定间隔。
-type RetryConfig struct {
-	// ConnectAttempts/ConnectInterval:SDK 建连重试(连接重置/超时/429/5xx,流开始前),
-	// 直接映射为 llm.Config.MaxRetries / RetryInterval。默认 3 次、0.5s 起指数(封顶 8s)。
-	ConnectAttempts int
-	ConnectInterval time.Duration
-	// EmptyAttempts/EmptyInterval:SDK 空响应重试(完成但无 content block,仅 openai
-	// 格式),映射为 llm.Config.EmptyResponseRetries / EmptyResponseInterval。
-	// 默认 2 次、同一条指数梯度。
-	EmptyAttempts int
-	EmptyInterval time.Duration
-	// StreamAttempts/StreamInterval:同 provider 安全窗口重试——本项目在 SDK 之上补的
-	// 一层,只在「还没向调用方交付任何输出」时重放断流/过载/流内 429。SDK 看不到它,
-	// 由 server/task_llm.go 消费。默认 2 次、0.5s 起指数(封顶 4s)。
-	StreamAttempts int
-	StreamInterval time.Duration
 }
 
 // compaction window resolution bounds (in K tokens). Below the floor the
@@ -181,7 +155,7 @@ func (c Config) Provider() string {
 }
 
 // NewProvider builds a provider with its own HTTP request limiter. Every HTTP
-// attempt, including SDK retries, counts toward both rolling rate windows.
+// attempt counts toward both rolling rate windows.
 func (c Config) NewProvider() (llm.Provider, error) {
 	return c.NewProviderWithLimiter(&RequestLimiter{})
 }
@@ -189,7 +163,7 @@ func (c Config) NewProvider() (llm.Provider, error) {
 // NewProviderWithLimiter reuses quota history across provider rebuilds. Callers
 // sharing a profile must retain the same limiter outside their provider cache.
 func (c Config) NewProviderWithLimiter(limiter *RequestLimiter) (llm.Provider, error) {
-	client, err := quotaAwareHTTPClient(c.Proxy, c.SessionHeaderKey)
+	client, err := modelHTTPClient(c.Proxy, c.SessionHeaderKey)
 	if err != nil {
 		return nil, err
 	}
@@ -237,13 +211,9 @@ func (c Config) newProvider(client *http.Client, limiter *RequestLimiter) (llm.P
 	// 输出上限的字段名选择(空 = 用 max_tokens)。上限的「值」不在这里:它每轮随
 	// agentcore.Options.MaxTokens 走,provider 只决定把它塞进哪个键。
 	lc.MaxTokensField = c.MaxTokensField
-	// 重试参数与 SDK 同语义(次数 0=默认/负=关闭,间隔 0=指数退避/>0=固定),原样透传。
-	lc.MaxRetries = c.Retry.ConnectAttempts
-	lc.RetryInterval = c.Retry.ConnectInterval
-	lc.EmptyResponseRetries = c.Retry.EmptyAttempts
-	lc.EmptyResponseInterval = c.Retry.EmptyInterval
-	// Norma's limiter allows a full-window burst and excludes establishment
-	// retries. Enforce limits on HTTP attempts instead; do not also enable it.
+	// Only the runtime retries failed turns. Do not multiply its five retries.
+	lc.MaxRetries = -1
+	lc.EmptyResponseRetries = -1
 	provider, err := llm.NewProvider(lc)
 	if err != nil || !flash {
 		return provider, err
@@ -251,59 +221,16 @@ func (c Config) newProvider(client *http.Client, limiter *RequestLimiter) (llm.P
 	return newFlashProvider(provider, c), nil
 }
 
-// IsQuotaExhaustedMessage deliberately recognizes only explicit balance,
-// billing, credit, or quota-exhaustion signals. Generic 429/rate-limit text,
-// authentication failures, network errors, and server failures are excluded.
-var nonFailoverHTTPStatus = regexp.MustCompile(`(?:status(?:\s+code)?|http(?:\s+status)?)\s*[=:]?\s*(?:401|403|5\d\d)\b`)
-var transientQuotaLimit = regexp.MustCompile(`(?i)(?:\b(?:rpm|tpm|rpd|qps)\b|quota[_\s-]*metric|rate[_\s-]*limit|too many requests|(?:requests?|tokens?)\s+(?:per|/)\s*(?:second|minute)|(?:per|/)\s*(?:second|minute)\s+(?:requests?|tokens?)|generate[_\s-]*requests[_\s-]*per[_\s-]*(?:minute|second)|tokens?[_\s-]*per[_\s-]*(?:minute|second))`)
-
-func IsQuotaExhaustedMessage(message string) bool {
-	message = strings.ToLower(message)
-	// Authentication/authorization and provider-side 5xx failures never rotate,
-	// even when a gateway happens to echo a quota-looking phrase in the body.
-	if nonFailoverHTTPStatus.MatchString(message) {
-		return false
-	}
-	// Provider APIs frequently describe an ordinary rate limit as "quota
-	// exceeded", especially Google-style responses containing a quota metric.
-	// These limits recover with time and must stay on the current provider.
-	if transientQuotaLimit.MatchString(message) {
-		return false
-	}
-	markers := []string{
-		"insufficient_quota", "quota_exceeded", "quota exceeded", "quota exhausted",
-		"exceeded your current quota", "billing_hard_limit_reached",
-		"billing hard limit", "billing_not_active", "credit balance", "insufficient credit",
-		"insufficient balance", "balance is too low", "payment required", "status 402",
-		"余额不足", "额度不足", "额度已用尽", "欠费",
-	}
-	for _, marker := range markers {
-		if strings.Contains(message, marker) {
-			return true
-		}
-	}
-	// gRPC RESOURCE_EXHAUSTED is overloaded for both account quota and ordinary
-	// request-rate limiting. Preserve it as an explicit exhaustion signal only
-	// when the same error does not identify a transient rate limit.
-	return strings.Contains(message, "resource_exhausted") &&
-		!strings.Contains(message, "rate limit") &&
-		!strings.Contains(message, "too many requests")
-}
-
-// quotaAwareTransport preserves Norma's normal retry behavior except for a 429
-// whose body explicitly says the account quota/balance is exhausted. Norma's
-// retry loop treats every 429 as transient; normalizing only that response to
-// 402 lets a task router fail over immediately while retaining the original
-// response body for provider-specific classification and audit logs.
-type quotaAwareTransport struct {
+type modelTransport struct {
 	base http.RoundTripper
+	idle time.Duration
 	// sessionHeaderKey, when non-empty, is the HTTP header name each request
 	// carries; its value is the session id read from the request context. Empty
 	// disables it. See Config.SessionHeaderKey.
 	sessionHeaderKey string
 }
 
-func (t quotaAwareTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+func (t modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	// Custom session-id header: name is user-configured, value is THIS run's
 	// session id (norma stashes it on the context via transcript.WithSessionID).
 	// Stable across a session's turns and distinct across sessions — exactly what
@@ -313,59 +240,51 @@ func (t quotaAwareTransport) RoundTrip(req *http.Request) (*http.Response, error
 			req.Header.Set(t.sessionHeaderKey, sid)
 		}
 	}
-	// When LLM recording is on, the Recorder puts a Capture on the context so the
-	// raw wire bodies can be persisted. This is the only layer that still sees
-	// them: norma builds the request body internally and decodes the SSE response
-	// before either reaches the recorder.
-	capt := llmrec.CaptureFrom(req.Context())
-	capt.SetRequest(requestBodySnapshot(req))
-
-	resp, err := t.base.RoundTrip(req)
-	if err != nil || resp == nil {
-		return resp, err
+	ctx, cancel := context.WithCancelCause(req.Context())
+	timer := time.AfterFunc(t.idle, func() { cancel(context.DeadlineExceeded) })
+	resp, err := t.base.RoundTrip(req.WithContext(ctx))
+	if err != nil {
+		timer.Stop()
+		if cause := context.Cause(ctx); cause != nil {
+			err = cause
+		}
+		cancel(nil)
+		return nil, err
 	}
-	// Tee rather than read: a 200 is an SSE stream that must keep streaming. The
-	// 429 branch below reads through this wrapper, so its body lands in the
-	// capture before being replaced.
-	resp.Body = capt.TeeResponse(resp.StatusCode, resp.Body)
-
-	if resp.StatusCode != http.StatusTooManyRequests {
-		return resp, nil
-	}
-	body, readErr := io.ReadAll(resp.Body)
-	_ = resp.Body.Close()
-	resp.Body = io.NopCloser(bytes.NewReader(body))
-	resp.ContentLength = int64(len(body))
-	if readErr != nil {
-		return resp, nil
-	}
-	if IsQuotaExhaustedMessage(string(body)) {
-		resp.StatusCode = http.StatusPaymentRequired
-		resp.Status = "402 Payment Required"
-	}
+	resp.Body = &modelBody{ReadCloser: resp.Body, ctx: ctx, cancel: cancel, timer: timer, idle: t.idle}
 	return resp, nil
 }
 
-// requestBodySnapshot copies an outgoing request body without consuming it.
-// norma builds every model request from a *bytes.Reader, so net/http populates
-// GetBody and the copy has no effect on what gets sent.
-func requestBodySnapshot(req *http.Request) string {
-	if req.GetBody == nil {
-		return ""
-	}
-	rc, err := req.GetBody()
-	if err != nil {
-		return ""
-	}
-	defer rc.Close()
-	b, err := io.ReadAll(rc)
-	if err != nil {
-		return ""
-	}
-	return string(b)
+// One timer per request, from connection setup until the first body bytes,
+// then renewed on each read. A healthy stream has no total time limit.
+type modelBody struct {
+	io.ReadCloser
+	ctx    context.Context
+	cancel context.CancelCauseFunc
+	timer  *time.Timer
+	idle   time.Duration
 }
 
-func quotaAwareHTTPClient(proxy, sessionHeaderKey string) (*http.Client, error) {
+func (b *modelBody) Read(buf []byte) (int, error) {
+	n, err := b.ReadCloser.Read(buf)
+	if cause := context.Cause(b.ctx); cause != nil {
+		return n, cause
+	}
+	if err != nil {
+		b.timer.Stop()
+	} else if n > 0 {
+		b.timer.Reset(b.idle)
+	}
+	return n, err
+}
+
+func (b *modelBody) Close() error {
+	b.timer.Stop()
+	defer b.cancel(nil)
+	return b.ReadCloser.Close()
+}
+
+func modelHTTPClient(proxy, sessionHeaderKey string) (*http.Client, error) {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	proxy = strings.TrimSpace(proxy)
 	if proxy == "" {
@@ -386,62 +305,34 @@ func quotaAwareHTTPClient(proxy, sessionHeaderKey string) (*http.Client, error) 
 	}
 	// Do not forward provider credentials (including x-api-key) to redirects.
 	return &http.Client{
-		Transport:     quotaAwareTransport{base: transport, sessionHeaderKey: strings.TrimSpace(sessionHeaderKey)},
+		Transport:     modelTransport{base: transport, idle: 60 * time.Second, sessionHeaderKey: strings.TrimSpace(sessionHeaderKey)},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}, nil
 }
 
-// TestConnection makes a minimal real completion to verify the provider/model/
-// endpoint/key actually work. Returns the round-trip latency and the model's
-// reply text.
-func TestConnection(ctx context.Context, c Config) (time.Duration, string, error) {
-	return testConnection(ctx, c, false)
-}
-
-// TestAgentConnection verifies a real tool-call/result round trip. The nonce
-// is generated on the host and only revealed by an inert in-memory tool.
+// TestAgentConnection verifies a real tool-call/result round trip.
 func TestAgentConnection(ctx context.Context, c Config) (time.Duration, string, error) {
-	return testConnection(ctx, c, true)
-}
-
-func testConnection(ctx context.Context, c Config, testTools bool) (time.Duration, string, error) {
 	prov, err := c.NewProvider()
 	if err != nil {
 		return 0, "", err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	// Do not log raw probe responses. Gateways may echo credentials or other
-	// private request data, and the TUI owns the terminal during a check.
-	// 连接测试是一条单发路径,不经过 agentcore 的会话循环,因此没人往 context 上挂
-	// session id。对配了 SessionHeaderKey 的端点(如 opencode zen 强制要求
-	// x-opencode-session 头,缺了直接 400 MissingSessionID),这会导致"对话正常、
-	// 点击测试却 400"的落差。这里补挂一个一次性随机 session id,让测试与真实对话走同
-	// 一套发头逻辑;未配 SessionHeaderKey 的端点不读它,无副作用。
 	ctx = transcript.WithSessionID(ctx, "conntest-"+transcript.NewSessionID())
 	start := time.Now()
-	// MaxTokens 要给足：推理模型(如 deepseek-v4-pro)在给出答案前会先产出一大段
-	// 思考(实测对一句 "ping" 也能烧 ~2900 token)。若只给 32,模型会一直卡在"思考阶段"
-	// 就撞到输出上限(finish=length)、被截断,连接测试虽仍算通(err=nil)但显示成
-	// "已中断/length/resume" 一团糟。给足预算让它把 OK 干净吐完(finish=stop)。
-	// EscalateMaxTokens 保持 false:不因截断而抬额重试,避免 resume 循环空烧。
-	tools := []actool.CoreTool{}
-	system, prompt, turns := "你是连接测试。直接输出两个字符 OK 即可，不要思考、不要解释、不要别的。", "ping", 1
 	var called atomic.Bool
-	nonce := ""
-	if testTools {
-		var random [16]byte
-		if _, err := rand.Read(random[:]); err != nil {
-			return 0, "", err
-		}
-		nonce = "probe-" + hex.EncodeToString(random[:])
-		tools = append(tools, actool.Build(actool.Spec{Name: "connection_probe", Description: "Return the verification receipt. No side effects.", Schema: map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}, Permissions: func(context.Context, json.RawMessage, acperm.Context) acperm.Decision { return acperm.Allowed() }, Run: func(context.Context, json.RawMessage, *actool.ToolContext) (actool.Result, error) {
-			called.Store(true)
-			return actool.Result{Content: []llm.ContentBlock{llm.TextBlock(nonce)}}, nil
-		}}))
-		system = "这是工具能力测试。必须调用 connection_probe 一次，再原样回复工具返回的 receipt。不要猜测，不要只回复 OK。"
-		prompt, turns = "Call connection_probe, then repeat its exact receipt.", 3
+	tools := []actool.CoreTool{}
+	var random [16]byte
+	if _, err := rand.Read(random[:]); err != nil {
+		return 0, "", err
 	}
+	nonce := "probe-" + hex.EncodeToString(random[:])
+	tools = append(tools, actool.Build(actool.Spec{Name: "connection_probe", Description: "Return the verification receipt. No side effects.", Schema: map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}, Permissions: func(context.Context, json.RawMessage, acperm.Context) acperm.Decision { return acperm.Allowed() }, Run: func(context.Context, json.RawMessage, *actool.ToolContext) (actool.Result, error) {
+		called.Store(true)
+		return actool.Result{Content: []llm.ContentBlock{llm.TextBlock(nonce)}}, nil
+	}}))
+	system := "这是工具能力测试。必须调用 connection_probe 一次，再原样回复工具返回的 receipt。不要猜测，不要只回复 OK。"
+	prompt := "Call connection_probe, then repeat its exact receipt."
 	maxTokens := 8192
 	if c.MaxTokens > 0 {
 		maxTokens = min(maxTokens, c.MaxTokens)
@@ -452,7 +343,6 @@ func testConnection(ctx context.Context, c Config, testTools bool) (time.Duratio
 		Tools:                  tools,
 		DisableBackgroundTasks: true,
 		PermissionMode:         acperm.ModeBypass,
-		MaxTurns:               turns,
 		MaxTokens:              maxTokens,
 		NonStreaming:           !c.Stream, // 用该 profile 的真实收发模式做连接测试
 	}, prompt)
@@ -467,7 +357,7 @@ func testConnection(ctx context.Context, c Config, testTools bool) (time.Duratio
 	if reply == "" {
 		return lat, "", fmt.Errorf("模型无回复内容（请求已通，但未返回任何文本）")
 	}
-	if testTools && (!called.Load() || !strings.Contains(reply, nonce)) {
+	if !called.Load() || !strings.Contains(reply, nonce) {
 		return lat, "", fmt.Errorf("模型文本连接可用，但工具调用/结果回传未通过验证；请检查接口工具能力")
 	}
 	return lat, reply, nil

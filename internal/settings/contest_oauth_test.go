@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/internal/contest"
+	"github.com/modelcontextprotocol/go-sdk/oauthex"
 	"golang.org/x/oauth2"
 )
 
@@ -126,8 +128,18 @@ func TestContestOAuthRoundTrip(t *testing.T) {
 		}
 		return nil
 	}
-	if err = c.AuthorizeContest(t.Context(), "demo", present); err != nil || codeCalls.Load() != 1 {
+	var stages []string
+	if err = c.AuthorizeContestWithProgress(t.Context(), "demo", present, func(stage string) { stages = append(stages, stage) }); err != nil || codeCalls.Load() != 1 {
 		t.Fatalf("authorization failed: %v", err)
+	}
+	trace := strings.Join(stages, " / ")
+	for _, stage := range []string{"检查 MCP", "资源元数据", "授权服务器", "验证授权地址", "注册 OAuth", "打开系统浏览器", "等待浏览器", "交换授权码", "保存授权凭据"} {
+		if !strings.Contains(trace, stage) {
+			t.Fatalf("missing progress stage %q: %s", stage, trace)
+		}
+	}
+	if strings.Index(trace, "等待浏览器") < strings.Index(trace, "打开系统浏览器") || strings.Contains(trace, origin) || strings.Contains(trace, "one-use-code") {
+		t.Fatal("incorrect or unsafe progress")
 	}
 	get := func(want string) {
 		got, e := readContestKey(t.Context(), c.Root, "demo", endpoint)
@@ -194,6 +206,116 @@ func TestContestOAuthRoundTrip(t *testing.T) {
 		t.Fatal("saved a credential after the endpoint changed")
 	}
 	get("")
+}
+
+func TestContestOAuthIssuerPathAndStaleChallenge(t *testing.T) {
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		origin := "http://" + r.Host
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/tenant/mcp":
+			w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="`+origin+`/stale"`)
+			w.WriteHeader(http.StatusUnauthorized)
+		case "/stale", "/.well-known/oauth-authorization-server/tenant", "/.well-known/openid-configuration/tenant":
+			w.WriteHeader(http.StatusNotFound)
+		case "/.well-known/oauth-protected-resource/tenant/mcp":
+			fmt.Fprintf(w, `{"resource":"%s/tenant/mcp","authorization_servers":["%s/tenant"]}`, origin, origin)
+		case "/tenant/.well-known/openid-configuration":
+			fmt.Fprintf(w, `{"issuer":"%s/tenant","authorization_endpoint":"%s/auth","token_endpoint":"%s/token","code_challenge_methods_supported":["S256"]}`, origin, origin, origin)
+		default:
+			t.Error("unexpected discovery path")
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	cfg, err := Load(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Servers["demo"] = contest.Config{URL: srv.URL + "/tenant/mcp"}
+	err = cfg.AuthorizeContest(t.Context(), "demo", func(string) error { return errors.New("unexpected launch") })
+	if err == nil || !strings.Contains(err.Error(), "动态客户端注册") || requests.Load() != 6 {
+		t.Fatalf("bad fallback: %d calls, %v", requests.Load(), err)
+	}
+}
+
+func TestContestOAuthCancellationStages(t *testing.T) {
+	for _, stall := range []bool{false, true} {
+		ctx, cancel := context.WithCancel(t.Context())
+		listener, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		blocked := make(chan struct{})
+		var waiting bool
+		_, err = contestCallback(ctx, listener, func(string) error {
+			if stall {
+				cancel()
+				<-blocked
+			}
+			return nil
+		}, "private-target", "fixture", &oauthex.AuthServerMeta{}, func(stage string) {
+			if strings.Contains(stage, "等待浏览器") {
+				waiting = true
+				cancel()
+			}
+		})
+		close(blocked)
+		cancel()
+		listener.Close()
+		if !errors.Is(err, context.Canceled) || waiting == stall {
+			t.Fatalf("stall=%t waiting=%t err=%v", stall, waiting, err)
+		}
+	}
+}
+
+func TestContestOAuthSlowEndpointTimeout(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+	cfg, err := Load(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Servers["demo"] = contest.Config{URL: srv.URL + "/mcp"}
+	ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
+	defer cancel()
+	err = cfg.AuthorizeContest(ctx, "demo", func(string) error { return errors.New("unexpected launch") })
+	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "检查 MCP") || strings.Contains(err.Error(), srv.URL) {
+		t.Fatalf("missing safe timeout: %v", err)
+	}
+}
+
+func TestContestOAuthSlowStreamDoesNotBlockDiscovery(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/mcp":
+			// An MCP GET may open a stream and not produce any headers yet.
+			select {
+			case <-r.Context().Done():
+			case <-time.After(6 * time.Second):
+				t.Error("MCP stream probe was not cancelled")
+			}
+		case "/.well-known/oauth-protected-resource/mcp":
+			http.NotFound(w, r)
+		case "/.well-known/oauth-protected-resource":
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(w, `{"resource":"http://%s","authorization_servers":["http://%s/login"]}`, r.Host, r.Host)
+		default:
+			t.Error("unexpected request")
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	resource, issuer, _, err := discoverContest(ctx, contestHTTP(true), srv.URL+"/mcp", true, func(string) {})
+	if err != nil || resource != srv.URL || issuer != srv.URL+"/login" {
+		t.Fatalf("discovery did not recover after stream timeout: %v", err)
+	}
 }
 
 func TestContestOAuthFailureIsolation(t *testing.T) {

@@ -10,24 +10,27 @@ import (
 )
 
 type preferences struct {
-	manager   bool
-	reader    *toolReader
-	category  int
-	tools     *toolMenu
+	manager  bool
+	form     *toolForm
+	category int
+	paths    []string
+
 	page, row int
-	details   bool
+	offset    int
 	profile   string
 	parent    string
 	edit      *preference
 	adding    bool
 	filter    string
 	pending   chan modelResponse
-	checking  chan toolCheck
 	cancel    func()
+	auth      contestAuthorization
 }
 
-var prefTabs = []string{"运行", "角色", "模型", "比赛 MCP", "提供商"}
-var prefOrder = []int{0, providerPage, 1, 3}
+const searchPage = 5
+
+var prefTabs = []string{"运行", "角色", "模型", "比赛 MCP", "提供商", "搜索"}
+var prefOrder = []int{0, providerPage, 1, 3, searchPage}
 
 func (p *preferences) tab() int {
 	if p.page == 2 {
@@ -41,8 +44,6 @@ func (p *preferences) profiles(c settings.Config) []string {
 	switch p.page {
 	case providerPage:
 		ids = slices.Sorted(maps.Keys(c.Providers))
-	case 1:
-		ids = roleNames
 	case 2:
 		for k, m := range c.Models {
 			if m.ProviderID == p.parent {
@@ -52,6 +53,8 @@ func (p *preferences) profiles(c settings.Config) []string {
 		slices.Sort(ids)
 	case 3:
 		ids = slices.Sorted(maps.Keys(c.Servers))
+	case searchPage:
+		ids = []string{"deepseek"}
 	}
 	if len(ids) == 0 {
 		p.profile = ""
@@ -64,11 +67,33 @@ func (p *preferences) profiles(c settings.Config) []string {
 	return ids
 }
 
+func (p *preferences) pageFields(cfg settings.Config, ids []string) []preference {
+	fields := p.fields(cfg)
+	if p.page == providerPage && len(ids) > 1 {
+		fields = append(fields, preference{label: "切换" + prefTabs[p.page], options: ids, value: p.profile, submit: func(a *app, v string) error {
+			a.prefs.profile = v
+			a.prefs.row = 0
+			return nil
+		}})
+	}
+	switch {
+	case p.page == providerPage:
+		fields = append(fields, preference{label: "添加提供商", action: func(a *app) { a.addProvider() }})
+	case p.page == 2 && p.profile != "":
+		fields = append(fields, preference{label: "删除模型", display: p.profile, action: func(a *app) { a.deleteModel() }})
+	}
+	return fields
+}
+
 func (a *app) configView() {
 	p := &a.prefs
+	if p.auth.events != nil {
+		a.drawAuthorization()
+		return
+	}
 	ids := p.profiles(a.cfg)
-	fields := p.fields(a.cfg)
-	p.row = min(p.row, max(0, len(fields)-1))
+	fields := p.pageFields(a.cfg, ids)
+	p.row = settleRow(fields, p.row)
 	w := min(a.w-6, 90)
 	x, y := (a.w-w)/2, max(2, (a.h-25)/2)
 	a.top("设置", "Esc 返回主页")
@@ -84,79 +109,93 @@ func (a *app) configView() {
 		a.hits = append(a.hits, hit{left, y, w / len(prefOrder), 1, func() { *p = preferences{page: i} }})
 	}
 	y += 2
-	if p.page == 1 {
-		a.roleColumns(x, y, w, fields)
-	} else {
+	if p.page != 1 {
 		if len(ids) > 0 {
 			title := p.profile
-			if p.page == providerPage {
+			titleWidth := w
+			switch p.page {
+			case 3:
+				if len(ids) > 1 {
+					titleWidth -= 16
+					a.put(x+w-14, y, 14, "[ ] 切换 MCP", mint, ground, false)
+				}
+			case providerPage:
 				title = providerTitle(a.cfg, p.profile)
-			}
-			if p.page == 2 {
+			case 2:
 				title = providerTitle(a.cfg, p.parent) + "  /  " + a.cfg.Models[p.profile].Name
+			case searchPage:
+				title = "网络搜索"
 			}
-			a.put(x, y, w-22, title, white, ground, true)
-			if len(ids) > 1 {
-				a.put(x+w-21, y, 21, "[ ] 切换  P 全部", mint, ground, true)
-				a.hits = append(a.hits, hit{x, y, w, 1, func() { a.configKey(tcell.NewEventKey(tcell.KeyRune, 'p', 0)) }})
-			}
+			a.put(x, y, titleWidth, title, white, ground, true)
 		} else if p.page == providerPage {
 			a.put(x, y, w, "按 N 添加提供商 · 预设或自定义模型 API", mint, ground, true)
 		} else if p.page == 3 {
 			a.put(x, y, w, "直接粘贴比赛 MCP JSON，或按 N 添加服务", text, ground, false)
+		} else {
+			a.put(x, y, w, "运行设置", white, ground, true)
 		}
-		y += 1
-		a.rule(x, y, w)
-		y++
-		step := 1
-		if a.h-y >= len(fields)*2+5 {
-			step = 2
-		}
-		for i, f := range fields {
-			top := y + step*i
-			bg, fg := ground, text
-			if p.row == i {
-				bg, fg = active, white
-				a.fill(x, top, w, 1, bg)
-				a.put(x, top, 1, "▌", mint, bg, true)
-			}
-			value := f.optionText(f.value)
-			if f.display != "" {
-				value = f.display
-			}
-			if value == "" {
-				value = "—"
-			}
-			a.put(x+2, top, 22, f.label, fg, bg, true)
-			a.put(x+26, top, w-28, value, fg, bg, false)
-			a.hits = append(a.hits, hit{x, top, w, 1, func() {
-				p.row = i
-				a.configKey(tcell.NewEventKey(tcell.KeyEnter, 0, 0))
-			}})
-		}
-
+		a.rule(x, y+1, w)
+		y += 2
 	}
+	a.drawPreferences(x, y, w, fields)
 	if p.edit != nil {
 		a.configDialog(x, w)
 		return
 	}
-	footer := "← → 切页   ↑ ↓ 选择   Enter 编辑   R 重载   Esc 返回"
-	if p.page >= 2 {
+	a.footer(settingsFooter(p.page == providerPage || p.page == 3), text)
+}
+
+func settingsFooter(canAdd bool) string {
+	footer := "←→ 切页   Enter 编辑"
+	if canAdd {
 		footer += "   N 新增"
 	}
-	if p.page == providerPage {
-		footer = "← → 切页   [ ] 切换   Enter 编辑   N 新增   D 删除   Esc 返回"
+	return footer + "   Esc 返回"
+}
+
+func (a *app) drawPreferences(x, y, w int, fields []preference) {
+	p := &a.prefs
+	room := a.h - 1 - y
+	const step = 2
+	visible := max(1, (room+1)/step)
+	p.offset = max(0, min(p.offset, len(fields)-visible, p.row))
+	if p.row >= p.offset+visible {
+		p.offset = p.row - visible + 1
 	}
-	if p.page == 2 {
-		footer = "[ ] 切换模型    Enter 编辑    D 删除    Esc 返回提供商"
+	// When scrolling upward, keep the selected field's role in view.
+	for i := p.row - 1; i >= 0; i-- {
+		if fields[i].heading {
+			p.offset = max(p.row-visible+1, min(p.offset, i))
+			break
+		}
 	}
-	if p.page == 3 {
-		footer = "← → 切页   Enter 编辑   N 新增   粘贴 JSON 导入   Esc 返回"
+	for i := p.offset; i < min(len(fields), p.offset+visible); i++ {
+		f := fields[i]
+		top := y + step*(i-p.offset)
+		if f.heading {
+			a.put(x+2, top, w-4, f.label, mint, ground, true)
+			continue
+		}
+		bg, fg := ground, text
+		if p.row == i {
+			bg, fg = active, white
+			a.fill(x, top, w, 1, bg)
+			a.put(x, top, 1, "▌", mint, bg, true)
+		}
+		value := f.optionText(f.value)
+		if f.display != "" {
+			value = f.display
+		}
+		if value == "" {
+			value = "—"
+		}
+		a.put(x+4, top, 20, f.label, fg, bg, true)
+		a.put(x+26, top, w-28, value, fg, bg, false)
+		a.hits = append(a.hits, hit{x, top, w, 1, func() {
+			p.row = i
+			a.configKey(tcell.NewEventKey(tcell.KeyEnter, 0, 0))
+		}})
 	}
-	if p.page == 1 {
-		footer = "← → 切页   ↑ ↓ 选择   Tab 切换左右栏   Enter 编辑   Esc 返回"
-	}
-	a.footer(footer, text)
 }
 
 func (a *app) configDialog(x, w int) {
@@ -190,6 +229,18 @@ func (a *app) configDialog(x, w int) {
 func (a *app) configKey(e *tcell.EventKey) {
 	p := &a.prefs
 	k, r := e.Key(), e.Rune()
+	if p.auth.events != nil {
+		if !a.pasted {
+			switch {
+			case k == tcell.KeyEscape || k == tcell.KeyCtrlC:
+				p.auth.close()
+				a.note = "已取消 OAuth 授权"
+			case r == 'c' || r == 'C':
+				p.auth.copyLink(copyText)
+			}
+		}
+		return
+	}
 	if a.contestPasteTarget() && !a.pasted {
 		if a.compose.cancel != nil {
 			if k == tcell.KeyEscape {
@@ -203,11 +254,10 @@ func (a *app) configKey(e *tcell.EventKey) {
 			return
 		}
 	}
-	if p.pending != nil || p.checking != nil {
+	if p.pending != nil {
 		if !a.pasted && (k == tcell.KeyEscape || k == tcell.KeyCtrlC) {
 			p.cancel()
 			p.pending = nil
-			p.checking = nil
 			p.cancel = nil
 			a.note = "已取消"
 		}
@@ -285,55 +335,35 @@ func (a *app) configKey(e *tcell.EventKey) {
 		}
 		return
 	}
-	if p.manager && a.toolKey(e) {
+	if p.manager {
+		a.toolKey(e)
 		return
 	}
 	ids := p.profiles(a.cfg)
-	fields := p.fields(a.cfg)
+	fields := p.pageFields(a.cfg, ids)
+	p.row = settleRow(fields, p.row)
 	switch {
 	case (k == tcell.KeyEscape || r == 'q') && p.page == 2:
 		*p = preferences{page: providerPage, profile: p.parent}
 	case k == tcell.KeyEscape || r == 'q':
 		a.settings = false
-	case (k == tcell.KeyTab || k == tcell.KeyBacktab) && p.page == 1:
-		p.details = !p.details
-		p.row = 0
-		if p.details {
-			p.row = 1
-		}
-	case k == tcell.KeyRight || k == tcell.KeyTab:
+	case k == tcell.KeyRight:
 		*p = preferences{page: prefOrder[(slices.Index(prefOrder, p.tab())+1)%len(prefOrder)]}
-	case k == tcell.KeyLeft || k == tcell.KeyBacktab:
+	case k == tcell.KeyLeft:
 		*p = preferences{page: prefOrder[(slices.Index(prefOrder, p.tab())+len(prefOrder)-1)%len(prefOrder)]}
-	case p.page == 1 && !p.details && (k == tcell.KeyUp || k == tcell.KeyDown):
-		delta := 1
-		if k == tcell.KeyUp {
-			delta = -1
-		}
-		p.profile = ids[(slices.Index(ids, p.profile)+len(ids)+delta)%len(ids)]
-		p.row = 0
 	case k == tcell.KeyUp:
-		p.row = max(0, p.row-1)
+		p.row = moveRow(fields, p.row, -1)
 	case k == tcell.KeyDown:
-		p.row = min(max(0, len(fields)-1), p.row+1)
-	case r == 'p' && len(ids) > 0:
-		a.showEdit(preference{label: "选择" + prefTabs[p.page], options: ids, value: p.profile, submit: func(a *app, v string) error {
-			a.prefs.profile = v
-			a.prefs.row = 0
-			return nil
-		}})
-		return
-	case (r == '[' || r == ']') && len(ids) > 0:
-		delta := 1
+		p.row = moveRow(fields, p.row, 1)
+	case p.page == 3 && len(ids) > 1 && (r == '[' || r == ']'):
+		step := 1
 		if r == '[' {
-			delta = -1
+			step = -1
 		}
-		p.profile = ids[(slices.Index(ids, p.profile)+len(ids)+delta)%len(ids)]
-	case r == 'n' && p.page == providerPage:
+		p.profile = ids[(slices.Index(ids, p.profile)+step+len(ids))%len(ids)]
+		p.row = settleRow(p.fields(a.cfg), p.row)
+	case (r == 'n' || r == 'N') && p.page == providerPage:
 		a.addProvider()
-		return
-	case r == 'd' && (p.page == 2 || p.page == providerPage):
-		a.deleteProfile()
 		return
 	case k == tcell.KeyEnter && p.row < len(fields) && fields[p.row].action != nil:
 		fields[p.row].action(a)
@@ -344,14 +374,6 @@ func (a *app) configKey(e *tcell.EventKey) {
 		f := p.newEntry()
 		p.edit = &f
 		p.adding = true
-	case r == 'r':
-		c, err := settings.Load(a.cfg.Root)
-		if err != nil {
-			a.note = err.Error()
-			return
-		}
-		a.cfg = c
-		a.note = "配置已重新加载"
 	}
 	if p.edit != nil {
 		a.draft.text = []rune(p.edit.value)
@@ -360,7 +382,7 @@ func (a *app) configKey(e *tcell.EventKey) {
 }
 
 func (a *app) configMouse(e *tcell.EventMouse) {
-	if a.prefs.pending != nil || a.prefs.checking != nil || a.compose.cancel != nil || a.prefs.edit != nil && len(a.prefs.edit.options) == 0 {
+	if a.prefs.pending != nil || a.compose.cancel != nil || a.prefs.edit != nil && len(a.prefs.edit.options) == 0 {
 		return
 	}
 	x, y := e.Position()
@@ -376,62 +398,5 @@ func (a *app) configMouse(e *tcell.EventMouse) {
 		a.configKey(tcell.NewEventKey(tcell.KeyUp, 0, 0))
 	case tcell.WheelDown:
 		a.configKey(tcell.NewEventKey(tcell.KeyDown, 0, 0))
-	}
-}
-
-func (a *app) roleColumns(x, y, w int, fields []preference) {
-	p := &a.prefs
-	left := w / 5
-	mid := x + left + 1
-	right := mid + 2
-	width := x + w - right
-	a.put(x+2, y, left-1, "角色", mint, ground, true)
-	a.put(right+2, y, width-3, roleLabel(p.profile)+" 设置", white, ground, true)
-	a.rule(x, y+1, left)
-	a.rule(right, y+1, width)
-	top := y + 2
-	spacing := 1
-	if top+2*len(fields) <= a.h-2 {
-		spacing = 2
-	}
-	for i := 0; i < spacing*(len(fields)-1)+1; i++ {
-		a.put(mid, top+i, 1, "│", edge, ground, false)
-	}
-	for i, role := range roleNames {
-		row := top + spacing*i
-		bg, fg := ground, text
-		if role == p.profile {
-			bg, fg = active, white
-			if p.details {
-				bg, fg = panel, mint
-			}
-			a.fill(x, row, left, 1, bg)
-			a.put(x, row, 1, "▌", mint, bg, true)
-		}
-		a.put(x+2, row, left-2, roleLabel(role), fg, bg, true)
-		a.hits = append(a.hits, hit{x, row, left, 1, func() { p.profile = role; p.details = false; p.row = 0; a.note = "" }})
-	}
-	for i, f := range fields {
-		row := top + spacing*i
-		bg, fg := ground, text
-		if p.details && i == p.row {
-			bg, fg = active, white
-			a.fill(right, row, width, 1, bg)
-			a.put(right, row, 1, "▌", mint, bg, true)
-		}
-		v := f.optionText(f.value)
-		if f.display != "" {
-			v = f.display
-		}
-		if v == "" {
-			v = "—"
-		}
-		a.put(right+2, row, 13, f.label, fg, bg, true)
-		a.put(right+16, row, width-17, v, fg, bg, false)
-		a.hits = append(a.hits, hit{right, row, width, 1, func() {
-			p.details = true
-			p.row = i
-			a.configKey(tcell.NewEventKey(tcell.KeyEnter, 0, 0))
-		}})
 	}
 }

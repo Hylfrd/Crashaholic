@@ -22,16 +22,13 @@ import (
 )
 
 type Server struct {
-	Name         string            `toml:"name"`
-	Command      string            `toml:"command,omitempty"`
-	Args         []string          `toml:"args,omitempty"`
-	URL          string            `toml:"url,omitempty"`
-	TokenEnv     string            `toml:"token_env,omitempty"`
-	Allow        []string          `toml:"allow"`
-	Roles        []string          `toml:"roles,omitempty"` // legacy manifests only
-	Guide        string            `toml:"guide,omitempty"`
-	MethodGuides map[string]string `toml:"method_guides,omitempty"`
-	Exposure     string            `toml:"exposure,omitempty"`
+	Name     string   `toml:"name"`
+	Command  string   `toml:"command,omitempty"`
+	Args     []string `toml:"args,omitempty"`
+	URL      string   `toml:"url,omitempty"`
+	TokenEnv string   `toml:"token_env,omitempty"`
+	Allow    []string `toml:"allow"`
+	Exposure string   `toml:"exposure,omitempty"`
 }
 
 var (
@@ -63,11 +60,6 @@ func (s Server) Validate() error {
 	}
 	if len(s.Allow) == 0 {
 		return errors.New("tool MCP requires allowed methods")
-	}
-	for name, path := range s.MethodGuides {
-		if !slices.Contains(s.Allow, name) || path == "" {
-			return errors.New("invalid tool MCP method guide")
-		}
 	}
 	seen := map[string]bool{}
 	for _, name := range s.Allow {

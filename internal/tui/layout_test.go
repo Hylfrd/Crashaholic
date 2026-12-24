@@ -35,8 +35,24 @@ func TestSettingsLayout(t *testing.T) {
 	}
 	for _, w := range []int{72, 110} {
 		s.SetSize(w, 20)
+		a.prefs = preferences{}
+		if got := screen(); !strings.Contains(got, "连接代理") || strings.Contains(got, "N 新增") {
+			t.Fatal(got)
+		}
+		a.prefs = preferences{manager: true, category: toolEnvironment}
+		a.configKey(tcell.NewEventKey(tcell.KeyEnd, 0, 0))
+		if got := screen(); !strings.Contains(got, "SQLite") || !strings.Contains(got, "D 自动检测") || a.prefs.paths != nil {
+			t.Fatal(got)
+		}
+		a.configKey(tcell.NewEventKey(tcell.KeyEnter, 0, 0))
+		if got := screen(); a.prefs.edit == nil || a.prefs.edit.label != "SQLite" {
+			t.Fatal(got)
+		}
+		a.configKey(tcell.NewEventKey(tcell.KeyEscape, 0, 0))
 		a.prefs = preferences{page: providerPage, row: 1}
-		a.draw()
+		if got := screen(); strings.Contains(got, "密钥变量") || strings.Contains(got, "删除提供商") || !strings.Contains(got, "添加提供商") {
+			t.Fatal(got)
+		}
 		a.configKey(tcell.NewEventKey(tcell.KeyEnter, 0, 0))
 		got := screen()
 		for _, label := range []string{"Chat Completions", "Responses", "Anthropic"} {
@@ -44,22 +60,18 @@ func TestSettingsLayout(t *testing.T) {
 				t.Fatal(got)
 			}
 		}
-		if strings.Contains(got, "openai") || strings.Contains(got, "搜索") {
+		if strings.Contains(got, "openai") {
 			t.Fatal(got)
 		}
-		a.prefs = preferences{page: 1, profile: "solver"}
+		a.prefs = preferences{page: 1}
 		got = screen()
-		if !strings.Contains(got, "Solver 设置") || !strings.Contains(got, "256K") {
+		if !strings.Contains(got, "Main") || !strings.Contains(got, "Triage") || !strings.Contains(got, "256K") || !strings.Contains(got, "Reasoning Effort") || !strings.Contains(got, "max") {
 			t.Fatal(got)
 		}
-		found := false
-		for _, line := range strings.Split(got, "\n") {
-			left, right, ok := strings.Cut(line, "│")
-			if ok && strings.Contains(left, "Main") && strings.Contains(right, "模型") {
-				found = true
-			}
+		for range 19 {
+			a.configKey(tcell.NewEventKey(tcell.KeyDown, 0, 0))
 		}
-		if !found {
+		if got = screen(); !strings.Contains(got, "Writeup") || strings.Contains(got, "Max Turns") || strings.Contains(got, "Tab 切换") {
 			t.Fatal(got)
 		}
 	}

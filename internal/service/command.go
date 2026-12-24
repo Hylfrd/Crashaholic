@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -36,6 +35,14 @@ type Command struct {
 	After       int64    `json:"after"`
 }
 
+func hasStreamingUpload(q Request) bool {
+	if q.Action == "send" && len(q.Uploads) > 0 {
+		return true
+	}
+	return q.Action == "command" && (q.Command.Op == "message" || q.Command.Op == "import") &&
+		len(q.Command.Files)+len(q.Command.Images) > 0
+}
+
 func (c Command) importInput(p *project.Project) (project.Input, error) {
 	in := project.Input{Name: c.Name, Source: "manual", ExternalID: c.ExternalID}
 	if p.Info.Mode == "auto" && c.ExternalID != "" {
@@ -61,22 +68,22 @@ func (c Command) importInput(p *project.Project) (project.Input, error) {
 		in.Description = *c.Description
 	}
 	in.Hints = append(in.Hints, c.Hints...)
-	if in.Attachments == nil {
-		in.Attachments = map[string][]byte{}
-	}
-	if in.Images == nil {
-		in.Images = map[string][]byte{}
-	}
 	files, err := c.readUploads()
 	if err != nil {
 		return in, err
 	}
-	for i, file := range files {
-		target := in.Attachments
-		if i >= len(c.Files) {
-			target = in.Images
+	for _, file := range files {
+		filtered := in.Files[:0]
+		for _, existing := range in.Files {
+			if !strings.EqualFold(existing.Name, file.Name) {
+				filtered = append(filtered, existing)
+			}
 		}
-		target[file.Name] = file.Data
+		in.Files = filtered
+		in.Files = append(in.Files, project.FileRef{
+			Name: file.Name, Size: file.Size, SHA256: file.SHA256,
+			Image: file.IsImage, Path: file.Path,
+		})
 	}
 	return in, nil
 }
@@ -84,13 +91,9 @@ func (c Command) importInput(p *project.Project) (project.Input, error) {
 // CLI paths refer to the client's filesystem view and must be absolute
 // before the command reaches the service in its own working directory.
 func (c Command) readUploads() ([]project.Upload, error) {
-	if len(c.Files)+len(c.Images) > project.MaxFiles {
-		return nil, errors.New("附件数量超出限制")
-	}
 	var uploads []project.Upload
-	left := int64(project.MaxUploadBytes)
 	seen := map[string]bool{}
-	for _, paths := range [][]string{c.Files, c.Images} {
+	for group, paths := range [][]string{c.Files, c.Images} {
 		for _, name := range paths {
 			if !filepath.IsAbs(name) {
 				return nil, errors.New("附件路径必须是绝对路径")
@@ -104,23 +107,12 @@ func (c Command) readUploads() ([]project.Upload, error) {
 			if err != nil {
 				return nil, err
 			}
-			if !st.Mode().IsRegular() || st.Size() > left {
-				return nil, errors.New("expected regular files totalling at most 128 MiB")
+			if !st.Mode().IsRegular() {
+				return nil, errors.New("附件必须是普通文件")
 			}
-			f, err := os.Open(name)
-			if err != nil {
-				return nil, err
-			}
-			data, err := io.ReadAll(io.LimitReader(f, left+1))
-			f.Close()
-			if err != nil {
-				return nil, err
-			}
-			left -= int64(len(data))
-			if left < 0 {
-				return nil, errors.New("附件超过 128 MiB")
-			}
-			uploads = append(uploads, project.Upload{Name: base, Data: data})
+			uploads = append(uploads, project.Upload{
+				Name: base, Path: name, Size: st.Size(), IsImage: group == 1,
+			})
 		}
 	}
 	return uploads, nil
@@ -178,21 +170,7 @@ func handle(ctx context.Context, r *rt.Runtime, c Command) (any, error) {
 		if id == "" || id == "main" {
 			id = r.P.Info.MainID
 		}
-		rows, err := r.P.DB.QueryContext(ctx, "SELECT id,message,status,result FROM turns WHERE session_id=? AND id>? ORDER BY id LIMIT 100", id, c.After)
-		if err != nil {
-			return nil, err
-		}
-		defer rows.Close()
-		history := []map[string]any{}
-		for rows.Next() {
-			var turn int64
-			var msg, result, state string
-			if err = rows.Scan(&turn, &msg, &state, &result); err != nil {
-				return nil, err
-			}
-			history = append(history, map[string]any{"turn": turn, "message": msg, "result": result, "status": state})
-		}
-		return history, rows.Err()
+		return r.P.TurnHistory(ctx, id, c.After)
 	default:
 		return nil, fmt.Errorf("unknown operation %q", c.Op)
 	}

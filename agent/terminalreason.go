@@ -31,7 +31,6 @@ func (t *runTrace) done(id string) {
 
 var reasonHint = map[harness.TerminalReason]string{
 	harness.ReasonCompleted:         "模型结束本轮时没有留下文字总结。",
-	harness.ReasonMaxTurns:          "本轮已达到模型调用轮次上限。",
 	harness.ReasonTimeout:           "本轮已达到运行时限。",
 	harness.ReasonModelError:        "模型或 API 调用失败（网络、鉴权、限流、供应商 5xx 等）",
 	harness.ReasonBlockingLimit:     "上下文达到上限，请缩短消息或工具返回内容。",
@@ -68,7 +67,7 @@ func terminalText(ctx context.Context, term *harness.Terminal, tr *runTrace) (st
 			stage = "工具执行阶段"
 		}
 		sum = "（运行被中断：" + short + "；停在" + stage + progressSuffix(term, tr) + "，未完成）"
-	} else if reason == harness.ReasonMaxTurns || reason == harness.ReasonTimeout {
+	} else if reason == harness.ReasonTimeout {
 		sum = "（达到运行预算上限(" + string(reason) + ")" + progressSuffix(term, tr) + "；本次无文字总结）"
 	} else {
 		hint := terminalReasonHint(reason)

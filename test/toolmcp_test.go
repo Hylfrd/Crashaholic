@@ -94,7 +94,7 @@ func TestToolMCPHTTP(t *testing.T) {
 		fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":%s}`, msg.ID, result)
 	}))
 	defer srv.Close()
-	cfg := toolmcp.Server{Name: "docs", URL: srv.URL, Allow: []string{"document.count"}, Roles: []string{"solver"}, TokenEnv: "CTF_TEST_TOOL_TOKEN"}
+	cfg := toolmcp.Server{Name: "docs", URL: srv.URL, Allow: []string{"document.count"}, TokenEnv: "CTF_TEST_TOOL_TOKEN"}
 	tools, closeTools, err := toolmcp.Open(t.Context(), cfg, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -148,7 +148,7 @@ func TestToolMCPStdio(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := toolmcp.Server{Name: "docs", Command: self, Args: []string{"-test.run=^TestToolMCPStdio$"}, Roles: []string{"solver"}, Allow: []string{"cwd"}, TokenEnv: "CTF_TEST_MCP_CHILD"}
+	cfg := toolmcp.Server{Name: "docs", Command: self, Args: []string{"-test.run=^TestToolMCPStdio$"}, Allow: []string{"cwd"}, TokenEnv: "CTF_TEST_MCP_CHILD"}
 	t.Setenv(cfg.TokenEnv, "stdio-fixture")
 	tools, closeTools, err := toolmcp.Open(t.Context(), cfg, dir)
 	if err != nil {

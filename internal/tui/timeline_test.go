@@ -21,8 +21,8 @@ func TestTimelineFoldingAndReceipts(t *testing.T) {
 	now := time.Now().UnixMilli()
 	events := []service.HistoryEntry{
 		{ID: 1, Label: "你", Text: "查看进展", Detail: "running", StartedMS: now - 1700},
-		{ID: 1, ActivityID: 21, Position: 4, Label: "conversation_create", StartedMS: now - 1510, EndedMS: now - 1400, Detail: "completed", Text: "已登记拼图", Execution: "创建：拼图\n结果：本地编号 041"},
-		{ID: 1, ActivityID: 22, Position: 4, Label: "read_file", StartedMS: now - 1400, EndedMS: now - 200, Detail: "failed", Text: "缺少图块", Execution: "读取：part2.png\n结果：文件不存在"},
+		{ID: 1, ActivityID: 21, Position: 4, Label: "conversation_create", StartedMS: now - 1510, EndedMS: now - 1400, Detail: "completed", Text: "已登记拼图", Instruction: "原始参数：创建拼图", Result: "原始返回：编号 041"},
+		{ID: 1, ActivityID: 22, Position: 4, Label: "read_file", StartedMS: now - 1400, EndedMS: now - 200, Detail: "failed", Text: "缺少图块", Instruction: "原始参数：读取 part2.png", Result: "原始返回：文件不存在"},
 		{ID: 2, Position: 5, Label: "项目回执", Text: "拼图已派发，待补 1 件"},
 		{ID: 1, ActivityID: 23, Position: 4, Label: "inbox", StartedMS: now - 100, Detail: "running"},
 		{ID: 1, Position: 3, StartedMS: now - 1700, ActivityVersion: 4, Text: "公开片段"},
@@ -72,10 +72,10 @@ func TestTimelineFoldingAndReceipts(t *testing.T) {
 			t.Fatal("T/H not in footer", got)
 		}
 		got = press('T')
-		if strings.Contains(got, "part2.png") || strings.Contains(got, "本地编号") {
+		if strings.Contains(got, "part2.png") || strings.Contains(got, "本地编号") || strings.Contains(got, "原始参数") || strings.Contains(got, "原始返回") {
 			t.Fatal("full details must start folded")
 		}
-		for _, s := range []string{"conversation_create", "已完成  110ms", "失败  1.2s", "缺少图块", "拼图已派发，待补 1 件", "inbox  运行中", "公开片段", "T 收起工具"} {
+		for _, s := range []string{"conversation_create", "已完成  110ms", "失败  1.2s", "拼图已派发，待补 1 件", "inbox  运行中", "公开片段", "T 收起工具"} {
 			if !strings.Contains(got, s) {
 				t.Fatalf("expanded %d failed on %q: %s", width, s, got)
 			}
@@ -92,23 +92,21 @@ func TestTimelineFoldingAndReceipts(t *testing.T) {
 			t.Fatal("single group expansion failed", got)
 		}
 		got = click("read_file")
-		if !strings.Contains(got, "part2.png") || !strings.Contains(got, "结果：文件不存在") || strings.Contains(got, "本地编号") || strings.Contains(got, "缺少图块") {
+		if !strings.Contains(got, "原始参数：读取 part2.png") || !strings.Contains(got, "原始返回：文件不存在") ||
+			strings.Contains(got, "结果：文件不存在") || strings.Contains(got, "总历时") ||
+			strings.Contains(got, "执行摘要") || strings.Contains(got, "模型指令") ||
+			strings.Contains(got, "本地编号") || strings.Contains(got, "原始参数：创建拼图") || strings.Contains(got, "缺少图块") {
 			t.Fatal("expected exactly one expanded call", got)
 		}
-		got = press(' ')
+		got = click("read_file")
 		if strings.Contains(got, "part2.png") {
-			t.Fatal("keyboard failed to close call", got)
-		}
-		press('[')
-		got = press(' ')
-		if !strings.Contains(got, "本地编号 041") || strings.Contains(got, "part2.png") {
-			t.Fatal("keyboard failed to open preceding call", got)
+			t.Fatal("click failed to close call", got)
 		}
 		got = click("2 项工具调用")
 		if strings.Contains(got, "conversation_create") || !strings.Contains(got, "公开片段") {
 			t.Fatal("single group collapse failed", got)
 		}
-		a.resetToolFocus()
+		a.resetToolFolds()
 	}
 }
 

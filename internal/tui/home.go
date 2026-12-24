@@ -42,7 +42,7 @@ func (a *app) home() {
 	a.rule(x, y+1, col)
 	a.rule(right, y+1, rw)
 	y += 3
-	row := func(i, left, top, w int, key, name, mode string) {
+	row := func(i, left, top, w int, key, name, mode, status string) {
 		bg, fg := ground, text
 		if a.menu == i {
 			bg, fg = active, white
@@ -52,14 +52,26 @@ func (a *app) home() {
 		a.put(left+2, top, 3, key, mint, bg, true)
 		size := w - 7
 		if mode != "" {
-			size -= 5
-			a.put(left+w-5, top, 5, mode, text, bg, false)
+			size -= 13
+			a.put(left+w-13, top, 4, mode, text, bg, false)
+			color := dim
+			switch status {
+			case "运行中":
+				color = green
+			case "已暂停":
+				color = gold
+			case "不可用":
+				color = red
+			case "待开始":
+				color = mint
+			}
+			a.put(left+w-7, top, 6, status, color, bg, true)
 		}
 		a.put(left+6, top, size, name, fg, bg, true)
 		a.hits = append(a.hits, hit{left, top, w, 1, func() { a.menuAction(i) }})
 	}
 	for i, opt := range homeActions {
-		row(i, x, y+2*i, col, opt[0], opt[1], "")
+		row(i, x, y+2*i, col, opt[0], opt[1], "", "")
 	}
 	slots := (a.h - y) / 2
 	from := max(0, a.menu-projectOffset+1-slots)
@@ -73,24 +85,9 @@ func (a *app) home() {
 		if p.Mode == "auto" {
 			mode = "自动"
 		}
-		const statusWidth = 7
-		statusX := right + rw - statusWidth
-		row(i+projectOffset, right, top, statusX-right, fmt.Sprintf("%02d", i+1), p.Name, mode)
-		color := dim
-		switch p.State() {
-		case "运行中":
-			color = green
-		case "已暂停":
-			color = gold
-		case "不可用":
-			color = red
-		case "待开始":
-			color = mint
-		}
-		a.put(statusX, top, statusWidth, p.State(), color, ground, true)
-		a.hits = append(a.hits, hit{statusX, top, statusWidth, 1, func() { a.menuAction(i + projectOffset) }})
+		row(i+projectOffset, right, top, rw, fmt.Sprintf("%02d", i+1), p.Name, mode, p.State())
 	}
-	a.footer("↑↓ 选择   Enter 打开   Del 删除   Esc 退出界面   X 停止后台", text)
+	a.footer("↑↓ 选择  Enter 打开  P 暂停/继续  Del 删除  Esc 退出界面  X 停止后台", text)
 }
 
 func (a *app) cancelStop() {
@@ -135,37 +132,10 @@ func (a *app) askHomeDelete(i int) {
 	}
 	a.menu = projectOffset + i
 	p := a.projects[i]
-	if !p.Options.Paused {
-		a.note = "请先进入项目，按 P 暂停后再删除"
-		return
-	}
-	if p.Running > 0 {
-		a.note = "项目仍有运行中的会话，请等待结束后再删除"
-		return
-	}
 	// Confirm a stable project ID, never a row number.
 	a.pendingDelete = &p.Info
 	a.note = ""
 	a.hits = nil
-}
-
-func (a *app) askDelete() {
-	if a.backend == nil || a.panelOptions == nil {
-		return
-	}
-	if !a.board.Paused {
-		a.note = "请先退出设置，按 P 暂停此项目"
-		return
-	}
-	for _, p := range a.projects {
-		if p.ID == a.backend.id {
-			selected := p.Info
-			a.pendingDelete = &selected
-			a.note = ""
-			a.hits = nil
-			return
-		}
-	}
 }
 
 func (a *app) finishDelete(confirm bool) {
@@ -175,14 +145,12 @@ func (a *app) finishDelete(confirm bool) {
 	if !confirm || selected == nil {
 		return
 	}
-	err := a.client().Call(service.Request{Action: "delete", Project: selected.ID}, nil)
+	err := a.client().Call(service.Request{Action: "delete_confirmed", Project: selected.ID}, nil)
 	switch {
 	case err != nil:
 		a.note = err.Error()
 	default:
 		a.note = "已删除项目 " + selected.Name
-		a.panelOptions = nil
-		a.close()
 	}
 	a.list()
 	if err == nil && len(a.projects) == 0 {
@@ -196,13 +164,14 @@ func (a *app) deleteDialog() {
 	x, y := (a.w-w)/2, (a.h-11)/2
 	a.fill(x, y, w, 11, panel)
 	a.put(x, y, w, strings.Repeat("━", w), red, panel, false)
-	a.put(x+3, y+2, w-6, "永久删除项目？", red, panel, true)
+	a.put(x+3, y+2, w-6, "停止并永久删除项目？", red, panel, true)
 	a.put(x+3, y+4, w-6, a.pendingDelete.Name, white, panel, true)
+	a.put(x+3, y+5, w-6, "确认后将停止本项目的所有任务。", gold, panel, false)
 	a.put(x+3, y+6, w-6, "将清除全部会话、题目原件、工作区、报告与数据库。", text, panel, false)
 	a.put(x+3, y+8, 14, " Enter 取消 ", white, active, true)
-	a.put(x+w-18, y+8, 15, " Y 永久删除 ", white, red, true)
+	a.put(x+w-18, y+8, 15, " Y 停止并删除 ", white, red, true)
 	a.hits = []hit{{x + 3, y + 8, 14, 1, func() { a.finishDelete(false) }}, {x + w - 18, y + 8, 15, 1, func() { a.finishDelete(true) }}}
-	a.footer("Y 永久删除   Enter / Esc 取消   保留全局配置", gold)
+	a.footer("Y 停止并删除   Enter / Esc 取消   保留全局配置", gold)
 }
 
 func (a *app) dialog() {

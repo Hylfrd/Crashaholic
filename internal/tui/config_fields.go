@@ -25,6 +25,7 @@ type preference struct {
 	secret                      bool
 	display                     string
 	format                      func(string) string
+	heading                     bool
 }
 
 func (f preference) optionText(value string) string {
@@ -57,7 +58,6 @@ func toggle(label, section string, on bool, assign func(*settings.Config, bool))
 	}}
 }
 
-var envName = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z_0-9]*$`)
 var aliasName = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 
 func checkURL(v string) error {
@@ -67,71 +67,24 @@ func checkURL(v string) error {
 	}
 	return nil
 }
-func credential(label, section, key string, assign func(*settings.Config, string)) preference {
-	return preference{label: label, section: section, value: key, hint: "只填写环境变量名。留空表示无需密钥。", set: func(c *settings.Config, v string) error {
-		if v != "" && !envName.MatchString(v) {
-			return errors.New("只允许环境变量名，请勿填写密钥")
-		}
-		assign(c, v)
-		return nil
-	}}
-}
 func (p *preferences) fields(c settings.Config) []preference {
 	profile := p.profile
 	switch p.page {
 	case 0:
 		l := c.Limits
 		parallel := integer("项目并发上限", "settings", l.Parallel, 1, settings.MaxParallelSessions, func(c *settings.Config, v int) { c.Limits.Parallel = v })
-		solvers := integer("每题 Solver 上限", "settings", l.Solvers, 1, 4, func(c *settings.Config, v int) { c.Limits.Solvers = v })
+		solvers := integer("每题 Solver 并发上限", "settings", l.Solvers, 1, 4, func(c *settings.Config, v int) { c.Limits.Solvers = v })
 		return []preference{parallel, solvers,
-			integer("轮询间隔（秒）", "settings", l.Poll, 1, 86400, func(c *settings.Config, v int) { c.Limits.Poll = v }),
-			toggle("NOA", "settings", l.Noa, func(c *settings.Config, v bool) { c.Limits.Noa = v }),
+			{label: "连接代理", section: "settings", value: l.Proxy, hint: "模型、目录和搜索共用。支持 HTTP、HTTPS、SOCKS5，留空直连", set: func(c *settings.Config, v string) error { c.Limits.Proxy = v; return nil }},
 		}
 	case 1:
-		r := c.Agents[profile]
-		choices := slices.Sorted(maps.Keys(c.Models))
-		choices = slices.DeleteFunc(choices, func(v string) bool { return c.Models[v].Name == "" })
-		model := preference{label: "模型", section: "agents", value: r.Model, display: modelTitle(c, r.Model), options: choices, hint: "按 Enter 选择模型", set: func(c *settings.Config, v string) error {
-			if c.Models[v].Name == "" {
-				return errors.New("请先在提供商里添加模型")
-			}
-			r.Model = v
-			c.Agents[profile] = r
-			return nil
-		}}
-		mode := r.Thinking
-		if mode == "" {
-			mode = "auto"
-		}
-		window := integer("上下文", "agents", c.WindowK(profile), 32, 1000, func(c *settings.Config, n int) { r.Window = n; c.Agents[profile] = r })
-		window.display = window.value + "K"
-		window.hint = "单位 K，范围 32–1000。接近上限时自动压缩历史"
-		prev := window.set
-		window.set = func(c *settings.Config, v string) error {
-			return prev(c, strings.TrimSuffix(strings.ToLower(strings.TrimSpace(v)), "k"))
-		}
-		effort := preference{label: "思考强度", section: "agents", value: r.Effort, display: effortName(r.Effort), options: []string{"", "minimal", "low", "medium", "high", "xhigh", "max"}, hint: "默认由模型决定。可用档位取决于所选模型", set: func(c *settings.Config, v string) error {
-			r.Effort = v
-			if r.Thinking == "" {
-				r.Thinking = "auto"
-			}
-			c.Agents[profile] = r
-			return nil
-		}}
-		if mode == "disabled" {
-			effort = preference{label: "思考强度", value: "—", hint: "开启思考后可调"}
-		}
-		return []preference{model,
-			preference{label: "思考模式", section: "agents", value: mode, display: thinkingName(mode), options: []string{"auto", "enabled", "disabled"}, hint: "自动沿用模型默认设置", set: func(c *settings.Config, v string) error { r.Thinking = v; c.Agents[profile] = r; return nil }},
-			effort, window,
-			integer("最大轮次", "agents", r.Turns, 1, 1000000, func(c *settings.Config, n int) { r.Turns = n; c.Agents[profile] = r }),
-			integer("超时（秒）", "agents", r.Timeout, 1, 604800, func(c *settings.Config, n int) { r.Timeout = n; c.Agents[profile] = r }),
-			preference{label: "追加指令", section: "agents", value: r.Instructions, set: func(c *settings.Config, v string) error { r.Instructions = v; c.Agents[profile] = r; return nil }},
-		}
+		return rolePreferences(c)
 	case 2:
 		return modelPreferences(c, profile)
 	case providerPage:
 		return providerPreferences(c, profile)
+	case searchPage:
+		return searchPreferences(c)
 	case 3:
 		srv, ok := c.Servers[profile]
 		if !ok {
@@ -151,7 +104,7 @@ func (p *preferences) fields(c settings.Config) []preference {
 		if srv.Command != "" {
 			return []preference{{label: "本地命令", value: srv.Command, hint: "在 mcp.toml 中修改命令及参数"}}
 		}
-		display := "未设置 · 匿名访问"
+		display := "未设置"
 		if method, err := c.ContestAuthMethod(profile); err != nil {
 			display = "请重新设置"
 		} else if method == "OAuth" {
@@ -171,26 +124,48 @@ func (p *preferences) fields(c settings.Config) []preference {
 			}
 			return nil
 		}}
-		oauth := preference{label: "OAuth", display: "在浏览器中授权", action: func(a *app) { a.startContestAuthorization(profile, c.AuthorizeContest) }}
+		oauth := preference{label: "OAuth", display: "在浏览器中授权", action: func(a *app) { a.startContestAuthorization(profile, c.AuthorizeContestWithProgress, openContestBrowser) }}
 		check := preference{label: "验证连接", display: "读取工具列表", action: func(a *app) { a.checkContest(c, profile) }}
 		return []preference{endpoint, token, oauth, check}
 	}
 	return nil
 }
 
-func (p *preferences) newEntry() preference {
-	if p.page == 2 {
-		return preference{label: "新模型配置名", section: "models", hint: "字母、数字、下划线或短横线", set: func(c *settings.Config, v string) error {
-			if !aliasName.MatchString(v) {
-				return errors.New("请填写 1 至 64 位配置名")
-			}
-			if _, used := c.Models[v]; used {
-				return errors.New("模型配置已存在")
-			}
-			c.Models[v] = settings.Model{Provider: "openai", Stream: true, Vision: true, Window: settings.DefaultWindowK}
-			return nil
-		}}
+func rolePreferences(c settings.Config) []preference {
+	choices := slices.Sorted(maps.Keys(c.Models))
+	choices = slices.DeleteFunc(choices, func(v string) bool { return c.Models[v].Name == "" })
+	var fields []preference
+	for _, role := range roleNames {
+		r := c.Agents[role]
+		model := preference{label: "Model", section: "agents", value: r.Model, display: modelTitle(c, r.Model), options: choices,
+			set: func(c *settings.Config, v string) error {
+				if c.Models[v].Name == "" {
+					return errors.New("请先从提供商的模型列表选择模型")
+				}
+				r.Model = v
+				c.Agents[role] = r
+				return nil
+			}}
+		if len(choices) == 0 {
+			model.action = func(a *app) { a.note = "请先从提供商的模型列表选择模型" }
+		}
+		effort := preference{label: "Reasoning Effort", section: "agents", value: r.Effort, format: effortName, options: []string{"", "minimal", "low", "medium", "high", "xhigh", "max"},
+			set: func(c *settings.Config, v string) error {
+				r.Effort = v
+				c.Agents[role] = r
+				return nil
+			}}
+		window := integer("Context", "agents", c.WindowK(role), 32, 1000, func(c *settings.Config, n int) { r.Window = n; c.Agents[role] = r })
+		window.display = window.value + "K"
+		window.hint = "单位 K，范围 32–1000。接近上限时自动压缩历史"
+		save := window.set
+		window.set = func(c *settings.Config, v string) error { return save(c, strings.TrimSuffix(strings.ToLower(v), "k")) }
+		fields = append(fields, preference{label: displayRole(role), heading: true}, model, effort, window)
 	}
+	return fields
+}
+
+func (p *preferences) newEntry() preference {
 	return preference{label: "新比赛 MCP", section: "mcp", hint: "粘贴单个 mcpServers JSON，或输入 名称 网址", set: func(c *settings.Config, v string) error {
 		parts := strings.Fields(v)
 		if len(parts) != 2 || !aliasName.MatchString(parts[0]) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -13,11 +14,18 @@ import (
 	"github.com/Autumn-27/artex/internal/settings"
 )
 
+func fixtureConfig(t *testing.T) settings.Config {
+	t.Helper()
+	cfg, err := settings.Load(t.TempDir())
+	check(t, err)
+	cfg.Providers["fixture"] = settings.Provider{Protocol: "openai", BaseURL: "http://localhost/v1"}
+	cfg.Models["default"] = settings.Model{ProviderID: "fixture", Name: "fixture"}
+	return cfg
+}
+
 func fixtureRuntime(t *testing.T, run rt.Runner) *rt.Runtime {
 	t.Helper()
-	cfg, e := settings.Load(t.TempDir())
-	check(t, e)
-	cfg.Models["default"] = settings.Model{Provider: "openai", Name: "fixture"}
+	cfg := fixtureConfig(t)
 	p, e := project.Create(cfg.Root, "controls", "manual")
 	check(t, e)
 	t.Cleanup(func() { p.Close() })
@@ -88,49 +96,13 @@ func TestScopeAndResume(t *testing.T) {
 	check(t, r.ControlChallenge(c.ID, "pause", ""))
 	check(t, r.Pause(true))
 	check(t, r.ControlChallenge(c.ID, "resume", ""))
-	_, e = r.Send("main", "hello")
-	check(t, e)
-	if v := receiveTurn(t, starts); v.Role != "main" {
-		t.Fatal("Main must stay responsive")
-	}
 	check(t, r.Pause(false))
-	if v := receiveTurn(t, starts); v.Role != "solver" {
-		t.Fatal("queued solver did not start")
+	if v := receiveTurn(t, starts); v.ID != orig.ID || !strings.Contains(v.Message, "暂停") {
+		t.Fatalf("expected suspended solver, got %s %s", v.ID, v.Message)
 	}
 	check(t, r.SetSolverLimit(c.ID, 2))
-	if v := receiveTurn(t, starts); v.ID != orig.ID || !strings.Contains(v.Message, "暂停") {
-		t.Fatalf("lost paused session: %s %s", v.ID, v.Message)
-	}
-}
-
-func TestParentReportAndIdleOwner(t *testing.T) {
-	starts := make(chan agent.LocalTurn, 30)
-	r := fixtureRuntime(t, func(ctx context.Context, _ agent.Config, v agent.LocalTurn) (string, error) {
-		starts <- v
-		return "fixture-result", nil
-	})
-	_, _, e := r.Import(project.Input{Name: "one"})
-	check(t, e)
-	triage := receiveTurn(t, starts)
-	cmd, e := r.Delegate(triage.ID, "command", "review")
-	check(t, e)
-	if receiveTurn(t, starts).ID != cmd.ID || receiveTurn(t, starts).ID != triage.ID {
-		t.Fatal("missing command report")
-	}
-	solver, e := r.Delegate(cmd.ID, "solver", "check")
-	check(t, e)
-	if receiveTurn(t, starts).ID != solver.ID {
-		t.Fatal("missing solver")
-	}
-	report := receiveTurn(t, starts)
-	if report.ID != cmd.ID || !strings.Contains(report.Message, solver.ID) || !strings.Contains(report.Message, "fixture-result") {
-		t.Fatal("child result not forwarded")
-	}
-	if receiveTurn(t, starts).ID != triage.ID {
-		t.Fatal("missing triage handoff")
-	}
-	if idle := receiveTurn(t, starts); idle.ID != cmd.ID || !strings.Contains(idle.Message, "仍未完成") {
-		t.Fatal("no responsible owner")
+	if v := receiveTurn(t, starts); v.ID == orig.ID || v.Role != "solver" {
+		t.Fatal("queued solver did not start")
 	}
 }
 
@@ -195,5 +167,251 @@ func TestHumanIntervention(t *testing.T) {
 	check(t, r.ControlChallenge(c.ID, "resume", "new input"))
 	if receiveTurn(t, starts).ID != triage.ID {
 		t.Fatal("owner was replaced")
+	}
+}
+
+// Hold both cancelled workers inside their cleanup. Toggle repeatedly while
+// they are still alive; no worker may overlap or lose its queue identity.
+func TestRapidProjectToggle(t *testing.T) {
+	started := make(chan agent.LocalTurn, 20)
+	draining := make(chan string, 20)
+	release := make(chan struct{})
+	r := fixtureRuntime(t, func(ctx context.Context, _ agent.Config, v agent.LocalTurn) (string, error) {
+		started <- v
+		<-ctx.Done()
+		draining <- v.ID
+		<-release
+		return "", ctx.Err()
+	})
+	var once sync.Once
+	done := func() { once.Do(func() { close(release) }) }
+	defer done()
+	_, err := r.SendFiles("main", "attachment", []project.Upload{{Name: "note.txt", Data: []byte("ok")}})
+	check(t, err)
+	first := receiveTurn(t, started)
+	_, _, err = r.Import(project.Input{Name: "example"})
+	check(t, err)
+	second := receiveTurn(t, started)
+	check(t, r.TogglePause())
+	for range 2 {
+		select {
+		case <-draining:
+		case <-time.After(4 * time.Second):
+			t.Fatal("P did not cancel both workers")
+		}
+	}
+	for range 20 {
+		check(t, r.TogglePause())
+	}
+	_, err = r.SendFiles("main", "follow-up", nil)
+	check(t, err)
+	o, err := r.Options()
+	check(t, err)
+	running, queued, err := r.P.TurnCounts()
+	check(t, err)
+	if !o.Paused || running != 0 || queued != 3 {
+		t.Fatalf("paused=%t, running=%d queued=%d", o.Paused, running, queued)
+	}
+	check(t, r.TogglePause())
+	select {
+	case <-started:
+		t.Fatal("overlapping workers")
+	case <-time.After(50 * time.Millisecond):
+	}
+	done()
+	want := map[string]string{first.ID: first.Message, second.ID: second.Message}
+	for range 2 {
+		v := receiveTurn(t, started)
+		original, ok := want[v.ID]
+		if !ok || !strings.Contains(v.Message, original) {
+			t.Fatalf("wrong continuation %s", v.ID)
+		}
+		delete(want, v.ID)
+	}
+	running, queued, err = r.P.TurnCounts()
+	check(t, err)
+	if running != 2 || queued != 1 {
+		t.Fatalf("running=%d queued=%d", running, queued)
+	}
+}
+
+// Historical sessions do not consume slots. Triage and Command share one
+// per-challenge pool even when they dispatch independently.
+func TestSolverConcurrencyAcrossParents(t *testing.T) {
+	started := make(chan agent.LocalTurn, 32)
+	release := make(chan struct{})
+	r := fixtureRuntime(t, func(ctx context.Context, _ agent.Config, v agent.LocalTurn) (string, error) {
+		if v.Role == "solver" {
+			started <- v
+			select {
+			case <-ctx.Done():
+				return "", ctx.Err()
+			case <-release:
+			}
+		}
+		return "done", nil
+	})
+	c, _, err := r.Import(project.Input{Name: "concurrency"})
+	check(t, err)
+	sessions, err := r.P.Sessions(c.ID)
+	check(t, err)
+	triage := sessions[0]
+	command, err := r.Delegate(triage.ID, "command", "coordinate")
+	check(t, err)
+	for i := range 6 {
+		_, err = r.Delegate([]string{triage.ID, command.ID}[i%2], "solver", "fixture")
+		check(t, err)
+	}
+	seen := map[string]bool{}
+	for i := range 6 {
+		if i >= 4 {
+			select {
+			case <-started:
+				t.Fatal("more than four simultaneous solvers")
+			case <-time.After(50 * time.Millisecond):
+			}
+			release <- struct{}{}
+		}
+		v := receiveTurn(t, started)
+		if seen[v.ID] {
+			t.Fatal("reused a finished solver for a new assignment")
+		}
+		seen[v.ID] = true
+	}
+}
+
+func TestResumeAfterServiceRestart(t *testing.T) {
+	cfg := fixtureConfig(t)
+	p, err := project.Create(cfg.Root, "restart", "manual")
+	check(t, err)
+	defer p.Close()
+	started := make(chan agent.LocalTurn, 8)
+	run := func(ctx context.Context, _ agent.Config, turn agent.LocalTurn) (string, error) {
+		started <- turn
+		<-ctx.Done()
+		return "", ctx.Err()
+	}
+	r, err := rt.OpenPaused(t.Context(), p, cfg, run)
+	check(t, err)
+	id, err := r.SendFiles("main", "original", []project.Upload{{Name: "note.txt", Data: []byte("ok")}})
+	check(t, err)
+	main := receiveTurn(t, started)
+	_, _, err = r.Import(project.Input{Name: "restart"})
+	check(t, err)
+	child := receiveTurn(t, started)
+	r.Close()
+
+	// Main closed cleanly; simulate a crash before the child's final write.
+	_, err = p.DB.Exec("UPDATE turns SET status='running',finished_ms=NULL,result='' WHERE session_id=?", child.ID)
+	check(t, err)
+	r, err = rt.OpenPaused(t.Context(), p, cfg, run)
+	check(t, err)
+	defer r.Close()
+	running, queued, err := p.TurnCounts()
+	check(t, err)
+	if running != 0 || queued != 0 {
+		t.Fatal("service restarted work before P")
+	}
+	check(t, r.TogglePause())
+	want := map[string]string{main.ID: main.Message, child.ID: child.Message}
+	for range 2 {
+		v := receiveTurn(t, started)
+		msg, ok := want[v.ID]
+		if !ok || !v.PreserveObjective || !strings.Contains(v.Message, msg) {
+			t.Fatalf("wrong continuation: %s", v.ID)
+		}
+		delete(want, v.ID)
+	}
+	var count int
+	check(t, p.DB.QueryRow("SELECT count(*) FROM turns WHERE status='running' AND finished_ms IS NULL AND result='' AND (id=? OR session_id=?)", id, child.ID).Scan(&count))
+	if count != 2 {
+		t.Fatal("restart lost the original turn or retained a stale result")
+	}
+}
+
+func TestServiceColdStartHoldsQueue(t *testing.T) {
+	for _, mode := range []string{"manual", "auto"} {
+		t.Run(mode, func(t *testing.T) {
+			cfg := fixtureConfig(t)
+			p, err := project.Create(cfg.Root, "saved", mode)
+			check(t, err)
+			defer p.Close()
+			turns := make(chan agent.LocalTurn, 6)
+			run := func(ctx context.Context, _ agent.Config, turn agent.LocalTurn) (string, error) {
+				turns <- turn
+				return "done", nil
+			}
+			r, err := rt.OpenPaused(t.Context(), p, cfg, run)
+			check(t, err)
+			r.Close()
+			// Simulate a crash inside an active schedule with an existing Main request.
+			_, err = p.DB.Exec("UPDATE options SET paused=0,start_ms=?,end_ms=?", time.Now().Add(-time.Hour).UnixMilli(), time.Now().Add(time.Hour).UnixMilli())
+			check(t, err)
+			_, err = p.DB.Exec("INSERT INTO turns(session_id,message,queued_ms,request_key) VALUES(?,?,?,?)", p.Info.MainID, "old", 1, "user:before")
+			check(t, err)
+			r, err = rt.OpenPaused(t.Context(), p, cfg, run)
+			check(t, err)
+			defer r.Close()
+			o, err := r.Options()
+			check(t, err)
+			if !o.Paused || r.Pause(false) == nil {
+				t.Fatal("service cold start was not held for operator")
+			}
+			_, err = r.SendFiles("main", "new", nil)
+			check(t, err)
+			if v := receiveTurn(t, turns); v.Message != "new" {
+				t.Fatalf("replayed old queue while paused: %q", v.Message)
+			}
+			if mode == "manual" {
+				if o, err := r.Options(); err != nil || o.Paused {
+					t.Fatal("operator message did not start manual project", err)
+				}
+				if v := receiveTurn(t, turns); v.Message != "old" {
+					t.Fatal("lost queued message")
+				}
+			} else if o, err := r.Options(); err != nil || !o.Paused {
+				t.Fatal("automatic project started from message", err)
+			}
+		})
+	}
+}
+
+func TestBlockedChildIsLocal(t *testing.T) {
+	turns := make(chan agent.LocalTurn, 10)
+	stopped := make(chan struct{})
+	r := fixtureRuntime(t, func(ctx context.Context, _ agent.Config, v agent.LocalTurn) (string, error) {
+		turns <- v
+		if v.Role == "solver" {
+			if strings.HasSuffix(v.Message, "missing") {
+				return "", &agent.ResearchIncompleteError{Status: "blocked", Detail: "missing file"}
+			}
+			<-ctx.Done()
+			close(stopped)
+			return "", ctx.Err()
+		}
+		return "ok", nil
+	})
+	c, _, err := r.Import(project.Input{Name: "sample"})
+	check(t, err)
+	parent := receiveTurn(t, turns)
+	_, err = r.Delegate(parent.ID, "solver", "independent")
+	check(t, err)
+	receiveTurn(t, turns)
+	_, err = r.Delegate(parent.ID, "solver", "missing")
+	check(t, err)
+	receiveTurn(t, turns)
+	next := receiveTurn(t, turns)
+	if next.ID != parent.ID || !strings.Contains(next.Message, "missing file") {
+		t.Fatal("child block did not reach parent")
+	}
+	var reason string
+	check(t, r.P.DB.QueryRow("SELECT reason FROM challenge_control WHERE challenge_id=?", c.ID).Scan(&reason))
+	if reason != "" {
+		t.Fatal("child halted whole project")
+	}
+	select {
+	case <-stopped:
+		t.Fatal("cancelled unrelated member")
+	default:
 	}
 }

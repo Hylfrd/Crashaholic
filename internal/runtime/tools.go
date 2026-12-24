@@ -18,8 +18,8 @@ func (r *Runtime) tools(s project.Session) []tool.CoreTool {
 	fileArgs := []field{choice("area", "source", "work", "shared"), {name: "path"}}
 	out := []tool.CoreTool{
 		r.messenger(s),
-		spec("list_files", "按名称分页列出目录，根目录 path 用 .，有后续时将 next_offset 传给 offset。", pageFields(fileArgs, true), func(a args) (any, error) { return r.file(s, a, "list") }),
-		spec("read_file", "按行读取，首行为 1。续页传 next_offset，长行或二进制改传 next_byte_offset 给 byte_offset。二进制默认只预览，指定 base64 可按字节读取。", pageFields(fileArgs, false), func(a args) (any, error) { return r.file(s, a, "read") }),
+		spec("list_files", "按名称分页列出目录。path 相对所选 area 的根目录，根目录用 .；不要在前面再拼 area 名或 v001/ 版次目录（source 根下直接写附件名或子目录）。有后续时将 next_offset 传给 offset。", pageFields(fileArgs, true), func(a args) (any, error) { return r.file(s, a, "list") }),
+		spec("read_file", "按行读取，首行为 1。path 相对所选 area 的根目录，不要再拼 area 名或 v001/ 版次目录（例如 source 附件直接写 filename.bin）。续页传 next_offset，长行或二进制改传 next_byte_offset 给 byte_offset。二进制默认只预览，指定 base64 可按字节读取。", pageFields(fileArgs, false), func(a args) (any, error) { return r.file(s, a, "read") }),
 		spec("write_file", "保存自己工作区内的文本文件", fields("path", "text"), func(a args) (any, error) { a["area"] = "work"; return r.file(s, a, "write") }),
 		spec("publish_file", "将自己的文件以不可覆盖的快照共享给同题其他会话", fields("path"), func(a args) (any, error) {
 			if !validPath(a["path"]) {
@@ -29,7 +29,7 @@ func (r *Runtime) tools(s project.Session) []tool.CoreTool {
 		}),
 		spec("team_status", "同题状态。solver_limit 是全题共用上限，pending 是排队消息数。initial_scope 仅首派，pending_scope 尚未接手；改派以 current_scope 和 confirmed_id 为准。", nil, func(args) (any, error) { return r.team(s.ChallengeID) }),
 	}
-	out = append(out, r.jobTools(s)...)
+
 	if s.Role == "triage" || s.Role == "command" {
 		out = append(out, spec("reassign_solver", "向同版本直属 Solver 提议改派。scope 是公开短标题，task 写新分工。返回 pending 不等于接手，需核对 confirmed_id。", fields("session_id", "scope", "task"), func(a args) (any, error) { return r.propose(s, a) }))
 		roles := []string{"solver"}
@@ -43,10 +43,13 @@ func (r *Runtime) tools(s project.Session) []tool.CoreTool {
 	}
 	if s.Role == "solver" {
 		out = append(out, ctxSpec("confirm_assignment", "确认本会话最新改派并更新研究目标。先核对 team_status 的 proposal_id，处理好旧任务再确认。", fields("proposal_id"), func(ctx context.Context, a args) (any, error) { return r.confirmScope(ctx, s, a) }))
-		out = append(out, spec("report_flag", "立即把实际发现的候选 Flag 发给 Main", fields("value"), func(a args) (any, error) {
+	}
+	if s.Role == "triage" || s.Role == "command" || s.Role == "solver" {
+		out = append(out, spec("report_flag", "把实际发现的候选 Flag 原样登记给 Main；任何解题角色都可使用。返回 flag_id 只表示已登记，不代表平台通过。", fields("value"), func(a args) (any, error) {
 			f, _, e := r.Report(s.ID, a["value"])
 			return f.ID, e
 		}))
+		out = append(out, r.submitFlagTool(s))
 	}
 	if s.Role == "writeup" {
 		out = append(out, spec("report_evidence", "读取本题本版的共享快照索引、成员已保存的结论及正式判定。不唤醒成员。", nil, func(args) (any, error) { return r.reportEvidence(s) }))

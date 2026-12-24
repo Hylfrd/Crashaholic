@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -10,67 +12,82 @@ import (
 )
 
 type toolActivity struct {
-	turn, id                  int64
-	state, elapsed, execution string
+	turn, id            int64
+	state, elapsed      string
+	instruction, result string
 }
 
 // The first activity in a group anchors its header. Negative keys identify
 // groups and positive keys identify calls, including repeated tool names.
-type toolNode struct {
-	key int64
-	row int
+type foldNode struct {
+	key     int64
+	row     int
+	message bool
 }
 
-func (a *app) resetToolFocus() {
+func (a *app) resetToolFolds() {
 	a.toolFold = nil
-	a.toolFocus = 0
-	a.revealTool = false
+	a.revealFold = foldNode{}
 	a.historyRows.width = 0
 }
 
 func (a *app) toggleMessages() {
 	a.expandMessages = !a.expandMessages
-	a.toolFocus = 0
+	a.messageFold = nil
+	a.revealFold = foldNode{}
 	a.scroll = 0
 	a.read()
 }
 
-func (a *app) toggleTool(key int64) {
+func (a *app) messageOpened(key int64) bool {
+	if open, ok := a.messageFold[key]; ok {
+		return open
+	}
+	return a.expandMessages
+}
+
+func (a *app) toggleMessage(key int64) {
+	if a.messageFold == nil {
+		a.messageFold = make(map[int64]bool)
+	}
+	open := !a.messageOpened(key)
+	a.messageFold[key] = open
+	for i := range a.lines {
+		l := &a.lines[i]
+		if l.messageKey != key {
+			continue
+		}
+		l.messageOpen = open
+		if l.messageAck {
+			continue
+		}
+		if open {
+			l.Label, l.Text = l.messageLabel, l.messageText
+		} else {
+			l.Label, l.Text = "简讯", l.messageFold
+		}
+	}
+	if _, s := a.current(); a.progress.id == key && s.Role == "main" {
+		a.progress.folded = !open
+	}
+}
+
+func (a *app) toggleFold(n foldNode) {
+	a.revealFold = n
+	if n.message {
+		a.toggleMessage(n.key)
+		return
+	}
 	if a.toolFold == nil {
 		a.toolFold = make(map[int64]bool)
 	}
-	a.toolFold[key] = !a.toolFold[key]
+	a.toolFold[n.key] = !a.toolFold[n.key]
 	a.historyRows.width = 0
-	a.toolFocus = key
-	a.revealTool = true
-}
-
-func (a *app) pickTool(next bool) {
-	nodes := a.historyRows.nodes
-	if len(nodes) == 0 {
-		return
-	}
-	i := 0
-	if !next {
-		i = len(nodes) - 1
-	}
-	for j, n := range nodes {
-		if n.key == a.toolFocus {
-			if next {
-				i = (j + 1) % len(nodes)
-			} else {
-				i = (j + len(nodes) - 1) % len(nodes)
-			}
-			break
-		}
-	}
-	a.toolFocus = nodes[i].key
-	a.revealTool = true
 }
 
 func (a *app) toggleTools() {
 	a.expandTools = a.historyRows.openGroups == 0
-	a.resetToolFocus()
+	a.resetToolFolds()
 	a.scroll = 0
 }
 
@@ -100,11 +117,27 @@ func toolDuration(row service.HistoryEntry) string {
 	return fmt.Sprintf("%.1fs", float64(ms)/1000)
 }
 
+func (m *mdRenderer) toolField(label, value string) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return
+	}
+	prefix := "  │   " + label + "  "
+	if len(value) <= 8192 && (value[0] == '{' || value[0] == '[') &&
+		!strings.Contains(value, "\n") && rw.StringWidth(value)+rw.StringWidth(prefix) > m.width {
+		var buf bytes.Buffer
+		if json.Indent(&buf, []byte(value), "", "  ") == nil {
+			value = buf.String()
+		}
+	}
+	m.write(prefix, mdRow{{strings.ReplaceAll(value, "\t", "    "), mdBody.Foreground(text)}})
+}
+
 // A receipt or a user message separates consecutive calls, so folding
 // never moves it above or below an operation.
 func (c *markdownCache) toolRows(group []line, width int, expanded bool, fold map[int64]bool) {
 	key := -group[0].tool.id
-	c.nodes = append(c.nodes, toolNode{key, len(c.rows)})
+	c.nodes = append(c.nodes, foldNode{key: key, row: len(c.rows)})
 	open := expanded != fold[key]
 	failures, active := 0, 0
 	for _, l := range group {
@@ -135,7 +168,7 @@ func (c *markdownCache) toolRows(group []line, width int, expanded bool, fold ma
 	c.openGroups++
 	for _, l := range group {
 		id := l.tool.id
-		c.nodes = append(c.nodes, toolNode{id, len(c.rows)})
+		c.nodes = append(c.nodes, foldNode{key: id, row: len(c.rows)})
 		status, color := state(l.tool.state)
 		icon := "›"
 		if fold[id] {
@@ -145,23 +178,12 @@ func (c *markdownCache) toolRows(group []line, width int, expanded bool, fold ma
 		label := strings.Join(strings.Fields(l.Label), " ")
 		name := rw.Truncate(toolLabel(label), width-6-rw.StringWidth(suffix), "…")
 		c.rows = append(c.rows, mdRow{{"  │ " + icon + " ", mdMuted}, {name, mdBody}, {suffix, mdBody.Foreground(color)}})
-		summary := strings.Join(strings.Fields(l.Text), " ")
-		if fold[id] {
-			body := strings.TrimSpace(l.tool.execution)
-			if body == "" {
-				body = summary
-			}
-			if name != label {
-				body = strings.TrimSpace(label + "\n" + body)
-			}
-			if body == "" {
-				continue
-			}
-			m := mdRenderer{width: width}
-			m.write("  │   ", mdRow{{strings.ReplaceAll(body, "\t", "    "), mdCode}})
-			c.rows = append(c.rows, m.rows...)
-		} else if summary != "" && summary != "调用完成" && summary != "工具返回错误" && summary != "执行中断" {
-			c.rows = append(c.rows, mdRow{{"  │   " + rw.Truncate(summary, width-6, "…"), mdMuted}})
+		if !fold[id] {
+			continue
 		}
+		m := mdRenderer{width: width}
+		m.toolField("参数", l.tool.instruction)
+		m.toolField("返回", l.tool.result)
+		c.rows = append(c.rows, m.rows...)
 	}
 }

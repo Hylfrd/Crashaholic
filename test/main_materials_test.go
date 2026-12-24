@@ -11,8 +11,6 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/internal/project"
-	rt "github.com/Autumn-27/artex/internal/runtime"
-	"github.com/Autumn-27/artex/internal/settings"
 	"github.com/Autumn-27/norma/tool"
 )
 
@@ -58,14 +56,14 @@ func TestMainSourceUpdates(t *testing.T) {
 	update(true, map[string]any{"upload": "*", "expected_version": 1})
 	in, err := r.P.Input(c.ID)
 	check(t, err)
-	if in.Description != "original\n\nsupplement" || string(in.Attachments["note.txt"]) != "first" || string(in.Attachments["extra.txt"]) != "extra" || !slices.Equal(in.Hints, []string{"one", "two"}) {
+	if in.Description != "original\n\nsupplement" || fileText(t, in, "note.txt") != "first" || fileText(t, in, "extra.txt") != "extra" || !slices.Equal(in.Hints, []string{"one", "two"}) {
 		t.Fatalf("material loss: %+v", in)
 	}
 	update(false, map[string]any{"upload": "*", "expected_version": 2})
 	staged, err := os.ReadDir(filepath.Join(r.P.Dir, ".incoming"))
 	check(t, err)
-	if len(staged) != 0 {
-		t.Fatal("consumed attachments remained staged")
+	if len(staged) != 1 {
+		t.Fatalf("persistent upload_ref was not retained: %v", staged)
 	}
 	old, err := os.ReadFile(filepath.Join(c.SourceDir, "attachments", "note.txt"))
 	check(t, err)
@@ -85,7 +83,7 @@ func TestMainSourceUpdates(t *testing.T) {
 	wg.Wait()
 	in, err = r.P.Input(c.ID)
 	check(t, err)
-	if len(in.Hints) != 4 || !slices.Contains(in.Hints, "three") || !slices.Contains(in.Hints, "four") || string(in.Attachments["note.txt"]) != "second" {
+	if len(in.Hints) != 4 || !slices.Contains(in.Hints, "three") || !slices.Contains(in.Hints, "four") || fileText(t, in, "note.txt") != "second" {
 		t.Fatalf("lost concurrent update: %+v", in)
 	}
 	var n int
@@ -95,34 +93,15 @@ func TestMainSourceUpdates(t *testing.T) {
 	}
 }
 
-func TestAutoMainLocalMaterials(t *testing.T) {
-	cfg, e := settings.Load(t.TempDir())
-	check(t, e)
-	cfg.Models["default"] = settings.Model{Provider: "openai", Name: "fixture"}
-	p, e := project.Create(cfg.Root, "fixture", "auto")
-	check(t, e)
-	defer p.Close()
-	turns := make(chan agent.LocalTurn, 1)
-	r, e := rt.Open(t.Context(), p, cfg, func(ctx context.Context, _ agent.Config, v agent.LocalTurn) (string, error) {
-		turns <- v
-		return "", nil
-	})
-	check(t, e)
-	defer r.Close()
-	_, e = r.SendFiles("main", "read", []project.Upload{{Name: "example", Data: []byte("data")}})
-	check(t, e)
-	seen := map[string]bool{}
-	for _, f := range receiveTurn(t, turns).Tools {
-		seen[f.Name()] = true
-	}
-	for _, name := range []string{"conversation_create", "conversation_update", "read_attachment"} {
-		if !seen[name] {
-			t.Fatalf("missing local tool: %s", name)
+func fileText(t *testing.T, in project.Input, name string) string {
+	t.Helper()
+	for _, f := range in.Files {
+		if f.Name == name {
+			data, err := os.ReadFile(f.Path)
+			check(t, err)
+			return string(data)
 		}
 	}
-	o, e := r.Options()
-	check(t, e)
-	if !o.Paused {
-		t.Fatal("an automatic message must not arm the project")
-	}
+	t.Fatalf("file %s missing in %+v", name, in.Files)
+	return ""
 }

@@ -16,8 +16,8 @@ import (
 
 func TestContestTokenEditor(t *testing.T) {
 	const token = "fixture-only-value"
-	const legacy = "CTF_TEST_LEGACY_MCP"
-	t.Setenv(legacy, "old-test-value")
+	const envKey = "CTF_TEST_MCP_KEY"
+	t.Setenv(envKey, "old-test-value")
 	seen := make(chan string, 8)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var rpc struct {
@@ -41,7 +41,7 @@ func TestContestTokenEditor(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg, err = settings.Update(cfg, "mcp", func(c *settings.Config) error {
-		c.Servers["fixture"] = contest.Config{URL: srv.URL, TokenEnv: legacy}
+		c.Servers["fixture"] = contest.Config{URL: srv.URL, TokenEnv: envKey}
 		return nil
 	})
 	if err != nil {
@@ -69,7 +69,7 @@ func TestContestTokenEditor(t *testing.T) {
 			text.WriteRune(r)
 		}
 	}
-	if strings.Contains(text.String(), token) || strings.Contains(text.String(), legacy) || !strings.Contains(text.String(), "•••") {
+	if strings.Contains(text.String(), token) || strings.Contains(text.String(), envKey) || !strings.Contains(text.String(), "•••") {
 		t.Fatal("token was not masked")
 	}
 	enter()
@@ -77,7 +77,7 @@ func TestContestTokenEditor(t *testing.T) {
 		t.Fatal("save failed or draft retained")
 	}
 	data, err := os.ReadFile(filepath.Join(cfg.Root, "config", "mcp.toml"))
-	if err != nil || strings.Contains(string(data), token) || strings.Contains(string(data), legacy) {
+	if err != nil || strings.Contains(string(data), token) || strings.Contains(string(data), envKey) {
 		t.Fatal("credential or old reference in mcp.toml")
 	}
 	checkAuth := func(want string) {

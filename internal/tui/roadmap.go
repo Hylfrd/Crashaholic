@@ -119,7 +119,7 @@ func (a *app) tree(t topic, list []branch, x, y, w, bottom int, roomy bool) {
 		i := n.index
 		s := t.Sessions[i]
 		label, c := state(s.State)
-		if s.Pending > 0 && s.State != "queued" {
+		if s.Pending > 0 && s.State != "queued" && s.State != "paused" {
 			label += fmt.Sprintf(" +%d", s.Pending)
 		}
 		symbol := "○"

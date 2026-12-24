@@ -35,7 +35,7 @@ func TestObjectiveAndCriteriaStayProtectedAfterInlineMail(t *testing.T) {
 		if err := AttachResearchRuntime(ctx, opts, "", root, task); err != nil {
 			t.Fatal(err)
 		}
-		run, err := attachCTFResearch(ctx, opts, "solver", task, 20)
+		run, err := attachCTFResearch(ctx, opts, "solver", task)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -90,6 +90,10 @@ func TestObjectiveAndCriteriaStayProtectedAfterInlineMail(t *testing.T) {
 		t.Fatal("mail was not delivered on the next request")
 	}
 	for _, opts := range []*agentcore.Options{direct, open("", nil)} {
+		// Repeating the already recorded scope is harmless and must not waste
+		// a continuation turn on a protection error.
+		record(opts, `{"objective":"inventory"}`, false)
+		record(opts, `{"completion_criteria":["all rows"],"next_steps":["check rows"]}`, false)
 		record(opts, `{"objective":"rewrite"}`, true)
 		record(opts, `{"completion_criteria":[]}`, true)
 		record(opts, `{"completion_criteria":["one row"],"next_steps":["other"]}`, true)

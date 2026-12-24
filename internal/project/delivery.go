@@ -97,7 +97,7 @@ func (p *Project) ReportFlag(sessionID, value string) (Flag, bool, error) {
 	defer tx.Rollback()
 	var cid string
 	var version, current int
-	if err = tx.QueryRow("SELECT c.id,s.version,c.version FROM sessions s JOIN challenges c ON c.id=s.challenge_id WHERE s.id=? AND s.role='solver'", sessionID).Scan(&cid, &version, &current); err != nil {
+	if err = tx.QueryRow("SELECT c.id,s.version,c.version FROM sessions s JOIN challenges c ON c.id=s.challenge_id WHERE s.id=? AND s.role IN ('triage','command','solver')", sessionID).Scan(&cid, &version, &current); err != nil {
 		return f, false, err
 	}
 	if version != current {
@@ -153,6 +153,12 @@ func (p *Project) ReportFlag(sessionID, value string) (Flag, bool, error) {
 }
 
 func (p *Project) SetFlagStatus(id, status, receipt string) error {
+	return p.RecordReceipt(id, status, receipt, "", nil)
+}
+
+// A controlled call already owns its candidate. A native call must establish
+// ownership before accepting a verdict, in the same transaction as the write.
+func (p *Project) RecordReceipt(id, status, receipt, ref string, nativeArgs map[string]bool) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	tx, err := p.DB.Begin()
@@ -171,6 +177,17 @@ func (p *Project) SetFlagStatus(id, status, receipt string) error {
 	if !current && f.Status != "SUBMITTING" && f.Status != "UNKNOWN" {
 		return errors.New("candidate is not current for this revision")
 	}
+	if ref != "" {
+		if nativeArgs != nil && f.Status == "SUBMITTING" {
+			return errors.New("候选提交中，请等待原调用返回")
+		}
+		if err = claimReceipt(tx, f, ref, nativeArgs); err != nil {
+			return err
+		}
+		if f.Status == status && receipt == f.Receipt {
+			return tx.Commit()
+		}
+	}
 	// The notification and recovery loop can both acknowledge a local
 	// delivery. They must not enqueue another event or overwrite its receipt.
 	if status == "DELIVERED" && f.Status == status {
@@ -185,7 +202,7 @@ func (p *Project) SetFlagStatus(id, status, receipt string) error {
 	case "ACCEPTED", "REJECTED":
 		valid = f.Status == "SUBMITTING" || f.Status == "DELIVERED" || f.Status == "UNKNOWN" || f.Status == "FOUND"
 	case "UNKNOWN":
-		valid = f.Status == "SUBMITTING"
+		valid = f.Status == "SUBMITTING" || nativeArgs != nil && (f.Status == "FOUND" || f.Status == "DELIVERED")
 	}
 	if !valid {
 		return fmt.Errorf("invalid flag transition %s to %s", f.Status, status)
@@ -211,6 +228,56 @@ func (p *Project) SetFlagStatus(id, status, receipt string) error {
 	return p.archiveWriteup(c)
 }
 
+func claimReceipt(tx *sql.Tx, f Flag, ref string, args map[string]bool) error {
+	var owner string
+	err := tx.QueryRow("SELECT flag_id FROM receipt_owners WHERE observation_ref=?", ref).Scan(&owner)
+	if err == nil {
+		if owner != f.ID {
+			return errors.New("该回执已归属其他候选")
+		}
+		return nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if args != nil {
+		if !args[f.Value] {
+			return errors.New("该候选值没有出现在调用参数中")
+		}
+		// An unbound MCP method may legitimately take only a value. If
+		// multiple candidates share it, require a unique external ID too.
+		rows, err := tx.Query(`SELECT c.external_id,c.id=?,EXISTS(SELECT 1 FROM flags WHERE challenge_id=c.id AND value=?)
+ FROM challenges c WHERE c.source=(SELECT source FROM challenges WHERE id=?) AND c.external_id!=''`, f.ChallengeID, f.Value, f.ChallengeID)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		var ambiguous, target bool
+		for rows.Next() {
+			var external string
+			var own, same bool
+			if err = rows.Scan(&external, &own, &same); err != nil {
+				return err
+			}
+			ambiguous = ambiguous || same && !own
+			if args[external] && external != f.Value {
+				if !own {
+					return errors.New("调用参数包含其他题号，无法确认本题")
+				}
+				target = true
+			}
+		}
+		if err = rows.Err(); err != nil {
+			return err
+		}
+		if ambiguous && !target {
+			return errors.New("同平台有多个同值候选，调用参数无法唯一确认本题")
+		}
+	}
+	_, err = tx.Exec("INSERT INTO receipt_owners VALUES(?,?)", ref, f.ID)
+	return err
+}
+
 // If the process was lost between send and response the outcome is uncertain.
 // Never automatically turn a pending submission back into a fresh one.
 func (p *Project) recoverFlags() error {
@@ -220,7 +287,7 @@ func (p *Project) recoverFlags() error {
 	}
 	for _, f := range flags {
 		if f.Status == "SUBMITTING" {
-			if err = p.SetFlagStatus(f.ID, "UNKNOWN", "submission interrupted before receipt"); err != nil {
+			if err = p.SetFlagStatus(f.ID, "UNKNOWN", `{"status":"unknown","unresolved":"提交中断，未收到平台回执，请核对平台记录，勿重复提交"}`); err != nil {
 				return err
 			}
 		}

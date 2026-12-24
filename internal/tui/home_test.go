@@ -27,12 +27,18 @@ func TestHomeDeleteTargetsSelectedProject(t *testing.T) {
 		screen.SetSize(w, 20)
 		a.menu = projectOffset
 		a.draw()
-		for _, h := range a.hits[len(homeActions):] {
-			for x := h.x; x < h.x+h.w; x++ {
-				if r, _, _, _ := screen.GetContent(x, h.y); r == '删' {
-					t.Fatalf("unexpected row action at %d", w)
-				}
+		h := a.hits[projectOffset]
+		var row strings.Builder
+		for x := h.x; x < h.x+h.w; {
+			r, _, style, width := screen.GetContent(x, h.y)
+			if _, bg, _ := style.Decompose(); bg != active {
+				t.Fatalf("project row selection ends early at %d/%d", x, w)
 			}
+			row.WriteRune(r)
+			x += max(width, 1)
+		}
+		if !strings.Contains(row.String(), "手动  已暂停") {
+			t.Fatalf("missing mode or status: %q", row.String())
 		}
 		a.menu = projectOffset + 1
 		press(tcell.KeyDelete)
@@ -51,9 +57,19 @@ func TestHomeDeleteTargetsSelectedProject(t *testing.T) {
 		press(tcell.KeyEscape)
 	}
 	a.projects[0].Options.Paused = false
+	a.projects[0].Running = 2
 	press(tcell.KeyDelete)
-	if a.pendingDelete != nil || !strings.Contains(a.note, "暂停") {
-		t.Fatal("running project should be protected")
+	if a.pendingDelete == nil || a.pendingDelete.ID != "test" || a.projects[0].Options.Paused {
+		t.Fatal("running project must go straight to confirmation without pausing")
+	}
+	a.projects[0], a.projects[1] = a.projects[1], a.projects[0]
+	a.draw()
+	if a.pendingDelete.ID != "test" {
+		t.Fatal("project order changed deletion target")
+	}
+	press(tcell.KeyEnter)
+	if a.pendingDelete != nil || a.projects[1].Options.Paused || a.projects[1].Running != 2 {
+		t.Fatal("cancel affected the running project")
 	}
 }
 
@@ -88,7 +104,7 @@ func TestStopBackendRequiresConfirmation(t *testing.T) {
 		}
 	}
 	key := func(r rune) { a.key(tcell.NewEventKey(tcell.KeyRune, r, 0)) }
-	draw("X", "停止后台", "Esc 退出界面", "Del 删除")
+	draw("X", "停止后台", "Esc 退出界面", "Del 删除", "P 暂停/继续")
 	key('X')
 	draw("全部项目", "中断", "保留项目和历史记录", "其他终端", "Enter 取消")
 	a.paste(true)
@@ -100,12 +116,6 @@ func TestStopBackendRequiresConfirmation(t *testing.T) {
 	a.key(tcell.NewEventKey(tcell.KeyEnter, 0, 0))
 	if a.confirmStop || a.stopping != nil || a.quit {
 		t.Fatal("Enter must cancel by default")
-	}
-	for _, r := range "PpRrQq" {
-		key(r)
-	}
-	if a.quit || a.disconnected {
-		t.Fatal("retired home shortcuts still active")
 	}
 	a.key(tcell.NewEventKey(tcell.KeyEscape, 0, 0))
 	if !a.quit || a.stopping != nil {

@@ -34,7 +34,13 @@ func (c Client) Call(q Request, dst any) error {
 	if q.Action == "ping" || q.Action == "status" {
 		limit = 3 * time.Second
 	}
-	conn.SetDeadline(time.Now().Add(limit))
+	// Path-backed attachment staging may run for hours on a very large file.
+	// The request itself still carries only paths and metadata.
+	if hasStreamingUpload(q) {
+		_ = conn.SetDeadline(time.Time{})
+	} else {
+		_ = conn.SetDeadline(time.Now().Add(limit))
+	}
 	if err = json.NewEncoder(conn).Encode(q); err != nil {
 		return err
 	}

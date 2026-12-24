@@ -32,6 +32,7 @@ func (r *Runtime) loop() {
 
 type pendingTurn struct {
 	preview           *livePreview
+	resuming          bool
 	id                int64
 	handoff           string
 	session, msg, key string
@@ -46,23 +47,24 @@ func (r *Runtime) dispatch() error {
 		return err
 	}
 	r.syncSchedule(o)
-	// Defer automatic receipt review while paused, without blocking chat.
-	rows, e := r.P.DB.Query(`SELECT t.id,t.session_id,t.message,coalesce(t.request_key,''),coalesce(m.profile,'')
+	if r.hold {
+		return nil
+	}
+	rows, e := r.P.DB.Query(`SELECT t.id,t.session_id,t.message,coalesce(t.request_key,''),coalesce(m.profile,''),t.started_ms IS NOT NULL
  FROM turns t JOIN (
- SELECT coalesce(min(id) FILTER(WHERE session_id=? AND id>? AND
+ SELECT coalesce(min(id) FILTER(WHERE started_ms IS NOT NULL),min(id) FILTER(WHERE session_id=? AND id>? AND
  (request_key LIKE 'user:%' OR request_key LIKE 'upload:%')),min(id)) id
  FROM turns WHERE status='queued'
- AND (? OR (coalesce(request_key,'') NOT LIKE 'review:%' AND coalesce(request_key,'') NOT LIKE 'watch:%'))
- AND (? OR (id>? AND (request_key LIKE 'user:%' OR request_key LIKE 'upload:%')))
+ AND (? OR (session_id=? AND started_ms IS NULL AND id>? AND (request_key LIKE 'user:%' OR request_key LIKE 'upload:%')))
  GROUP BY session_id) q ON q.id=t.id
- LEFT JOIN session_models m ON m.session_id=t.session_id ORDER BY t.id`, r.P.Info.MainID, r.startupCursor, r.windowOpen, !r.managed || r.windowOpen, r.startupCursor)
+ LEFT JOIN session_models m ON m.session_id=t.session_id ORDER BY t.id`, r.P.Info.MainID, r.startupCursor, r.windowOpen, r.P.Info.MainID, r.startupCursor)
 	if e != nil {
 		return e
 	}
 	var queue []pendingTurn
 	for rows.Next() {
 		var q pendingTurn
-		if e = rows.Scan(&q.id, &q.session, &q.msg, &q.key, &q.profile); e != nil {
+		if e = rows.Scan(&q.id, &q.session, &q.msg, &q.key, &q.profile, &q.resuming); e != nil {
 			rows.Close()
 			return e
 		}
@@ -101,7 +103,7 @@ func (r *Runtime) dispatch() error {
 				continue
 			}
 		}
-		if err == nil && strings.HasPrefix(q.key, "intake:") {
+		if err == nil && !q.resuming && strings.HasPrefix(q.key, "intake:") {
 			s, err = r.P.RefreshSource(s.ID)
 		}
 		if err != nil {
@@ -118,18 +120,18 @@ func (r *Runtime) dispatch() error {
 			r.mainEvent("needs_model", s, err.Error())
 			continue
 		}
-		ctx := agent.WithModelObserver(r.ctx, r.tokenObserver(s, cfg))
-		if s.ChallengeID != "" {
-			if _, err = r.P.DB.Exec("INSERT OR REPLACE INTO turn_versions VALUES(?,?)", q.id, s.Version); err != nil {
-				return err
-			}
-		}
-		if _, err = r.P.DB.Exec("UPDATE turns SET status='running', started_ms=? WHERE id=?", time.Now().UnixMilli(), q.id); err != nil {
+		ctx := agent.WithModelObserver(r.ctx, r.tokenObserver(s, cfg, q.id))
+		started := time.Now().UnixMilli()
+		claimed, err := r.P.StartTurn(s, q.id, started)
+		if err != nil {
 			return err
 		}
+		if !claimed {
+			continue
+		}
 		ctx, cancel := context.WithCancelCause(ctx)
-		q.preview = &livePreview{id: q.id, started: time.Now().UnixMilli()}
-		r.active[s.ID] = runningTurn{session: s, cancel: cancel, profile: q.profile, preview: q.preview, digest: strings.HasPrefix(q.key, "watch:")}
+		q.preview = &livePreview{id: q.id, started: started}
+		r.active[s.ID] = runningTurn{session: s, cancel: cancel, profile: q.profile, preview: q.preview}
 		r.wg.Add(1)
 		go r.execute(ctx, s, cfg, q)
 	}

@@ -30,20 +30,21 @@ func TestPublicToolActivitiesDoNotExposePayload(t *testing.T) {
 		return tool.Errorf("private-output"), nil
 	}})
 	var got []ToolActivity
+	var public []string
 	turn := LocalTurn{Role: "main", ID: "main-fixture", WorkDir: t.TempDir(), TranscriptDir: t.TempDir(),
-		Prompt: tool.RenderDeferredToolsBlock([]string{"mcp__demo__read"}), Tools: []tool.CoreTool{mock}, Message: "demo", MaxTurns: 3,
+		Prompt: tool.RenderDeferredToolsBlock([]string{"mcp__demo__read"}), Tools: []tool.CoreTool{mock}, Message: "demo",
 		OnTool: func(a ToolActivity) { got = append(got, a) },
-		Emit: func(_, detail string) {
-			if strings.Contains(detail, "private-") {
-				t.Error("sensitive content in public event")
-			}
-		},
+		Emit:   func(_, detail string) { public = append(public, detail) },
 	}
 	text, err := RunLocal(t.Context(), cfg, turn)
 	if err != nil || text != "public" || len(got) != 2 {
 		t.Fatalf("%s %v %+v", text, err, got)
 	}
-	if got[0].Name != "mcp__demo__read" || got[0].Status != "running" || got[1].CallID != got[0].CallID || got[1].Name != got[0].Name || got[1].Status != "failed" || strings.Contains(fmt.Sprint(got), "private-") {
+	if strings.Contains(strings.Join(public, "\n"), "private-") {
+		t.Fatal("sensitive payload leaked into public events")
+	}
+	if got[0].Name != "mcp__demo__read" || got[0].Status != "running" || got[1].CallID != got[0].CallID || got[1].Name != got[0].Name || got[1].Status != "failed" ||
+		!strings.Contains(got[0].Instruction, "private-input") || !strings.Contains(got[1].Result, "private-output") {
 		t.Fatal(got)
 	}
 }

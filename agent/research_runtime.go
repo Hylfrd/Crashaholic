@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 
@@ -181,11 +182,38 @@ func (r *researchRuntime) PreToolUse(ctx context.Context, name string, input []b
 		}
 	}
 	original := input
+	output := original
 	name, input = researchTarget(name, input)
 	if name == "research_record" && r.supervisor != nil && r.supervisor.goalProtected() {
 		var record ResearchRecordInput
 		if json.Unmarshal(input, &record) == nil && (record.Objective != nil || record.CompletionCriteria != nil) {
-			return true, "续接或收到内部消息后，不能改写 objective 或 completion_criteria。只更新记录和下一步；正式改派用 confirm_assignment。", nil
+			state, err := r.supervisor.memory.Snapshot()
+			if err != nil {
+				return true, "研究记忆暂不可读，不能验证或改写 objective / completion_criteria；只更新记录和下一步。", nil
+			}
+			protected := false
+			if record.Objective != nil {
+				protected = true
+				if strings.TrimSpace(*record.Objective) != strings.TrimSpace(state.Objective) {
+					return true, "续接或收到内部消息后，不能改写 objective 或 completion_criteria。只更新记录和下一步；正式改派用 confirm_assignment。", nil
+				}
+				record.Objective = nil
+			}
+			if record.CompletionCriteria != nil {
+				protected = true
+				if !sameResearchList(*record.CompletionCriteria, state.CompletionCriteria) {
+					return true, "续接或收到内部消息后，不能改写 objective 或 completion_criteria。只更新记录和下一步；正式改派用 confirm_assignment。", nil
+				}
+				record.CompletionCriteria = nil
+			}
+			if protected && (record.NextSteps != nil || record.Entry != nil) {
+				updated, err := json.Marshal(record)
+				if err != nil {
+					return true, "无法整理受保护的研究记录参数；只更新记录和下一步。", nil
+				}
+				input = updated
+				output = updated
+			}
 		}
 	}
 	if !catalogOperation(name) && !researchPollingTool(name) {
@@ -202,7 +230,23 @@ func (r *researchRuntime) PreToolUse(ctx context.Context, name string, input []b
 			return true, fmt.Sprintf("相同工具参数已连续失败 %d 次。最近证据 %s。不要原样重复；先检查环境/参数/前置条件或改变假设。若已有环境改变的新工具证据，使用 research_record 记录 decision，同时引用本次失败及之后的新成功观察，可受控重试一次。", failures, evidence), nil
 		}
 	}
-	return false, "", original
+	return false, "", output
+}
+
+func sameResearchList(in, existing []string) bool {
+	normalized := make([]string, 0, len(in))
+	seen := map[string]bool{}
+	for _, item := range in {
+		item = strings.TrimSpace(item)
+		if item == "" {
+			return false
+		}
+		if !seen[item] {
+			normalized = append(normalized, item)
+			seen[item] = true
+		}
+	}
+	return slices.Equal(normalized, existing)
 }
 
 func (r *researchRuntime) observe(ctx context.Context, name string, input []byte, result string, isError bool) (string, string) {

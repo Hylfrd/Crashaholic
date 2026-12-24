@@ -16,13 +16,14 @@ import (
 type app struct {
 	historyRows                    markdownCache
 	expandMessages                 bool
+	messageFold                    map[int64]bool
 	expandTools                    bool
 	toolFold                       map[int64]bool
-	toolFocus                      int64
-	revealTool                     bool
+	revealFold                     foldNode
 	disconnected                   bool
 	panelOptions                   *projectPanel
 	modelMenu                      *sessionMenu
+	tokenMenu                      *tokenDialog
 	ctx                            context.Context
 	cfg                            settings.Config
 	screen                         tcell.Screen
@@ -67,6 +68,7 @@ func Run(ctx context.Context, cfg settings.Config) error {
 	a := &app{ctx: ctx, cfg: cfg, screen: s, clip: make(chan clipResult, 1)}
 	defer a.close()
 	defer a.resetComposer()
+	defer func() { a.prefs.auth.close() }()
 	a.list()
 	events := make(chan tcell.Event, 32)
 	done := make(chan struct{})
@@ -121,14 +123,12 @@ func Run(ctx context.Context, cfg settings.Config) error {
 			a.applyClip(result)
 		case result := <-a.prefs.pending:
 			a.modelResponse(result)
-		case result := <-a.prefs.checking:
-			a.prefs.cancel()
-			a.prefs.checking, a.prefs.cancel = nil, nil
-			if result.found != nil {
-				a.toolList().found = result.found
-			}
-			a.note = result.note
+		case update := <-a.prefs.auth.events:
+			a.authorizationUpdate(update)
 		case <-tick.C:
+			if a.prefs.auth.events != nil {
+				break
+			}
 			// The terminal owns uncommitted IME text and does not send a
 			// composition-start event. Avoid moving its cursor on timer ticks.
 			if a.form != "" || a.pendingDelete != nil || a.confirmStop || a.settings || (a.panelOptions != nil && a.panelOptions.editing) {
@@ -207,10 +207,12 @@ func (a *app) list() {
 	}
 }
 func (a *app) close() {
-	a.resetToolFocus()
+	a.resetToolFolds()
 	a.backend = nil
 	a.board = board{}
 	a.lines = nil
+	a.messageFold = nil
+	a.tokenMenu = nil
 	a.progress = turnProgress{}
 	a.preview = nil
 	a.historyRows = markdownCache{}
@@ -220,7 +222,9 @@ func (a *app) open(name string) {
 	a.selected, a.member, a.scroll = 0, 0, 0
 	a.board = board{}
 	a.expandMessages = false
+	a.messageFold = nil
 	a.expandTools = false
+	a.tokenMenu = nil
 	a.lines = nil
 	a.refresh()
 	if len(a.board.Topics) == 0 {
@@ -285,7 +289,7 @@ func (a *app) read() {
 	if s.ID == "" {
 		return
 	}
-	lines, progress, err := a.backend.history(s.ID, s.Override, a.board, a.expandMessages)
+	lines, progress, err := a.backend.history(s.ID, s.Override, a.board, a.expandMessages, a.messageFold)
 	if err != nil {
 		a.note = err.Error()
 		return
@@ -305,7 +309,7 @@ func (a *app) choose(index, member int) {
 		a.member = 0
 	}
 	a.scroll = 0
-	a.resetToolFocus()
+	a.resetToolFolds()
 	a.read()
 }
 func (a *app) begin(form string) {
@@ -324,6 +328,15 @@ func (a *app) menuAction(i int) {
 	case 2, 3:
 		a.prefs = preferences{manager: i == 3}
 		a.note = ""
+		if a.cfg.Root != "" {
+			cfg, err := settings.Load(a.cfg.Root)
+			if err != nil {
+				a.note = err.Error()
+				a.prefs = preferences{}
+				return
+			}
+			a.cfg = cfg
+		}
 		a.settings = true
 	case homeStop:
 		a.confirmStop = true
@@ -429,6 +442,10 @@ func (a *app) key(e *tcell.EventKey) {
 		a.modelKey(e)
 		return
 	}
+	if a.tokenMenu != nil {
+		a.tokenKey(e)
+		return
+	}
 	if !a.pasted && a.editShortcut(e) {
 		return
 	}
@@ -470,6 +487,12 @@ func (a *app) key(e *tcell.EventKey) {
 		switch {
 		case k == tcell.KeyDelete:
 			a.askHomeDelete(a.menu - projectOffset)
+		case (r == 'p' || r == 'P') && a.menu >= projectOffset && a.menu-projectOffset < len(a.projects):
+			id := a.projects[a.menu-projectOffset].ID
+			if err := a.client().Call(service.Request{Action: "toggle", Project: id}, nil); err != nil {
+				a.note = err.Error()
+			}
+			a.list()
 		case k == tcell.KeyEscape:
 			a.quit = true
 		case r == 'x' || r == 'X':
@@ -498,23 +521,17 @@ func (a *app) key(e *tcell.EventKey) {
 	t, s := a.current()
 	count := len(t.Sessions) + 1
 	switch {
-	case k == tcell.KeyEscape && a.toolFocus != 0:
-		a.toolFocus = 0
-	case (r == '[' || r == ']') && s.ID != "":
-		a.pickTool(r == ']')
-	case (r == ' ' || k == tcell.KeyEnter) && a.toolFocus != 0:
-		a.toggleTool(a.toolFocus)
 	case k == tcell.KeyEscape && a.selected > 0 && a.member >= 0:
 		a.choose(a.selected, -1)
 	case k == tcell.KeyEscape || r == 'q':
 
 		a.close()
 		a.list()
-	case k == tcell.KeyUp || r == 'k':
+	case k == tcell.KeyUp:
 		a.choose(a.selected-1, -1)
 	case k == tcell.KeyDown || r == 'j':
 		a.choose(a.selected+1, -1)
-	case k == tcell.KeyHome || r == 'm':
+	case k == tcell.KeyHome:
 		a.choose(0, 0)
 	case r == 's' || r == 'S':
 		a.openProjectPanel()
@@ -527,10 +544,11 @@ func (a *app) key(e *tcell.EventKey) {
 	case k == tcell.KeyPgDn && s.ID != "":
 		a.scroll = max(0, a.scroll-max(1, a.h-12))
 	case k == tcell.KeyEnd && s.ID != "":
-		a.toolFocus = 0
 		a.scroll = 0
 	case r == 'l' && s.ID != "":
 		a.openModels(s)
+	case r == 'k' || r == 'K':
+		a.openTokens()
 	case k == tcell.KeyRight || k == tcell.KeyTab:
 		a.choose(a.selected, (a.member+2)%count-1)
 	case k == tcell.KeyLeft || k == tcell.KeyBacktab:
@@ -543,7 +561,7 @@ func (a *app) key(e *tcell.EventKey) {
 	case (k == tcell.KeyEnter || r == 'i') && s.ID != "":
 		a.begin("chat")
 	case r == 'p' || r == 'P':
-		if err := a.backend.pause(!a.board.Paused); err != nil {
+		if err := a.backend.call(service.Request{Action: "toggle"}, nil); err != nil {
 			a.note = err.Error()
 		}
 		a.refresh()
@@ -554,8 +572,25 @@ func (a *app) mouse(e *tcell.EventMouse) {
 	if (a.pendingDelete != nil || a.confirmStop) && e.Buttons() != tcell.Button1 {
 		return
 	}
+	if a.panelOptions != nil && (e.Buttons() == tcell.WheelUp || e.Buttons() == tcell.WheelDown) {
+		if !a.panelOptions.editing {
+			k := tcell.KeyDown
+			if e.Buttons() == tcell.WheelUp {
+				k = tcell.KeyUp
+			}
+			a.projectKey(tcell.NewEventKey(k, 0, 0))
+		}
+		return
+	}
 	if a.settings {
 		a.configMouse(e)
+		return
+	}
+	if d := a.tokenMenu; d != nil {
+		x, y := e.Position()
+		if e.Buttons() == tcell.Button1 && (x < d.x || x >= d.x+d.w || y < d.y || y >= d.y+d.h) {
+			a.tokenMenu = nil
+		}
 		return
 	}
 	if a.form != "" {

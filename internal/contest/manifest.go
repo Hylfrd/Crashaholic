@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"strings"
-	"time"
 )
 
 // The manifest deliberately excludes URLs, credentials and ephemeral connection data.
@@ -18,7 +17,7 @@ type FileState struct {
 	Name     string `json:"name"`
 	Optional bool   `json:"optional,omitempty"`
 	State    string `json:"state"`
-	Bytes    int    `json:"bytes,omitempty"`
+	Bytes    int64  `json:"bytes,omitempty"`
 	Digest   string `json:"sha256,omitempty"`
 	Reason   string `json:"reason,omitempty"`
 }
@@ -48,39 +47,16 @@ func (m *Manifest) record(name string, optional bool, data []byte, err error) {
 		f.State = "missing"
 		f.Reason = err.Error()
 	} else {
-		f.Bytes = len(data)
+		f.Bytes = int64(len(data))
 		f.Digest = fmt.Sprintf("%x", sha256.Sum256(data))
 	}
 	m.Files = append(m.Files, f)
 }
 
-// State is a receipt, not a request to create, start or renew anything.
-func environment(parts []map[string]any) string {
-	required := false
-	var current map[string]any
-	for _, part := range parts {
-		if part["has_container"] == true || part["requires_instance"] == true || part["requires_environment"] == true {
-			required = true
-		}
-		if obj, ok := part["active_instance"].(map[string]any); ok {
-			current = obj
-		}
-	}
-	if !required {
-		return ""
-	}
-	switch strings.ToLower(field(current, "status", "state")) {
-	case "running", "ready":
-		if exp := field(current, "expires_at"); exp != "" {
-			if t, err := time.Parse(time.RFC3339, exp); err != nil || !t.After(time.Now()) {
-				return "pending"
-			}
-		}
-		// A status receipt (even one containing endpoints) is not a
-		// delivery receipt. Do not release a task on this evidence alone.
-		return "reported"
-	}
-	return "pending"
+type FileMetadata struct {
+	Name   string
+	Bytes  int64
+	Digest string
 }
 
 type PendingMaterials struct{ Missing []string }
@@ -89,6 +65,17 @@ func (p *PendingMaterials) Error() string { return strings.Join(p.Missing, "；"
 
 // Before publication, verify the exact files covered by this manifest.
 func (m Manifest) Validate(files map[string][]byte) error {
+	meta := make([]FileMetadata, 0, len(files))
+	for name, data := range files {
+		meta = append(meta, FileMetadata{Name: name, Bytes: int64(len(data)), Digest: fmt.Sprintf("%x", sha256.Sum256(data))})
+	}
+	return m.ValidateFiles(meta, nil)
+}
+
+// ValidateFiles verifies every platform file and permits explicitly recorded
+// local supplement files to coexist without pretending they are platform
+// originals.
+func (m Manifest) ValidateFiles(files []FileMetadata, localExtras map[string]bool) error {
 	if gaps := m.Missing(); len(gaps) != 0 {
 		return &PendingMaterials{Missing: gaps}
 	}
@@ -97,14 +84,40 @@ func (m Manifest) Validate(files map[string][]byte) error {
 		if f.State != "verified" {
 			continue
 		}
-		b, ok := files[f.Name]
-		if seen[f.Name] || !ok || f.Bytes != len(b) || f.Digest != fmt.Sprintf("%x", sha256.Sum256(b)) {
+		found := false
+		for _, actual := range files {
+			if actual.Name == f.Name && actual.Bytes == f.Bytes && actual.Digest == f.Digest {
+				found = true
+				break
+			}
+		}
+		if seen[f.Name] || !found {
+			if seen[f.Name] {
+				return fmt.Errorf("已核对清单包含重复附件 %q", f.Name)
+			}
 			return fmt.Errorf("附件 %q 与已核对清单不一致", f.Name)
 		}
 		seen[f.Name] = true
 	}
-	if len(seen) != len(files) {
-		return fmt.Errorf("包含清单外附件")
+	extraCount := 0
+	for _, actual := range files {
+		if seen[actual.Name] {
+			continue
+		}
+		if !localExtras[actual.Name] {
+			return fmt.Errorf("包含清单外附件")
+		}
+		extraCount++
+	}
+	verified := 0
+	for _, f := range m.Files {
+		if f.State != "verified" {
+			continue
+		}
+		verified++
+	}
+	if verified+extraCount != len(files) {
+		return fmt.Errorf("附件清单存在重复或未核对项")
 	}
 	return nil
 }

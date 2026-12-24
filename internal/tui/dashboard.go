@@ -39,7 +39,10 @@ func grouped(b board) board {
 func flagState(t topic) (string, tcell.Color) {
 	switch t.FlagStatus {
 	case "DELIVERED":
-		return "本地交付", blue
+		if t.Unlinked {
+			return "未提交 · 未关联", gold
+		}
+		return "未提交", gold
 	case "ACCEPTED":
 		return "已通过", green
 	case "SUBMITTING":
@@ -57,7 +60,12 @@ func flagState(t topic) (string, tcell.Color) {
 	return "等待中", dim
 }
 func reportState(t topic) (string, tcell.Color) {
+	if t.NoReport {
+		return "未启用", dim
+	}
 	switch t.Writeup {
+	case "invalidated":
+		return "已失效", dim
 	case "delivered":
 		return "已交付", green
 	case "running":
@@ -65,9 +73,6 @@ func reportState(t topic) (string, tcell.Color) {
 	case "completed":
 		return "待发布", gold
 	case "", "not_started":
-		if t.NoReport {
-			return "未启用", dim
-		}
 		return "未开始", dim
 	}
 	return state(t.Writeup)
@@ -75,7 +80,7 @@ func reportState(t topic) (string, tcell.Color) {
 func stage(t topic) (string, tcell.Color) {
 	if t.Flag != "" {
 		f, c := flagState(t)
-		if t.Writeup != "" && t.Writeup != "not_started" {
+		if !t.NoReport && t.Writeup != "" && t.Writeup != "not_started" {
 			wp, _ := reportState(t)
 			f += "   WP " + wp
 		}
@@ -102,7 +107,7 @@ func stage(t topic) (string, tcell.Color) {
 	return state(t.Sessions[focus(t)].State)
 }
 func focus(t topic) int {
-	for _, status := range []string{"blocked", "running", "queued", "failed"} {
+	for _, status := range []string{"running", "queued", "paused", "blocked", "failed"} {
 		for i, s := range t.Sessions {
 			if s.State == status {
 				return i
@@ -120,7 +125,7 @@ func (a *app) navigation() {
 		bg = active
 		a.fill(1, 2, w-2, 1, bg)
 	}
-	a.put(3, 2, w-5, "Main 总控", white, bg, true)
+	a.put(3, 2, w-5, "Main", white, bg, true)
 	a.hits = append(a.hits, hit{0, 2, w, 1, func() { a.choose(0, 0) }})
 	topics := a.board.Topics
 	if len(topics) <= 1 {
@@ -187,9 +192,9 @@ func (a *app) dashboard() {
 	}
 	badge := fmt.Sprintf("通过 %d/%d", accepted, max(0, len(b.Topics)-1))
 	if local > 0 {
-		badge += fmt.Sprintf("  本地 %d", local)
+		badge += fmt.Sprintf("  未提交 %d", local)
 	}
-	badge += fmt.Sprintf("  WP %d  总 Token %s", reports, tokens(b.Tokens))
+	badge += fmt.Sprintf("  WP %d  总 Token %s", reports, tokens(b.Summary.Total))
 	if b.Phase != "" {
 		badge = b.Phase + "  " + badge
 	}
@@ -200,6 +205,8 @@ func (a *app) dashboard() {
 	a.top(b.Name, badge)
 	a.navigation()
 	t, s := a.current()
+	tokenX := a.w - rw.StringWidth(badge) - 2
+	a.hits = append(a.hits, hit{tokenX, 0, rw.StringWidth(badge), 1, a.openTokens})
 	x := a.side() + 2
 	w := a.w - x - 2
 	wide := a.w >= 110
@@ -207,7 +214,7 @@ func (a *app) dashboard() {
 		w -= 26
 		a.team(t, s)
 	}
-	title := "Main 总控"
+	title := "Main"
 	if a.selected != 0 {
 		title = t.Name + "   /   " + t.Category
 	}
@@ -248,7 +255,7 @@ func (a *app) dashboard() {
 	if b.Paused && b.Mode == "auto" {
 		pause = "启用赛程"
 	}
-	hint := "↑↓ 题目   ←→ 会话   Enter " + action + "   M 总控   P " + pause + "   Esc " + back
+	hint := "↑↓ 题目   ←→ 会话   Enter " + action + "   P " + pause + "   Esc " + back
 	if a.w >= 88 {
 		hint += "   S 项目设置"
 	} else {
@@ -296,20 +303,15 @@ func (a *app) sessionFooter(pause, back string) {
 	}
 	// Keep both controls visible even at the minimum 72-column width.
 	room := a.w - x - 1
-	hint := "[ ] 定位  Enter 输入  P " + pause + "  S 设置  Esc " + back
-	full := "[ ] 定位  ↑↓ 题目  ←→ 会话  Enter 输入  L 模型  M 总控  P " + pause + "  S 项目设置  Esc " + back
-	if a.toolFocus != 0 {
-		hint = "[ ] 选择  空格 展开/收起  Esc 退出选择"
-		if room >= rw.StringWidth(hint)+17 {
-			hint += "  PgUp/PgDn 翻页"
-		}
-	} else if rw.StringWidth(full) <= room {
+	hint := "Enter 输入  P " + pause + "  S 设置  Esc " + back
+	full := "↑↓ 题目  ←→ 会话  Enter 输入  L 模型  K Token  P " + pause + "  S 项目设置  Esc " + back
+	if rw.StringWidth(full) <= room {
 		hint = full
 	} else {
 		if rw.StringWidth(hint) > room {
 			hint = strings.ReplaceAll(hint, "  ", " ")
 		}
-		for _, extra := range []string{"  L 模型", "  M 总控", "  ↑↓ 题目  ←→ 会话"} {
+		for _, extra := range []string{"  L 模型", "  K Token", "  ↑↓ 题目  ←→ 会话"} {
 			if rw.StringWidth(hint+extra) <= room {
 				hint += extra
 			}
@@ -326,7 +328,7 @@ func (a *app) team(t topic, s session) {
 		a.put(x+2, 2, 22, "项目状态", white, panel, true)
 		a.projectSummary(x, bottom)
 		total, running, waiting := 0, 0, 0
-		for _, ch := range a.board.Topics[1:] {
+		for _, ch := range a.board.Topics {
 			for _, s := range ch.Sessions {
 				total++
 				if s.State == "running" {
@@ -355,16 +357,27 @@ func (a *app) team(t topic, s session) {
 	}
 	row(-1, 2)
 	a.put(x+2, 4, 22, fmt.Sprintf("会话  /  %02d", len(t.Sessions)), dim, panel, true)
-	stats := min(6, bottom-9)
+	stats := min(7, bottom-9)
 	slots := max(1, (bottom-stats-5)/2)
 	start := max(0, a.member-slots+1)
 	for i := start; i < min(len(t.Sessions), start+slots); i++ {
 		row(i, 6+2*(i-start))
 	}
 	live, queued, solvers := counts(t)
+	activeSolvers := 0
+	for _, s := range t.Sessions {
+		if s.Role == "solver" && s.State == "running" {
+			activeSolvers++
+		}
+	}
+	solverLoad := fmt.Sprint(activeSolvers)
+	if t.SolverLimit > 0 {
+		solverLoad = fmt.Sprintf("%d / %d", activeSolvers, t.SolverLimit)
+	}
 	metrics := [][2]string{
 		{"会话", fmt.Sprint(len(t.Sessions))},
-		{"Solver", fmt.Sprint(solvers)},
+		{"Solver 累计", fmt.Sprint(solvers)},
+		{"Solver 并发", solverLoad},
 		{"运行中", fmt.Sprint(live)},
 		{"排队", fmt.Sprint(queued)},
 		{"模型调用", fmt.Sprint(t.Calls)},

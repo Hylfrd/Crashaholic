@@ -30,7 +30,7 @@ func compactable(name string) bool {
 }
 
 // Keep Norma's summarizer, overflow handling and failure budget. Never replace
-// an existing manager (notably NOA), nor change provider-visible tool names.
+// an existing manager, nor change provider-visible tool names.
 func enableToolCompaction(o *agentcore.Options) {
 	if o.Compactor != nil || o.Compaction == nil || o.Transcript == nil || o.SessionID == "" {
 		return

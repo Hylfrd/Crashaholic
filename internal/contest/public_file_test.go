@@ -1,6 +1,7 @@
 package contest
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -10,9 +11,14 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestPublicFileBoundaries(t *testing.T) {
@@ -129,6 +135,116 @@ func TestPublicFileBoundaries(t *testing.T) {
 
 	fetch(cdn+"/error?"+signed, false, 50, false)
 	fetch(srv.URL+"/file", false, 10, false)
+}
+
+func TestDownloadPublicFileResumesWithRange(t *testing.T) {
+	payload := bytes.Repeat([]byte("0123456789abcdef"), 256<<10) // 4 MiB
+	var mu sync.Mutex
+	var ranges []string
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("ETag", `"version-one"`)
+		rangeHeader := r.Header.Get("Range")
+		if rangeHeader != "" && r.Header.Get("If-Range") == "" {
+			t.Error("unconditional partial download")
+		}
+		mu.Lock()
+		ranges = append(ranges, rangeHeader)
+		mu.Unlock()
+		start := 0
+		if rangeHeader != "" {
+			spec := strings.TrimPrefix(rangeHeader, "bytes=")
+			left, _, ok := strings.Cut(spec, "-")
+			if !ok {
+				http.Error(w, "bad range", http.StatusBadRequest)
+				return
+			}
+			var err error
+			start, err = strconv.Atoi(left)
+			if err != nil || start < 0 || start >= len(payload) {
+				http.Error(w, "bad range", http.StatusRequestedRangeNotSatisfiable)
+				return
+			}
+			w.Header().Set("Content-Range", "bytes "+strconv.Itoa(start)+"-"+strconv.Itoa(len(payload)-1)+"/"+strconv.Itoa(len(payload)))
+			w.WriteHeader(http.StatusPartialContent)
+		} else {
+			w.WriteHeader(http.StatusOK)
+		}
+		for pos := start; pos < len(payload); pos += 64 << 10 {
+			end := pos + 64<<10
+			if end > len(payload) {
+				end = len(payload)
+			}
+			if _, err := w.Write(payload[pos:end]); err != nil {
+				return
+			}
+			w.(http.Flusher).Flush()
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(time.Millisecond):
+			}
+		}
+	}))
+	defer srv.Close()
+	network := fileNetwork{
+		lookup: func(context.Context, string, string) ([]netip.Addr, error) {
+			return []netip.Addr{netip.MustParseAddr("8.8.8.8")}, nil
+		},
+		dial: func(ctx context.Context, networkName, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, networkName, srv.Listener.Addr().String())
+		},
+	}
+	c := &Client{http: srv.Client()}
+	target := filepath.Join(t.TempDir(), "payload.part")
+	ctx, cancel := context.WithCancel(t.Context())
+	_, err := c.downloadPublicFile(ctx, "https://example.com/resume", target, network, func(offset, _ int64) {
+		if offset >= 64<<10 {
+			cancel()
+		}
+	})
+	if err == nil {
+		t.Fatal("cancelled first transfer unexpectedly completed")
+	}
+	st, statErr := os.Stat(target)
+	if statErr != nil || st.Size() <= 0 || st.Size() >= int64(len(payload)) {
+		t.Fatalf("partial transfer size=%v err=%v", func() int64 {
+			if st == nil {
+				return -1
+			}
+			return st.Size()
+		}(), statErr)
+	}
+	firstSize := st.Size()
+	result, err := c.downloadPublicFile(t.Context(), "https://example.com/resume", target, network, nil)
+	if err != nil || !result.Complete || result.Offset != int64(len(payload)) {
+		t.Fatalf("resume result=%+v err=%v", result, err)
+	}
+	data, err := os.ReadFile(target)
+	if err != nil || !bytes.Equal(data, payload) {
+		t.Fatalf("resumed payload mismatch: bytes=%d err=%v", len(data), err)
+	}
+	// Simulate an old prefix left by another revision. An origin returning
+	// 206 for the wrong entity must not be allowed to splice revisions.
+	if err := os.WriteFile(target, []byte("old prefix"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(target+".etag", []byte(`"other"`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.downloadPublicFile(t.Context(), "https://example.com/resume", target, network, nil); err == nil {
+		t.Fatal("accepted a partial response from a different entity")
+	}
+	if _, err := c.downloadPublicFile(t.Context(), "https://example.com/resume", target, network, nil); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(target); err != nil || !bytes.Equal(data, payload) {
+		t.Fatalf("full restart failed: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(ranges) != 4 || ranges[3] != "" || ranges[0] != "" || ranges[1] != "bytes="+strconv.FormatInt(firstSize, 10)+"-" {
+		t.Fatalf("range requests=%q firstSize=%d", ranges, firstSize)
+	}
 }
 
 func TestPublicFileRejectsSpecialAddresses(t *testing.T) {

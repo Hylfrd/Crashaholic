@@ -22,7 +22,8 @@ func TestLiveMainAcrossClients(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.Models["default"] = settings.Model{Provider: "openai", Name: "local-fixture"}
+	cfg.Providers["fixture"] = settings.Provider{Protocol: "openai", BaseURL: "http://localhost/v1"}
+	cfg.Models["default"] = settings.Model{ProviderID: "fixture", Name: "local-fixture"}
 	db, err := project.Create(root, "fixture", "auto")
 	if err != nil {
 		t.Fatal(err)
@@ -61,7 +62,7 @@ func TestLiveMainAcrossClients(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("Main did not start")
 	}
-	if err = h.remove(db.Info.ID); err == nil {
+	if _, err = h.handle(Request{Action: "delete", Project: db.Info.ID}); err == nil {
 		t.Fatal("deleted a project with a live client turn")
 	}
 	for range 32 {

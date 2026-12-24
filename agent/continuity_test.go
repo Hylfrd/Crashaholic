@@ -18,7 +18,7 @@ func TestResumeUsesLatestObjective(t *testing.T) {
 		if err := AttachResearchRuntime(ctx, opts, "", root, task); err != nil {
 			t.Fatal(err)
 		}
-		run, err := attachCTFResearch(ctx, opts, "solver", task, 100)
+		run, err := attachCTFResearch(ctx, opts, "solver", task)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -44,7 +44,14 @@ func TestResumeUsesLatestObjective(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	view := strings.Join(req.System, "\n") + note
+	var b strings.Builder
+	b.WriteString(strings.Join(req.System, "\n"))
+	for _, message := range req.Messages {
+		b.WriteByte('\n')
+		b.WriteString(message.Text())
+	}
+	b.WriteString(note)
+	view := b.String()
 	if strings.Count(view, goal) != 1 || strings.Count(view, next[0]) != 1 || strings.Contains(view, "continue-only") || strings.Contains(view, "order-date") {
 		t.Fatal("conflicting or duplicated memory")
 	}

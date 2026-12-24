@@ -15,12 +15,11 @@ import (
 	"github.com/Autumn-27/artex/internal/contest"
 	"github.com/Autumn-27/artex/internal/project"
 	rt "github.com/Autumn-27/artex/internal/runtime"
-	"github.com/Autumn-27/artex/internal/settings"
 )
 
-// The wire name is deliberately absent from the contest compatibility map.
-func TestProjectMCPDynamicSchema(t *testing.T) {
-	var calls atomic.Int32
+// Every business name and field in this fixture is intentionally unfamiliar.
+func TestProjectMCPUsesObservedSemantics(t *testing.T) {
+	var notes atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		var m struct {
 			ID     int
@@ -42,30 +41,49 @@ func TestProjectMCPDynamicSchema(t *testing.T) {
 			w.WriteHeader(202)
 			return
 		case "tools/list":
-			result = `{"tools":[{"name":"room.note-v2","description":"Save a project note","inputSchema":{"type":"object","required":["title"],"properties":{"title":{"type":"string"}}}},{"name":"room_summary","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","properties":{}}}]}`
+			result = `{"tools":[
+			  {"name":"inventory.alpha","description":"Read an opaque collection","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","required":["collection"],"properties":{"collection":{"type":"string"}}}},
+			  {"name":"node.detail","description":"Read current target information","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","properties":{}}},
+			  {"name":"room.note-v2","description":"Save a project note","inputSchema":{"type":"object","required":["title"],"properties":{"title":{"type":"string"}}}}
+			]}`
 		case "tools/call":
-			if m.Params.Name != "room.note-v2" || m.Params.Arguments["title"] != "test" {
-				t.Errorf("unexpected call: %v", m.Params)
+			switch m.Params.Name {
+			case "inventory.alpha":
+				if m.Params.Arguments["collection"] != "odd-set" {
+					t.Errorf("unexpected read arguments: %v", m.Params.Arguments)
+				}
+				result = `{"structuredContent":{"result":{"rows":[
+				  {"code":"17","title":"odd one","body":"solve me","group":"misc","payload":"aGVsbG8=","public_hint":"try the odd path","node":{"host":"127.0.0.1","port":31337}},
+				  {"code":"18","title":"ambiguous one","body":"return a pending verdict"}
+				]}}}`
+			case "node.detail":
+				result = `{"structuredContent":{"lease":{"host":"10.0.0.9","port":4444}}}`
+			case "room.note-v2":
+				if m.Params.Arguments["title"] != "test" {
+					t.Errorf("unexpected note arguments: %v", m.Params.Arguments)
+				}
+				notes.Add(1)
+				result = `{"content":[{"type":"text","text":"saved"}]}`
+			default:
+				t.Errorf("unexpected tool: %s", m.Params.Name)
+				return
 			}
-			calls.Add(1)
-			result = `{"content":[{"type":"text","text":"saved"}]}`
 		default:
-			t.Error(m.Method)
+			t.Errorf("unexpected method: %s", m.Method)
 			return
 		}
 		fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":%s}`, m.ID, result)
 	}))
 	defer srv.Close()
+
 	for _, mode := range []string{"manual", "auto"} {
 		t.Run(mode, func(t *testing.T) {
-			cfg, err := settings.Load(t.TempDir())
-			check(t, err)
+			cfg := fixtureConfig(t)
 			cfg.Servers["fixture"] = contest.Config{URL: srv.URL}
-			cfg.Models["default"] = settings.Model{Provider: "openai", Name: "fixture"}
 			p, err := project.Create(cfg.Root, "project", mode)
 			check(t, err)
 			defer p.Close()
-			turns := make(chan agent.LocalTurn, 2)
+			turns := make(chan agent.LocalTurn, 6)
 			r, err := rt.Open(t.Context(), p, cfg, func(ctx context.Context, _ agent.Config, v agent.LocalTurn) (string, error) {
 				turns <- v
 				<-ctx.Done()
@@ -75,69 +93,151 @@ func TestProjectMCPDynamicSchema(t *testing.T) {
 			defer r.Close()
 			check(t, r.Configure("fixture", "", "", nil))
 			if mode == "auto" {
-				if r.PauseFromUI(false) == nil {
-					t.Fatal("automatic start without schedule")
-				}
 				check(t, r.Schedule(time.Now().Add(-time.Hour).Format(time.RFC3339), time.Now().Add(time.Hour).Format(time.RFC3339)))
-				check(t, r.PauseFromUI(false))
 			}
-			_, err = r.SendFiles("main", "save a note", nil)
+			check(t, r.PauseFromUI(false))
+			_, err = r.SendFiles("main", "list and register the selected challenge", nil)
 			check(t, err)
 			main := receiveTurn(t, turns)
-			countBeforeInspect := calls.Load()
-			for _, name := range []string{"list_challenges", "contest_catalog", "contest_import", "conversation_create", "conversation_update"} {
-				found := false
-				for _, tool := range main.Tools {
-					if tool.Name() == name {
-						found = true
-					}
-				}
-				if !found {
-					t.Fatalf("%s: missing %s", mode, name)
-				}
-			}
-			gotSchema := reviewCall(t, main, "discover_contest", map[string]string{"method": "room.note-v2"}, false)
-			if !strings.Contains(gotSchema, "input_schema") || !strings.Contains(gotSchema, "mcp__project_") {
-				t.Fatalf("missing schema: %s", gotSchema)
-			}
-			if calls.Load() != countBeforeInspect {
-				t.Fatal("inspection should not execute methods")
-			}
-			before := calls.Load()
-			var got, localCreate bool
+
+			tools := map[string]bool{}
 			for _, tool := range main.Tools {
-				if tool.Name() == "conversation_create" {
-					localCreate = true
-				}
-				if !strings.HasPrefix(tool.Name(), "mcp__project_fixture__room_note-v2_") {
-					continue
-				}
-				got = true
-				result, err := tool.Call(t.Context(), json.RawMessage(`{"title":3}`), nil)
-				check(t, err)
-				if !result.IsError {
-					t.Fatal("wrong schema allowed")
-				}
-				result, err = tool.Call(t.Context(), json.RawMessage(`{"title":"test"}`), nil)
-				check(t, err)
-				if result.IsError || result.Flatten() != "saved" {
-					t.Fatal(result.Flatten())
-				}
-				result, err = tool.Call(t.Context(), json.RawMessage(`{ "title" : "test" }`), nil)
-				check(t, err)
-				if !result.IsError || !strings.Contains(result.Flatten(), "未重复发送") {
-					t.Fatal("duplicate mutation not suppressed", result.Flatten())
-				}
-				check(t, r.PauseFromUI(true))
-				result, err = tool.Call(t.Context(), json.RawMessage(`{"title":"new"}`), nil)
-				check(t, err)
-				if !result.IsError {
-					t.Fatal("stale tool usable while paused")
+				tools[tool.Name()] = true
+				if tool.Name() == "bash" || strings.HasPrefix(tool.Name(), "task_") {
+					t.Fatal("unmanaged tool leaked to Main", tool.Name())
 				}
 			}
-			if !got || !localCreate || calls.Load() != before+1 {
-				t.Fatalf("tool missing, delivery mode changed or duplicate request: %v %v %v", got, localCreate, calls.Load())
+			for _, wanted := range []string{"challenge_from_observation", "record_submission_observation", "discover_contest", "conversation_create", "conversation_update"} {
+				if !tools[wanted] {
+					t.Fatalf("%s: missing %s", mode, wanted)
+				}
 			}
+
+			var catalog struct {
+				Callable map[string]string `json:"callable"`
+			}
+			check(t, json.Unmarshal([]byte(call(t, main, "discover_contest", map[string]string{}, false)), &catalog))
+			inspected := call(t, main, "discover_contest", map[string]string{"method": "room.note-v2"}, false)
+			if !strings.Contains(inspected, "input_schema") || strings.Contains(inspected, "bindings") {
+				t.Fatalf("bad discovery: %s", inspected)
+			}
+
+			invoke := func(method string, input any, fail bool) string {
+				t.Helper()
+				return call(t, main, catalog.Callable[method], input, fail)
+			}
+			invoke("room.note-v2", map[string]any{"title": 3}, true)
+			notesBefore := notes.Load()
+			note := map[string]string{"title": "test"}
+			invoke("room.note-v2", note, false)
+			if duplicate := invoke("room.note-v2", note, true); duplicate != rt.DuplicateProjectRequest || notes.Load() != notesBefore+1 {
+				t.Fatalf("duplicate mutation: %s", duplicate)
+			}
+			var inventory struct {
+				Ref  string          `json:"observation_ref"`
+				Data json.RawMessage `json:"data"`
+			}
+			check(t, json.Unmarshal([]byte(invoke("inventory.alpha", map[string]any{"collection": "odd-set"}, false)), &inventory))
+			if inventory.Ref == "" || !strings.Contains(string(inventory.Data), `"rows"`) {
+				t.Fatal("raw observation was not retained")
+			}
+			var environmentObservation struct {
+				Ref string `json:"observation_ref"`
+			}
+			check(t, json.Unmarshal([]byte(invoke("node.detail", map[string]any{}, false)), &environmentObservation))
+			if environmentObservation.Ref == "" {
+				t.Fatal("second observation missing")
+			}
+			spec := map[string]any{
+				"external_id": map[string]string{"from": "/result/rows/0/code"},
+				"name":        map[string]string{"from": "/result/rows/0/title"},
+				"description": map[string]string{"from": "/result/rows/0/body"},
+				"category":    "misc",
+				"environment": map[string]string{"from": "/lease", "observation_ref": environmentObservation.Ref},
+				"hints":       []map[string]string{{"from": "/result/rows/0/public_hint"}},
+				"attachments": []map[string]any{{
+					"name": "hello.txt", "base64": map[string]string{"from": "/result/rows/0/payload"},
+				}},
+			}
+			unproven := map[string]any{
+				"external_id": "17", "name": "paraphrased",
+				"description": "not copied from the MCP result",
+			}
+			call(t, main, "challenge_from_observation", map[string]any{"observation_ref": inventory.Ref, "spec": unproven}, true)
+			params := map[string]any{"observation_ref": inventory.Ref, "spec": spec}
+			registered := call(t, main, "challenge_from_observation", params, false)
+			if !strings.Contains(registered, `"state":"queued"`) {
+				t.Fatal(registered)
+			}
+			triage := receiveTurn(t, turns)
+			if triage.Role != "triage" {
+				t.Fatalf("registration did not reach Triage: %s", triage.Role)
+			}
+			for _, tool := range triage.Tools {
+				if strings.HasPrefix(tool.Name(), "mcp__project_") || tool.Name() == "challenge_from_observation" ||
+					tool.Name() == "record_submission_observation" || tool.Name() == "discover_contest" || tool.Name() == "read_observation" {
+					t.Fatalf("project MCP capability leaked to %s: %s", triage.Role, tool.Name())
+				}
+			}
+			challenges, err := p.Challenges()
+			check(t, err)
+			if len(challenges) != 1 {
+				t.Fatal(challenges)
+			}
+			ch := challenges[0]
+			in, err := p.Input(ch.ID)
+			check(t, err)
+			if ch.Source != "fixture" || ch.ExternalID != "17" || in.Description != "solve me" || len(in.Hints) != 1 ||
+				in.Hints[0] != "try the odd path" || fileText(t, in, "hello.txt") != "hello" ||
+				!strings.Contains(string(in.Environment), "10.0.0.9") {
+				t.Fatal("observation values were not preserved", ch, in)
+			}
+			if !strings.Contains(string(in.Manifest), "\"sha256\"") {
+				t.Fatal("verified manifest missing")
+			}
+			repeated := call(t, main, "challenge_from_observation", params, false)
+			if !strings.Contains(repeated, `"state":"unchanged"`) {
+				t.Fatal(repeated)
+			}
+
+			secondSpec := map[string]any{
+				"external_id": map[string]string{"from": "/result/rows/1/code"},
+				"name":        map[string]string{"from": "/result/rows/1/title"},
+				"description": map[string]string{"from": "/result/rows/1/body"},
+			}
+			call(t, main, "challenge_from_observation", map[string]any{"observation_ref": inventory.Ref, "spec": secondSpec}, false)
+			challenges, err = p.Challenges()
+			check(t, err)
+			var other project.Challenge
+			for _, candidate := range challenges {
+				if candidate.ExternalID == "18" {
+					other = candidate
+				}
+			}
+			if other.ID == "" {
+				t.Fatal("second observed challenge missing")
+			}
+			if _, err := p.DB.Exec("UPDATE challenge_control SET reason='needs_human',detail='fixture missing environment' WHERE challenge_id=?", other.ID); err != nil {
+				t.Fatal(err)
+			}
+			secondSpec["environment"] = map[string]string{
+				"from": "/lease", "observation_ref": environmentObservation.Ref,
+			}
+			resumed := call(t, main, "challenge_from_observation", map[string]any{"observation_ref": inventory.Ref, "spec": secondSpec}, false)
+			if !strings.Contains(resumed, `"state":"queued"`) {
+				t.Fatal(resumed)
+			}
+			other, err = p.Challenge(other.ID)
+			check(t, err)
+			otherInput, err := p.Input(other.ID)
+			check(t, err)
+			var reason string
+			check(t, p.DB.QueryRow("SELECT reason FROM challenge_control WHERE challenge_id=?", other.ID).Scan(&reason))
+			if other.Version != 2 || !strings.Contains(string(otherInput.Environment), "10.0.0.9") || reason != "" {
+				t.Fatalf("re-registration did not resume: v%d env=%s reason=%q", other.Version, otherInput.Environment, reason)
+			}
+			check(t, r.PauseFromUI(true))
+			invoke("room.note-v2", map[string]string{"title": "new"}, true)
 		})
 	}
 }

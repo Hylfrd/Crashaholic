@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/permission"
@@ -23,9 +22,7 @@ type LocalTurn struct {
 	WorkDir, TranscriptDir string
 	Prompt, Message        string
 	Tools                  []actool.CoreTool
-	MaxTurns               int
-	MaxDuration            time.Duration
-	Noa                    bool
+	EvidenceStart          *uint64 // shared by serial attempts of one logical turn
 	Inbox                  *TurnInbox
 	CanWait                func() bool
 	PreserveObjective      bool
@@ -34,11 +31,12 @@ type LocalTurn struct {
 	Emit                   func(kind, detail string)
 }
 
-// CallID is an opaque, turn-local correlation key. Never display or persist
-// it, tool arguments, result text, or private reasoning in activity records.
+// CallID is an opaque, turn-local correlation key. The TUI-only Instruction
+// and Result fields carry bounded tool parameters and returns; public
+// activity events never include them.
 type ToolActivity struct {
-	CallID, Name, Status, Summary, Execution string
-	TextBytes                                int
+	CallID, Name, Status string
+	Instruction, Result  string
 }
 
 // RunLocal keeps the model history separate from the session's private files.
@@ -61,11 +59,6 @@ func RunLocal(ctx context.Context, cfg Config, req LocalTurn) (string, error) {
 	}
 	if req.WorkDir == "" || req.TranscriptDir == "" {
 		return "", errors.New("missing session directories")
-	}
-	if req.MaxDuration > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, req.MaxDuration)
-		defer cancel()
 	}
 	for _, dir := range []string{req.TranscriptDir, req.WorkDir} {
 		if err := os.MkdirAll(dir, 0700); err != nil {
@@ -102,12 +95,9 @@ func RunLocal(ctx context.Context, cfg Config, req LocalTurn) (string, error) {
 		Transcript:     store,
 		SessionID:      req.ID,
 		Compaction:     compactionConfig(cfg.CompactionWindow()),
-		MaxTurns:       req.MaxTurns,
-		MaxDuration:    req.MaxDuration,
 		MaxTokens:      cfg.MaxTokens,
 		NonStreaming:   !cfg.Stream,
 	}
-	enableNoa(&opts, func() bool { return req.Noa }, req.TranscriptDir, req.ID, noaWarn(req.ID))
 	if req.Role != "main" {
 		ctx = withoutResearchGuide(WithResearchOptimization(ctx, true))
 		if err := AttachResearchRuntime(ctx, &opts, cfg.Model, req.WorkDir, req.Message); err != nil {
@@ -118,12 +108,19 @@ func RunLocal(ctx context.Context, cfg Config, req LocalTurn) (string, error) {
 	if req.PreserveObjective {
 		seed = ""
 	}
-	research, err := attachCTFResearch(ctx, &opts, req.Role, seed, req.MaxTurns)
+	research, err := attachCTFResearch(ctx, &opts, req.Role, seed)
 	if err != nil {
 		return "", err
 	}
 	enableToolCompaction(&opts)
 	if research != nil {
+		if start := req.EvidenceStart; start != nil {
+			if *start == 0 {
+				*start = research.startEvidence
+			} else {
+				research.startEvidence = *start
+			}
+		}
 		research.canWait = req.CanWait
 		research.preserveObjective = req.PreserveObjective
 	}
@@ -132,22 +129,7 @@ func RunLocal(ctx context.Context, cfg Config, req LocalTurn) (string, error) {
 			opts.Tools[i] = &mailTool{CoreTool: t, mail: mail}
 		}
 	}
-	// Do not take arbitrary model-provided names into the activity stream.
-	// Deferred MCP aliases are supplied separately in the host tool catalog.
-	names := make(map[string]bool, len(opts.Tools))
-	for _, t := range opts.Tools {
-		names[t.Name()] = true
-	}
-	text, err := runSession(ctx, opts, req.Message, research, func(a activity) {
-		if a.Tool != "" && !names[a.Tool] && !(strings.HasPrefix(a.Tool, "mcp__") && strings.Contains(req.Prompt, "\n"+a.Tool+"\n")) {
-			a.Tool = "unknown_tool"
-			a.Public, a.Execution = "", ""
-		}
-		if cfg.APIKey != "" && strings.Contains(a.Execution, cfg.APIKey) {
-			a.Execution = ""
-		}
-		req.progress(a)
-	})
+	text, err := runSession(ctx, opts, req.Message, research, req.progress)
 	if research != nil && req.OnHandoff != nil {
 		research.mu.Lock()
 		status, detail := research.state.Status, research.handoff
@@ -159,8 +141,6 @@ func RunLocal(ctx context.Context, cfg Config, req LocalTurn) (string, error) {
 	return text, err
 }
 
-// Keep raw tool arguments, file contents and hidden reasoning out of the
-// shared activity feed. Detailed tool records belong to the private session.
 func (r LocalTurn) progress(a activity) {
 	if r.OnTool != nil && (a.Kind == "tool_use" || a.Kind == "tool_result") {
 		status := "running"
@@ -174,7 +154,10 @@ func (r LocalTurn) progress(a activity) {
 				status = "completed"
 			}
 		}
-		r.OnTool(ToolActivity{CallID: a.CallID, Name: a.Tool, Status: status, TextBytes: a.TextBytes, Summary: a.Public, Execution: a.Execution})
+		r.OnTool(ToolActivity{
+			CallID: a.CallID, Name: a.Tool, Status: status,
+			Instruction: a.Instruction, Result: a.Result,
+		})
 		return
 	}
 	if r.Emit == nil {
@@ -195,6 +178,6 @@ func (r LocalTurn) progress(a activity) {
 		})
 		r.Emit(a.Kind, string(b))
 	case "text", "result":
-		r.Emit(a.Kind, RedactResearchText(a.Detail))
+		r.Emit(a.Kind, a.Detail)
 	}
 }

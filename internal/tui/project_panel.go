@@ -10,6 +10,7 @@ import (
 	"github.com/Autumn-27/artex/internal/runtime"
 	"github.com/Autumn-27/artex/internal/service"
 	"github.com/gdamore/tcell/v2"
+	rw "github.com/mattn/go-runewidth"
 )
 
 type projectPanel struct {
@@ -26,8 +27,8 @@ const (
 	projectStart
 	projectEnd
 	projectWriteups
+	projectWebSearch
 	projectServer
-	projectSave
 )
 
 func (a *app) openProjectPanel() {
@@ -102,35 +103,6 @@ func (a *app) projectSummary(x, bottom int) {
 		label := []string{"开始  ", "结束  "}[i]
 		a.put(x+2, 15+i, 22, label+time.UnixMilli(ms).In(loc).Format("01-02 15:04"), text, panel, false)
 	}
-	if watch := a.board.Watch; watch != nil && bottom > 18 {
-		status, color := watch.summary(loc, true)
-		a.put(x+2, 18, 22, status, color, panel, false)
-	}
-}
-
-// Display the last real check, never infer success from the schedule.
-func (p platformWatch) summary(loc *time.Location, compact bool) (string, tcell.Color) {
-	if !p.Enabled {
-		return "平台检查待命", dim
-	}
-	if p.Error != "" {
-		if compact {
-			return "平台检查异常 · S 详情", gold
-		}
-		return "平台检查异常：" + p.Error, gold
-	}
-	if p.LastCheckedMS == 0 {
-		return "等待首次平台检查", dim
-	}
-	checked := time.UnixMilli(p.LastCheckedMS).In(loc).Format("15:04:05")
-	if compact {
-		return "平台检查 " + checked, mint
-	}
-	status := fmt.Sprintf("平台检查 %s  ·  目录及公告 %d 项", checked, p.Items)
-	if p.LastChangedMS > 0 {
-		status += "  ·  变化 " + time.UnixMilli(p.LastChangedMS).In(loc).Format("15:04:05")
-	}
-	return status, text
 }
 
 func (p *projectPanel) clock(ms int64) string {
@@ -146,11 +118,13 @@ func (p *projectPanel) clock(ms int64) string {
 
 func (p *projectPanel) fields() []string {
 	o := p.next
-	wp := "关闭"
-	if o.Writeups {
-		wp = "开启"
+	onOff := func(enabled bool) string {
+		if enabled {
+			return "开启"
+		}
+		return "关闭"
 	}
-	return []string{o.Zone, p.clock(o.Start), p.clock(o.End), wp, o.Server, ""}
+	return []string{o.Zone, p.clock(o.Start), p.clock(o.End), onOff(o.Writeups), onOff(o.WebSearch), o.Server}
 }
 
 func (p *projectPanel) apply(value string) error {
@@ -185,23 +159,54 @@ func (p *projectPanel) apply(value string) error {
 
 func (a *app) saveProjectPanel() {
 	p := a.panelOptions
+	if a.board.Mode == "auto" && !p.next.Unscheduled() {
+		switch {
+		case p.next.Start <= 0:
+			p.row, a.note = projectStart, "请填写开始时间"
+			return
+		case p.next.End <= p.next.Start:
+			p.row, a.note = projectEnd, "结束时间须晚于开始时间"
+			return
+		}
+	}
+	if p.next == p.before {
+		a.note = "当前设置已保存"
+		return
+	}
 	if err := a.backend.call(service.Request{Action: "configure", Before: p.before, Next: p.next}, nil); err != nil {
 		a.note = err.Error()
 		return
 	}
-	a.panelOptions = nil
 	a.note = "项目设置已保存"
 	a.refresh()
-	if a.board.Mode == "auto" && !a.disconnected && a.board.Paused && p.next.Server != "" && p.next.End > time.Now().UnixMilli() {
-		a.note = "项目设置已保存。按 P 启用赛程"
+	if a.disconnected {
+		return
 	}
+	// The service may also disarm a changed schedule. Use its committed
+	// options as the baseline for the next edit in this same panel.
+	p.before, p.next = a.board.Options, a.board.Options
+	p.zone, _ = time.LoadLocation(p.next.Zone)
+	if a.board.Mode == "auto" && a.board.Paused && p.next.Server != "" && p.next.End > time.Now().UnixMilli() {
+		a.note = "项目设置已保存。Esc 返回后按 P 启用赛程"
+	}
+}
+
+func (a *app) editProjectField() {
+	p := a.panelOptions
+	p.editing = true
+	a.draft = editor{}
+	a.draft.insert([]rune(p.fields()[p.row]))
+	a.draft.edit(tcell.NewEventKey(tcell.KeyCtrlA, 0, 0), false)
 }
 
 func (a *app) projectKey(e *tcell.EventKey) {
 	p := a.panelOptions
 	k := e.Key()
 	if a.pasted {
-		if p.editing && k == tcell.KeyRune {
+		if p.row < projectWriteups && k == tcell.KeyRune {
+			if !p.editing {
+				a.editProjectField()
+			}
 			a.draft.edit(e, true)
 		}
 		return
@@ -211,10 +216,14 @@ func (a *app) projectKey(e *tcell.EventKey) {
 		a.quit = true
 		return
 	}
+	if k == tcell.KeyEscape {
+		a.panelOptions = nil
+		a.draft = editor{}
+		return
+	}
 	if p.editing {
 		switch k {
-		case tcell.KeyEscape:
-		case tcell.KeyCtrlS, tcell.KeyEnter:
+		case tcell.KeyEnter, tcell.KeyTab, tcell.KeyBacktab, tcell.KeyUp, tcell.KeyDown:
 			if err := p.apply(string(a.draft.text)); err != nil {
 				a.note = err.Error()
 				return
@@ -225,23 +234,23 @@ func (a *app) projectKey(e *tcell.EventKey) {
 		}
 		p.editing = false
 		a.draft = editor{}
-		if k != tcell.KeyCtrlS {
-			return
-		}
 	}
 	switch k {
-	case tcell.KeyEscape:
-		a.panelOptions = nil
-	case tcell.KeyCtrlD:
-		a.askDelete()
-	case tcell.KeyCtrlS:
+	case tcell.KeyEnter:
 		a.saveProjectPanel()
+	case tcell.KeyF2, tcell.KeyRune:
+		if p.row < projectWriteups {
+			a.editProjectField()
+			if k == tcell.KeyRune {
+				a.draft.edit(e, false)
+			}
+		}
 	case tcell.KeyDown, tcell.KeyTab, tcell.KeyUp, tcell.KeyBacktab:
 		d := 1
 		if k == tcell.KeyUp || k == tcell.KeyBacktab {
 			d = -1
 		}
-		count := projectSave - p.first + 1
+		count := projectServer - p.first + 1
 		p.row = p.first + (p.row-p.first+d+count)%count
 	case tcell.KeyDelete:
 		switch p.row {
@@ -252,10 +261,12 @@ func (a *app) projectKey(e *tcell.EventKey) {
 		case projectServer:
 			p.next.Server = ""
 		}
-	case tcell.KeyEnter, tcell.KeyLeft, tcell.KeyRight:
+	case tcell.KeyLeft, tcell.KeyRight:
 		switch p.row {
 		case projectWriteups:
 			p.next.Writeups = !p.next.Writeups
+		case projectWebSearch:
+			p.next.WebSearch = !p.next.WebSearch
 		case projectServer:
 			if len(p.servers) <= 1 {
 				a.note = "可在 Main 中单独粘贴 MCP 配置"
@@ -267,18 +278,6 @@ func (a *app) projectKey(e *tcell.EventKey) {
 			}
 			i := max(0, slices.Index(p.servers, p.next.Server))
 			p.next.Server = p.servers[(i+d+len(p.servers))%len(p.servers)]
-		case projectSave:
-			if k == tcell.KeyEnter {
-				a.saveProjectPanel()
-			}
-		default:
-			if k != tcell.KeyEnter {
-				return
-			}
-			p.editing = true
-			a.draft = editor{}
-			a.draft.insert([]rune(p.fields()[p.row]))
-			a.draft.edit(tcell.NewEventKey(tcell.KeyCtrlA, 0, 0), false)
 		}
 	}
 }
@@ -292,15 +291,11 @@ func (a *app) drawProjectPanel() {
 	if a.h >= 24 {
 		step = 2
 	}
-	h := 10 + (projectSave-p.first+1)*step
+	h := 7 + (projectServer-p.first+1)*step
 	x, y := (a.w-w)/2, (a.h-1-h)/2
 	a.fill(x, y, w, h, panel)
 	a.put(x, y, w, strings.Repeat("━", w), brand, panel, false)
-	a.put(x+3, y+1, w-21, "项目设置    "+a.board.Name, white, panel, true)
-	if !p.editing {
-		a.put(x+w-17, y+1, 15, "Ctrl+D 删除项目", red, panel, false)
-		a.hits = append(a.hits, hit{x + w - 17, y + 1, 15, 1, a.askDelete})
-	}
+	a.put(x+3, y+1, w-6, "项目设置    "+a.board.Name, white, panel, true)
 	status := "未设置赛程"
 	now := time.Now().UnixMilli()
 	switch {
@@ -329,12 +324,8 @@ func (a *app) drawProjectPanel() {
 		status += fmt.Sprintf("   时长 %d 小时 %d 分", minutes/60, minutes%60)
 	}
 	a.put(x+3, y+3, w-6, modeName(a.board.Mode)+"    "+status, mint, panel, false)
-	if watch := a.board.Watch; a.board.Mode == "auto" && watch != nil && o.Server == a.board.Options.Server {
-		summary, color := watch.summary(p.zone, false)
-		a.put(x+3, y+4, w-6, summary, color, panel, false)
-	}
 	values := p.fields()
-	for i, name := range []string{"比赛时区", "开始时间", "结束时间", "生成 Writeup", "项目 MCP", "保存设置"} {
+	for i, name := range []string{"比赛时区", "开始时间", "结束时间", "生成 Writeup", "网络搜索", "项目 MCP"} {
 		if i < p.first {
 			continue
 		}
@@ -346,34 +337,48 @@ func (a *app) drawProjectPanel() {
 		a.fill(x+2, row, w-4, 1, bg)
 		a.put(x+3, row, 17, name, fg, bg, true)
 		v := values[i]
-		if i == projectSave {
-			v = "Ctrl+S"
-		} else if v == "" {
+		if v == "" {
 			v = "未设置"
 		}
 		if p.editing && p.row == i {
 			a.fill(x+21, row, w-25, 1, panel)
 			a.input(x+21, row, w-25)
+		} else if i >= projectWriteups {
+			a.put(x+21, row, 2, "‹", mint, bg, true)
+			a.put(x+24, row, w-31, v, fg, bg, false)
+			a.put(x+w-5, row, 2, "›", mint, bg, true)
 		} else {
-			if i == projectServer || i == projectWriteups {
-				v = "‹  " + v + "  ›"
-			}
 			a.put(x+21, row, w-25, v, fg, bg, false)
 		}
 		if !p.editing {
-			a.hits = append(a.hits, hit{x + 2, row, w - 4, 1, func() { p.row = i; a.projectKey(tcell.NewEventKey(tcell.KeyEnter, 0, 0)) }})
+			click := func(k tcell.Key) func() {
+				return func() { p.row = i; a.projectKey(tcell.NewEventKey(k, 0, 0)) }
+			}
+			if i >= projectWriteups {
+				a.hits = append(a.hits, hit{x + 2, row, 18, 1, func() { p.row = i; a.note = "" }},
+					hit{x + 20, row, 4, 1, click(tcell.KeyLeft)}, hit{x + 24, row, w - 26, 1, click(tcell.KeyRight)})
+			} else {
+				a.hits = append(a.hits, hit{x + 2, row, w - 4, 1, click(tcell.KeyF2)})
+			}
 		}
 	}
-	clockHint := "YYYY-MM-DD HH:MM    Delete 清空    需填写完整赛程"
-	hints := []string{"例如 Asia/Shanghai 或 UTC，切换时区保持比赛时刻不变", clockHint, clockHint, "← → 切换是否生成解题报告", "← → 选择已配置的比赛服务", "保存后按 P 启用，项目仅在赛程内运行"}
-	if a.board.Mode == "manual" {
-		hints[projectServer] = "← → 选择可选的项目 MCP；关联平台题号后才会提交"
-		hints[projectSave] = "Ctrl+S 保存设置"
+	prefix, confirm, cancel := "↑↓ 选择    ←→ 切换    ", "Enter 保存", "Esc 退出"
+	if p.row < projectWriteups {
+		prefix = "↑↓ 选择    F2 编辑    "
+		if p.editing {
+			prefix = "Tab 下一项    "
+			if p.row != projectZone {
+				prefix += "YYYY-MM-DD HH:MM    "
+			}
+		} else if p.row != projectZone {
+			prefix += "Del 清空    "
+		}
 	}
-	a.put(x+3, y+h-2, w-6, hints[p.row], dim, panel, false)
-	if p.editing {
-		a.footer("Enter 确认输入    Ctrl+S 保存    Esc 取消输入", text)
-	} else {
-		a.footer("↑↓ 选择    Enter 编辑    Ctrl+S 保存    Esc 放弃", text)
-	}
+	a.put(x+3, y+h-2, w-6, a.note, gold, panel, false)
+	a.footer(prefix+confirm+"    "+cancel, text)
+	left := 2 + rw.StringWidth(prefix)
+	a.hits = append(a.hits,
+		hit{left, a.h - 1, rw.StringWidth(confirm), 1, func() { a.projectKey(tcell.NewEventKey(tcell.KeyEnter, 0, 0)) }},
+		hit{left + rw.StringWidth(confirm) + 4, a.h - 1, rw.StringWidth(cancel), 1, func() { a.projectKey(tcell.NewEventKey(tcell.KeyEscape, 0, 0)) }},
+	)
 }

@@ -20,13 +20,10 @@ import (
 )
 
 type Config struct {
-	// Accept old mcp.toml files under strict decoding. The downloader never consults this field.
-	LegacyFileOrigins []string           `json:"-" toml:"file_origins,omitempty"`
-	URL               string             `json:"url,omitempty" toml:"url,omitempty"`
-	Command           string             `json:"command,omitempty" toml:"command,omitempty"`
-	Args              []string           `json:"args,omitempty" toml:"args,omitempty"`
-	TokenEnv          string             `json:"token_env,omitempty" toml:"token_env,omitempty"`
-	Mapping           map[string]Binding `json:"mapping,omitempty" toml:"mapping,omitempty"`
+	URL      string   `json:"url,omitempty" toml:"url,omitempty"`
+	Command  string   `json:"command,omitempty" toml:"command,omitempty"`
+	Args     []string `json:"args,omitempty" toml:"args,omitempty"`
+	TokenEnv string   `json:"token_env,omitempty" toml:"token_env,omitempty"`
 }
 
 type Client struct {
@@ -40,7 +37,6 @@ type Client struct {
 	closed              bool
 	seq                 int64
 	catalogMu           sync.Mutex
-	catalog             *Discovery
 }
 
 const maxResponse = 32 << 20

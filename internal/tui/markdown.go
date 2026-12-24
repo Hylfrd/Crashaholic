@@ -23,7 +23,7 @@ type markdownCache struct {
 	expanded   bool
 	lines      []line
 	rows       []mdRow
-	nodes      []toolNode
+	nodes      []foldNode
 	openGroups int
 }
 
@@ -62,6 +62,29 @@ func (c *markdownCache) render(lines []line, w int, expanded bool, fold map[int6
 			i = end - 1
 			continue
 		}
+		if l.messageAck {
+			if !l.messageOpen {
+				continue
+			}
+		} else if l.messageKey != 0 {
+			c.nodes = append(c.nodes, foldNode{key: l.messageKey, row: len(c.rows), message: true})
+			if !l.messageOpen {
+				c.rows = append(c.rows, mdRow{{rw.Truncate("  › "+l.Text, w, "…"), mdMuted}})
+				continue
+			}
+			c.rows = append(c.rows, mdRow{{"  ⌄ ", mdMuted}, {l.Label, mdBody.Foreground(gold).Bold(true)}})
+			m := mdRenderer{source: []byte(l.Text), width: w}
+			m.write("    ", mdRow{{l.Text, mdBody}})
+			c.rows = append(c.rows, m.rows...)
+			c.rows = append(c.rows, nil)
+			continue
+		}
+		if l.Label == "重试" {
+			m := mdRenderer{width: w}
+			m.write("  ", mdRow{{l.Text, mdBody.Foreground(gold)}})
+			c.rows = append(c.rows, m.rows...)
+			continue
+		}
 		if l.Label == "项目进度" {
 			m := mdRenderer{width: w}
 			m.write("  ", mdRow{{"进度  ", mdBody.Foreground(mint)}, {l.Text, mdBody}})
@@ -78,14 +101,14 @@ func (c *markdownCache) render(lines []line, w int, expanded bool, fold map[int6
 			color = blue
 		case "系统", "会话消息", "会话回报", "平台检查异常":
 			color = gold
-		case "Flag", "Writeup", "平台检查恢复":
+		case "Flag", "Writeup", "Writeup · 已发布", "平台检查恢复":
 			color = green
 		}
 		c.rows = append(c.rows, mdRow{{l.Label, mdBody.Foreground(color).Bold(true)}})
 		m := mdRenderer{source: []byte(l.Text), width: w}
 		// Local events, file names and flag values are literal data.
 		switch l.Label {
-		case "Main", "Command", "Triage", "Solver", "Writeup":
+		case "Main", "Command", "Triage", "Solver", "Writeup", "Writeup · 已发布":
 			doc := mdParser.Parse(gmtext.NewReader(m.source))
 			m.blocks(doc, "  ")
 		default:

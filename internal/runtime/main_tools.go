@@ -2,7 +2,9 @@ package runtime
 
 import (
 	"errors"
+	"fmt"
 	"os"
+	"strings"
 
 	"github.com/Autumn-27/artex/internal/project"
 	"github.com/Autumn-27/norma/tool"
@@ -11,7 +13,8 @@ import (
 // Project configuration belongs to the operator, never a model turn.
 func (r *Runtime) mainTools(s project.Session) []tool.CoreTool {
 	out := append(r.mainReads(), r.inboxTools()...)
-	out = append(out, r.messenger(s), r.receiptTool(),
+	out = append(out, r.submitFlagTool(s))
+	out = append(out, r.messenger(s), r.receiptTool(), r.listUploadsTool(), r.materialStatusTool(),
 		spec("read_writeup", "按行读取当前有效报告，续读传 next_offset 或 next_byte_offset 对应的行或字节位置。", pageFields(fields("challenge_id"), false), func(a args) (any, error) {
 			path, e := r.P.CurrentWriteup(a["challenge_id"])
 			if e != nil || path == "" {
@@ -25,29 +28,20 @@ func (r *Runtime) mainTools(s project.Session) []tool.CoreTool {
 			return readPage(f, a, r.Config.Tools.ReadMax)
 		}),
 	)
-	if r.P.Info.Mode == "auto" {
-		out = append(out, r.platformUpdates())
-	}
-	return append(out, r.jobTools(s)...)
+	return out
 }
 
 // Only direct user turns can change local materials or conversation switches.
 func (r *Runtime) mainEdits(server, userText string) []tool.CoreTool {
 	out := []tool.CoreTool{
-		spec("conversation_create", "登记用户明确提供的本地新题，返回题号和版本。已排队不表示已经运行。", fields("name", "description", "category"), func(a args) (any, error) {
-			if err := r.checkLocalInput(server, userText, a, nil); err != nil {
-				return nil, err
-			}
-			c, _, err := r.Import(project.Input{Source: "manual", Name: a["name"], Description: a["description"], Category: a["category"]})
-			return c, err
-		}),
+		r.conversationCreateTool(server, userText, "", nil),
 		spec("conversation_control", "按用户要求管理单题，action 为 pause、resume、start 或 cancel。detail 填原因或补充信息。", []field{{name: "challenge_id"}, choice("action", "pause", "resume", "start", "cancel"), {name: "detail", optional: true}}, func(a args) (any, error) {
 			if err := r.ControlChallenge(a["challenge_id"], a["action"], a["detail"]); err != nil {
 				return nil, err
 			}
 			return r.conversationGet(a)
 		}),
-		r.sourceTool(nil, ""),
+		r.conversationUpdateTool("", nil),
 	}
 	return out
 }
@@ -55,15 +49,45 @@ func (r *Runtime) mainEdits(server, userText string) []tool.CoreTool {
 // A turn receives one capability snapshot, regardless of how the project
 // was created. Internal reports never acquire the operator's edit tools.
 func (r *Runtime) mainTurnTools(o Options, direct bool, userText string) []tool.CoreTool {
-	var out []tool.CoreTool
 	if direct {
-		out = r.mainEdits(o.Server, userText)
+		return r.mainEdits(o.Server, userText)
 	}
-	if o.Server != "" {
-		out = append(out, r.mainContestTools()...)
-		if direct {
-			out = append(out, ctxSpec("contest_import", "导入用户指定或委托你选定的平台题，external_ids 用逗号分隔。原件不完整时保存草稿，不派发。", fields("server", "external_ids"), r.importSelected))
+	return nil
+}
+
+func (r *Runtime) listUploadsTool() tool.CoreTool {
+	return spec("list_uploads", "列出 Main 已持久化的上传批次及其文件（不读取大文件正文）。后续轮可用返回的 upload_ref 调用 conversation_create 或 conversation_update；平台题的补充进入独立本地层。", nil, func(a args) (any, error) {
+		main, err := r.P.Session(r.P.Info.MainID)
+		if err != nil {
+			return nil, err
 		}
+		batches, err := r.P.ListUploads(main)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]map[string]any, 0, len(batches))
+		for _, batch := range batches {
+			files := make([]map[string]any, 0, len(batch.Files))
+			for _, f := range batch.Files {
+				files = append(files, map[string]any{
+					"name": f.Name, "size": f.Size, "sha256": f.SHA256,
+					"image": f.IsImage,
+				})
+			}
+			out = append(out, map[string]any{
+				"upload_ref": batch.ID, "created_ms": batch.CreatedMS,
+				"consumed": batch.Consumed, "total_bytes": batch.TotalBytes,
+				"files": files,
+			})
+		}
+		return map[string]any{"count": len(out), "uploads": out}, nil
+	})
+}
+
+func describeUploads(files []project.Upload) string {
+	parts := make([]string, 0, len(files))
+	for _, f := range files {
+		parts = append(parts, fmt.Sprintf("%s (%d B)", f.Name, f.Size))
 	}
-	return out
+	return strings.Join(parts, ", ")
 }

@@ -10,10 +10,9 @@ import (
 // All views and acknowledgements must use the same set of events. A high
 // water mark cannot represent reading one conversation or an older page.
 const inboxKinds = `(kind GLOB 'flag_*' OR kind IN (
-    'writeup_ready','mapping_required','mcp_error','delivery_error',
-    'challenge_needs_human','challenge_timeout','challenge_stopped',
-    'report_result','historical_receipt','child_result','main_message','member_report',
-    'platform_update','platform_error','platform_recovered'))`
+    'writeup_ready','mcp_error','delivery_error',
+    'challenge_needs_human','challenge_stopped',
+    'report_result','historical_receipt','child_result','main_message' ,'member_report'))`
 
 const inboxSchema = `
 CREATE TABLE IF NOT EXISTS main_inbox_ack(

@@ -2,301 +2,234 @@ package tui
 
 import (
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/Autumn-27/artex/internal/settings"
 	"github.com/gdamore/tcell/v2"
 )
 
 func (a *app) closeTools() {
-	if a.prefs.cancel != nil {
-		a.prefs.cancel()
-	}
 	a.prefs = preferences{}
 	a.settings = false
 	a.note = ""
 	a.hits = nil
 }
 
-type toolLine struct {
-	pack  *settings.Bundle
-	entry *settings.Extension
-}
-type toolMenu struct {
-	environment *toolEnvironmentSnapshot
-	lines       []toolLine
-	found       map[string]settings.Availability
+func (a *app) toolCount() int {
+	if a.prefs.category == toolSkills {
+		return len(a.cfg.Tools.Manuals)
+	}
+	if a.prefs.category == toolEnvironment {
+		return len(settings.RuntimeCommands)
+	}
+	return len(a.cfg.Tools.List)
 }
 
-func (a *app) toolList() *toolMenu {
-	p := &a.prefs
-	if p.tools == nil {
-		m := &toolMenu{}
-		for _, b := range a.cfg.Bundles() {
-			if b.File == settings.LocalTools && len(b.Entries) == 0 && b.Problem == "" {
-				continue
-			}
-			if p.category == toolAll || p.category == toolPacks {
-				m.lines = append(m.lines, toolLine{pack: &b})
-			}
-			for _, item := range b.Entries {
-				if p.category != toolAll && !(p.category == toolSkills && item.Kind == "Skill" || p.category == toolServers && item.Kind == "MCP" || (p.category == toolCLI || p.category == toolEnvironment) && item.Capability != nil) {
-					continue
-				}
-				m.lines = append(m.lines, toolLine{&b, &item})
-			}
-		}
-		p.row = min(p.row, max(0, len(m.lines)-1))
-		p.tools = m
-	}
-	return p.tools
-}
 func (a *app) toolView(x, y, w int) {
-	if a.prefs.reader != nil {
-		a.readTool(x, y, w)
-		return
+	p := &a.prefs
+	n := a.toolCount()
+	p.row = min(p.row, max(0, n-1))
+	header := "类型"
+	if p.category == toolSkills {
+		header = "通用 Skill"
 	}
-	m := a.toolList()
-	row := a.prefs.row
-	titles := []string{"已登记的工具与技能", "工具包 · 导入后可在各分类单独启停", "可执行命令和 Python 模块", "通用手册", "工具 MCP"}
-	a.put(x+1, y, w-15, fmt.Sprintf("%s   %d", titles[a.prefs.category], len(m.lines)), white, ground, true)
-	a.put(x+w-14, y, 14, "N 添加工具", mint, ground, true)
-	a.hits = append(a.hits, hit{x + w - 14, y, 14, 1, a.addTool})
+	a.put(x+2, y, 14, header, dim, ground, true)
+	a.put(x+17, y, 19, "名称", dim, ground, true)
+	a.put(x+37, y, w-49, "用途", dim, ground, true)
+	if n > 0 {
+		a.put(x+w-12, y, 12, fmt.Sprintf("%d / %d", p.row+1, n), dim, ground, false)
+	}
 	a.rule(x, y+1, w)
 	y += 2
-	if len(m.lines) == 0 {
-		a.put(x+2, y+1, w-4, "此分类暂无条目。按 N 添加，或在工具包中导入 tools.toml。", dim, ground, false)
-		a.footer("N 添加   R 重载   ← → 分类   Esc 返回主页", text)
-		return
+	if n == 0 {
+		empty := "暂无工具"
+		if p.category == toolSkills {
+			empty = "暂无通用 Skill"
+		}
+		a.put(x+2, y+1, w-4, empty, dim, ground, false)
 	}
-	n := max(1, a.h-y-3)
-	start := min(max(0, row-n/2), max(0, len(m.lines)-n))
-	for i := start; i < min(start+n, len(m.lines)); i++ {
-		t := m.lines[i]
-		b, e := t.pack, t.entry
-		top := y + i - start
-		kind, name, desc, status := "工具包", b.ID, b.Version, fmt.Sprintf("%d 项", len(b.Entries))
-		disabled := slices.Contains(a.cfg.Tools.Disabled, b.ID)
-		if e != nil {
-			kind, name, desc, status = e.Kind, e.Name, e.Description, "已登记"
-			disabled = e.Disabled
-			if e.Server != nil {
-				mode := "按需加载"
-				if e.Server.Exposure == "direct" {
-					mode = "直接展示"
+	rows := max(1, a.h-y-1)
+	start := min(max(0, p.row-rows/2), max(0, n-rows))
+	for i := start; i < min(n, start+rows); i++ {
+		var kind, name, summary string
+		if p.category == toolSkills {
+			path := a.cfg.Tools.Manuals[i]
+			kind = "Skill"
+			if g, err := a.cfg.ReadGuide(path); err == nil {
+				name = g.Name
+				summary = g.Description
+			} else {
+				name = filepath.Base(filepath.Dir(path))
+				summary = path
+			}
+		} else {
+			v := a.cfg.Tools.List[i]
+			kind, name, summary = v.Kind, v.Name, v.Summary
+			if v.Guide != "" {
+				kind += "+Skill"
+				if summary == "" {
+					if g, err := a.cfg.ReadGuide(v.Guide); err == nil {
+						summary = g.Description
+					}
 				}
-				desc += " · " + mode
 			}
-			if e.Guide != nil {
-				status = "带教学"
-			}
-			if e.Skill != nil {
-				status = "通用手册"
-			}
-			if e.Problem != "" {
-				status = "配置异常"
-				desc = e.Problem
-			}
-			if f, ok := m.found[e.Key]; ok {
-				status = fmt.Sprintf("可见 %d/%d", len(f.Found), len(f.Found)+len(f.Missing))
+			if summary == "" {
+				if v.Kind == "MCP" {
+					summary = fmt.Sprintf("%d 个方法", len(v.Allow))
+				} else {
+					summary = strings.Join(append([]string{v.Path}, v.Members...), ", ")
+				}
 			}
 		}
-		if disabled {
-			status = "已禁用"
-		}
-		if b.Problem != "" {
-			name, desc, status = b.File, b.Problem, "配置异常"
-		}
-		bg, fg := ground, text
-		if e == nil {
-			bg, fg = panel, mint
-		}
-		if i == row {
-			bg, fg = active, white
-		}
-		a.fill(x, top, w, 1, bg)
-		if i == row {
+		top := y + i - start
+		bg, fg, tag := ground, text, mint
+		if i == p.row {
+			bg, fg, tag = active, white, white
+			a.fill(x, top, w, 1, bg)
 			a.put(x, top, 1, "▌", mint, bg, true)
 		}
-		a.put(x+2, top, 8, kind, fg, bg, true)
-		a.put(x+11, top, 22, name, fg, bg, true)
-		a.put(x+34, top, w-47, desc, fg, bg, false)
-		color := green
-		if disabled {
-			color = dim
-		} else if b.Problem != "" || e != nil && (e.Problem != "" || len(m.found[e.Key].Missing) > 0) {
-			color = gold
-		} else if status == "已登记" {
-			color = text
-		}
-		a.put(x+w-12, top, 12, status, color, bg, false)
-		a.hits = append(a.hits, hit{x, top, w, 1, func() { a.prefs.row = i }})
+		a.put(x+2, top, 14, kind, tag, bg, false)
+		a.put(x+17, top, 19, name, fg, bg, true)
+		a.put(x+37, top, w-38, summary, fg, bg, false)
+		a.hits = append(a.hits, hit{x, top, w, 1, func() { p.row = i }})
 	}
-	l := m.lines[row]
-	if e := l.entry; e != nil && e.Server != nil && a.prefs.category == toolServers && len(m.lines)+3 < n {
-		sy := y + len(m.lines) + 1
-		a.put(x+2, sy, w-4, "方法  ·  "+e.Name, mint, ground, true)
-		for i, name := range e.Server.Allow {
-			if sy+1+i >= a.h-3 {
-				break
-			}
-			label := name
-			if g, ok := e.MethodGuides[name]; ok {
-				label += "    " + g.Description
-			}
-			a.put(x+3, sy+1+i, w-5, label, text, ground, false)
-			a.hits = append(a.hits, hit{x, sy + i + 1, w, 1, func() { a.openGuide(e, name) }})
-		}
-	}
-	hint := "Enter 详情"
-	if l.entry != nil && l.entry.Skill != nil {
-		hint = "Enter 正文"
-	}
-	if l.entry != nil && l.entry.Server != nil {
-		hint = "Enter 方法"
-	}
-	if l.entry != nil && l.entry.Capability != nil {
-		hint = "Enter 教学"
-	}
-	if l.pack.File == settings.LocalTools && l.entry != nil {
-		hint += "   E 编辑"
-	}
-	a.put(x+1, a.h-2, w-2, fmt.Sprintf("%d / %d   %s    V 检查    R 重载", row+1, len(m.lines), hint), mint, ground, false)
-	a.footer("N 添加   空格 启停   D 移除   ← → 切页   Esc 主页", text)
+	a.footer(settingsFooter(true), text)
 }
 
 func (a *app) saveTools(edit func(*settings.Tools)) error {
-	c, err := settings.Update(a.cfg, "tools", func(cfg *settings.Config) error { edit(&cfg.Tools); return nil })
+	cfg, err := settings.Update(a.cfg, "tools", func(c *settings.Config) error { edit(&c.Tools); return nil })
+	if err != nil {
+		return err
+	}
+	a.cfg = cfg
+	a.prefs.row = min(a.prefs.row, max(0, a.toolCount()-1))
+	return nil
+}
+
+func (a *app) saveTool(index int, t settings.Tool) error {
+	if err := t.Validate(); err != nil {
+		return err
+	}
+	if err := a.cfg.CheckGuide(t.Guide, index, -1); err != nil {
+		return err
+	}
+	err := a.saveTools(func(tools *settings.Tools) {
+		if index < 0 {
+			index = len(tools.List)
+			tools.List = append(tools.List, t)
+		} else {
+			tools.List[index] = t
+		}
+	})
 	if err == nil {
-		a.cfg = c
-		a.prefs.tools = nil
-		a.note = "已保存，后台服务重启后生效"
+		a.prefs.form = nil
+		a.prefs.row = index
+		a.note = ""
 	}
 	return err
 }
 
-func (a *app) toolKey(ev *tcell.EventKey) bool {
-	p := &a.prefs
-	if p.reader != nil {
-		a.readerKey(ev)
-		return true
+func (a *app) editManual(index int) {
+	path := ""
+	if index >= 0 {
+		path = a.cfg.Tools.Manuals[index]
 	}
-	switch ev.Key() {
-	case tcell.KeyRight, tcell.KeyTab:
-		a.toolTab(p.category + 1)
-		return true
-	case tcell.KeyLeft, tcell.KeyBacktab:
-		a.toolTab(p.category - 1)
-		return true
-	case tcell.KeyEscape:
-		a.closeTools()
-		return true
-	}
-	if ev.Rune() == 'q' {
-		a.closeTools()
-		return true
-	}
-	if ev.Rune() == 'r' || ev.Rune() == 'R' {
-		cfg, err := settings.Load(a.cfg.Root)
-		if err != nil {
-			a.note = err.Error()
-		} else {
-			a.cfg = cfg
-			p.tools = nil
-			a.note = "已重载工具清单"
+	a.showEdit(preference{label: "通用 Skill 路径", value: path, hint: "SKILL.md 绝对路径或 config 内相对路径", submit: func(a *app, v string) error {
+		if v == "" {
+			return fmt.Errorf("请选择 SKILL.md")
 		}
-		return true
-	}
-	if p.category == toolEnvironment {
-		a.environmentKey(ev)
-		return true
-	}
-	m := a.toolList()
-	switch ev.Key() {
-	case tcell.KeyDown:
-		p.row = min(max(len(m.lines)-1, 0), p.row+1)
-		return true
-	case tcell.KeyUp:
-		p.row = max(0, p.row-1)
-		return true
-	case tcell.KeyPgDn:
-		p.row = min(max(len(m.lines)-1, 0), p.row+10)
-		return true
-	case tcell.KeyPgUp:
-		p.row = max(0, p.row-10)
-		return true
-	}
-	if ev.Rune() == 'n' {
-		a.addTool()
-		return true
-	}
-	if len(m.lines) == 0 {
-		return true
-	}
-	l := m.lines[p.row]
-	e, b := l.entry, l.pack
-	key := b.ID
-	if e != nil {
-		key = e.Key
-	}
-	if ev.Rune() == 'd' {
-		if b.File == settings.LocalTools && e == nil || b.File != settings.LocalTools && e != nil {
-			a.note = "整包请在包名行移除，手动条目请逐项移除。也可按空格禁用。"
-			return true
+		if err := a.cfg.CheckGuide(v, -1, index); err != nil {
+			return err
 		}
-		a.confirmTool("移除 "+key+" 的引用？", func() error {
-			if e != nil {
-				return a.saveToolRow(b.Package, e, nil)
-			}
-			return a.saveTools(func(t *settings.Tools) {
-				t.ExtensionFiles = slices.DeleteFunc(t.ExtensionFiles, func(s string) bool { return s == b.File })
-				t.Disabled = slices.DeleteFunc(t.Disabled, func(s string) bool { return s == key || strings.HasPrefix(s, key+"/") })
-			})
-		})
-		return true
-	}
-	if b.Problem != "" {
-		a.note = b.Problem
-		return true
-	}
-	switch {
-	case ev.Rune() == ' ':
-		if e != nil && slices.Contains(a.cfg.Tools.Disabled, b.ID) {
-			a.note = "请先启用所在工具包"
-			return true
-		}
-		if err := a.saveTools(func(t *settings.Tools) {
-			if i := slices.Index(t.Disabled, key); i < 0 {
-				t.Disabled = append(t.Disabled, key)
+		row := index
+		err := a.saveTools(func(t *settings.Tools) {
+			if index < 0 {
+				row = len(t.Manuals)
+				t.Manuals = append(t.Manuals, v)
 			} else {
-				t.Disabled = slices.Delete(t.Disabled, i, i+1)
+				t.Manuals[index] = v
 			}
-		}); err != nil {
-			a.note = err.Error()
+		})
+		if err == nil {
+			a.prefs.row = row
 		}
-	case ev.Rune() == 'v':
-		a.checkTools(e)
-	case ev.Rune() == 'e' && b.File == settings.LocalTools && e != nil:
-		a.editTool(b.Package, e, e.Kind)
-	case ev.Key() == tcell.KeyEnter:
-		if e == nil {
-			a.prefs.reader = &toolReader{title: b.ID + " · " + b.Version, body: b.File + "\n" + b.Problem}
-			for _, item := range b.Entries {
-				a.prefs.reader.body += "\n" + item.Kind + "  " + item.Name + " · " + item.Description
-			}
-		} else {
-			a.openGuide(e, "")
-		}
-	}
-	return true
+		return err
+	}})
 }
 
-func (a *app) confirmTool(title string, ok func() error) {
-	a.showEdit(preference{label: title, options: []string{"取消", "确认"}, value: "取消", submit: func(a *app, v string) error {
-		if v == "确认" {
-			return ok()
+func (a *app) toolKey(ev *tcell.EventKey) {
+	p := &a.prefs
+	if p.form != nil {
+		a.toolFormKey(ev)
+		return
+	}
+	n := a.toolCount()
+	k, r := ev.Key(), unicode.ToLower(ev.Rune())
+	switch k {
+	case tcell.KeyRight, tcell.KeyTab:
+		a.toolTab(p.category + 1)
+		return
+	case tcell.KeyLeft, tcell.KeyBacktab:
+		a.toolTab(p.category - 1)
+		return
+	case tcell.KeyEscape:
+		a.closeTools()
+		return
+	case tcell.KeyUp:
+		p.row--
+	case tcell.KeyDown:
+		p.row++
+	case tcell.KeyHome:
+		p.row = 0
+	case tcell.KeyEnd:
+		p.row = n - 1
+	case tcell.KeyPgUp:
+		p.row -= max(1, a.h-8)
+	case tcell.KeyPgDn:
+		p.row += max(1, a.h-8)
+	}
+	p.row = max(0, min(n-1, p.row))
+	if p.category == toolEnvironment {
+		if k == tcell.KeyRune && r == 'd' {
+			a.detectEnvironment()
+		} else if k == tcell.KeyEnter {
+			a.editEnvironment(p.row)
 		}
-		return nil
-	}})
+		return
+	}
+	if r == 'n' || k == tcell.KeyEnter && n > 0 {
+		i := p.row
+		if r == 'n' {
+			i = -1
+		}
+		if p.category == toolSkills {
+			a.editManual(i)
+		} else {
+			a.editTool(i)
+		}
+	}
+	if r == 'd' && n > 0 {
+		i, manual := p.row, p.category == toolSkills
+		var name string
+		if manual {
+			name = filepath.Base(filepath.Dir(a.cfg.Tools.Manuals[i]))
+		} else {
+			name = a.cfg.Tools.List[i].Name
+		}
+		a.showEdit(preference{label: "删除登记 · " + name, options: []string{"取消", "删除"}, value: "取消", submit: func(a *app, v string) error {
+			if v != "删除" {
+				return nil
+			}
+			return a.saveTools(func(t *settings.Tools) {
+				if manual {
+					t.Manuals = slices.Delete(t.Manuals, i, i+1)
+				} else {
+					t.List = slices.Delete(t.List, i, i+1)
+				}
+			})
+		}})
+	}
 }

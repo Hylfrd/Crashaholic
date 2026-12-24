@@ -23,6 +23,7 @@ type Request struct {
 	Command                        Command
 	Uploads                        []project.Upload
 	Before, Next                   rt.Options
+	TurnID, StartedMS              int64
 }
 type ProjectState struct {
 	project.Info
@@ -42,10 +43,11 @@ type Opened struct {
 }
 
 type resident struct {
-	mu   sync.Mutex
-	info project.Info
-	r    *rt.Runtime
-	err  error
+	mu        sync.Mutex
+	transfers int
+	info      project.Info
+	r         *rt.Runtime
+	err       error
 }
 type host struct {
 	ctx      context.Context
@@ -109,16 +111,16 @@ func (h *host) refreshIdle(p *resident) error {
 	if reflect.DeepEqual(cfg, p.r.Config) {
 		return nil
 	}
-	var active bool
-	if err = p.r.P.DB.QueryRow("SELECT EXISTS(SELECT 1 FROM turns WHERE status='running')").Scan(&active); err != nil {
-		return err
+	if p.r.Busy() || p.transfers != 0 {
+		return nil
 	}
-	if active {
-		return errors.New("配置已变更，请等当前会话结束后再应用")
-	}
+	held := p.r.Held()
 	db := p.r.P
 	p.r.Close()
 	p.start(h.ctx, db, cfg)
+	if p.err == nil && held {
+		return p.r.PauseFromUI(true)
+	}
 	return p.err
 }
 func (h *host) close() {
@@ -142,7 +144,7 @@ func (h *host) list() ([]ProjectState, error) {
 				state.Error = err.Error()
 			} else {
 				state.Options = o
-				err = p.r.P.DB.QueryRow("SELECT (SELECT count(*) FROM turns WHERE status='running'),(SELECT count(*) FROM turns WHERE status='queued')").Scan(&state.Running, &state.Queued)
+				state.Running, state.Queued, err = p.r.P.TurnCounts()
 				if err != nil {
 					state.Error = err.Error()
 				}
@@ -184,24 +186,12 @@ func (h *host) remove(id string) error {
 	if p.err != nil {
 		return p.err
 	}
-	opts, err := p.r.Options()
-	if err != nil {
-		return err
+	if p.transfers != 0 {
+		return errors.New("项目仍在传输文件，请待本次传输结束再删除")
 	}
-	if !opts.Paused {
-		return errors.New("请先暂停项目再删除")
-	}
-	// Main remains available for direct user messages while a scheduled
-	// project is paused. Another client may still be reading its reply.
-	var running bool
-	if err = p.r.P.DB.QueryRow("SELECT EXISTS(SELECT 1 FROM turns WHERE status='running')").Scan(&running); err != nil {
-		return err
-	}
-	if running {
-		return errors.New("项目仍有运行中的会话，请等待结束后再删除")
-	}
+	// A confirmed deletion drains workers before releasing the project lock.
 	p.close()
-	if err = project.Delete(h.root, p.info); err != nil {
+	if err := project.Delete(h.root, p.info); err != nil {
 		p.err = err
 		return err
 	}
@@ -225,7 +215,7 @@ func (h *host) handle(q Request) (any, error) {
 		return list, err
 	case "create":
 		return h.create(q.Project, q.Mode)
-	case "delete":
+	case "delete_confirmed":
 		return true, h.remove(q.Project)
 	}
 	h.mu.RLock()
@@ -249,7 +239,7 @@ func (h *host) handle(q Request) (any, error) {
 		return nil, p.err
 	}
 	switch q.Action {
-	case "resume", "send", "configure", "model", "mcp":
+	case "toggle", "resume", "send", "configure", "model", "mcp":
 		if err := h.refreshIdle(p); err != nil {
 			return nil, err
 		}
@@ -261,10 +251,18 @@ func (h *host) handle(q Request) (any, error) {
 		}
 	}
 	r := p.r
+	// A long upload pins this resident, but does not monopolize control.
+	// The last enqueue is serialized against pause inside Runtime.
+	if hasStreamingUpload(q) {
+		p.transfers++
+		p.mu.Unlock()
+		defer func() { p.mu.Lock(); p.transfers-- }()
+	}
 	switch q.Action {
 	case "open":
 		x := Opened{ID: p.info.ID}
-		if err := r.P.DB.QueryRow("SELECT coalesce(max(id),0) FROM events").Scan(&x.Cursor); err != nil {
+		var err error
+		if x.Cursor, err = r.P.EventCursor(); err != nil {
 			return nil, err
 		}
 		state, err := r.Status()
@@ -280,7 +278,12 @@ func (h *host) handle(q Request) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		state["usage"], err = r.TokenUsage()
+		usage, err := r.TokenUsage()
+		if err != nil {
+			return nil, err
+		}
+		state["usage"] = usage
+		state["summary"], err = r.ProjectSummary(usage)
 		return state, err
 	case "history":
 		return history(r, q.Command.Session)
@@ -292,6 +295,10 @@ func (h *host) handle(q Request) (any, error) {
 		return r.Options()
 	case "configure":
 		return true, r.SaveOptions(q.Before, q.Next)
+	case "stop_turn":
+		return true, r.StopTurn(q.Command.Session, q.TurnID, q.StartedMS)
+	case "toggle":
+		return true, r.TogglePause()
 	case "pause":
 		return true, r.PauseFromUI(true)
 	case "resume":

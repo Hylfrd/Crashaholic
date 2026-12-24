@@ -85,7 +85,7 @@ func Adapt(server string, def *mcp.Tool, token string, call func(context.Context
 		Permissions: func(context.Context, json.RawMessage, permission.Context) permission.Decision {
 			return permission.Allowed()
 		},
-		Run: func(ctx context.Context, raw json.RawMessage, tc *tool.ToolContext) (tool.Result, error) {
+		Run: func(ctx context.Context, raw json.RawMessage, _ *tool.ToolContext) (tool.Result, error) {
 			if len(raw) == 0 {
 				raw = json.RawMessage("{}")
 			}
@@ -116,7 +116,10 @@ func Adapt(server string, def *mcp.Tool, token string, call func(context.Context
 			if token != "" {
 				text = strings.ReplaceAll(text, token, "[redacted]")
 			}
-			result := tool.Text(tool.Capture(tc, text))
+			// Return the raw result. The global harness cap still bounds every
+			// ordinary tool call, while observation wrappers need the complete
+			// result before deciding how much preview to expose.
+			result := tool.Text(text)
 			result.IsError = reply.IsError
 			return result, nil
 		},

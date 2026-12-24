@@ -9,12 +9,12 @@ import (
 )
 
 type turnProgress struct {
-	id, startedMS   int64
-	activityVersion int64
-	actions         int
-	queued          int
-	folded          bool
-	text, tool      string
+	id, startedMS     int64
+	activityVersion   int64
+	actions           int
+	queued            int
+	folded            bool
+	text, tool, retry string
 }
 
 func (p *turnProgress) update(row service.HistoryEntry) bool {
@@ -41,7 +41,7 @@ func (a *app) animate() bool {
 	if a.sending != nil {
 		return true
 	}
-	if a.backend == nil || a.form != "" || a.disconnected || a.panelOptions != nil || a.modelMenu != nil || a.pendingDelete != nil {
+	if a.backend == nil || a.form != "" || a.disconnected || a.panelOptions != nil || a.modelMenu != nil || a.tokenMenu != nil || a.pendingDelete != nil {
 		return false
 	}
 	_, s := a.current()
@@ -68,11 +68,16 @@ func (a *app) activity(x, y, w int, s session) {
 	p := a.progress
 	if p.id == 0 {
 		label, color := state(s.State)
+		if a.board.Paused && a.board.Mode == "manual" {
+			label, color = "已暂停，按 P 继续", gold
+		}
 		a.put(x, y, w, fmt.Sprintf("● 已排队 %d 条 · %s", max(s.Pending, p.queued), label), color, ground, false)
 		return
 	}
 	label := "处理中"
 	switch {
+	case p.retry != "" && p.text == "":
+		label = "重试 " + p.retry
 	case p.folded:
 		label = "处理内部消息"
 	case p.tool != "":
@@ -85,11 +90,28 @@ func (a *app) activity(x, y, w int, s session) {
 		elapsed := max(0, time.Now().UnixMilli()-p.startedMS)
 		right = fmt.Sprintf("  %d.%ds", elapsed/1000, elapsed%1000/100)
 	}
+	const button = " 终止运行 "
+	buttonWidth := rw.StringWidth(button)
+	left := x + w - buttonWidth
 	if s.Pending > 0 {
-		right = fmt.Sprintf("  %d 条排队", s.Pending) + right
+		queued := fmt.Sprintf("  %d 条排队", s.Pending)
+		if rw.StringWidth(queued+right)+buttonWidth+14 <= w {
+			right = queued + right
+		}
 	}
 	n := rw.StringWidth(right)
 	a.put(x, y, 2, activityIcon(), mint, ground, true)
-	a.put(x+2, y, w-n-2, label, mint, ground, false)
-	a.put(x+w-n, y, n, right, dim, ground, false)
+	a.put(x+2, y, left-x-n-3, label, mint, ground, false)
+	a.put(left-n-1, y, n, right, dim, ground, false)
+	a.put(left, y, buttonWidth, button, red, panel, true)
+	a.hits = append(a.hits, hit{left, y, buttonWidth, 1, func() {
+		if _, current := a.current(); current.ID != s.ID || a.progress.id != p.id || a.progress.startedMS != p.startedMS {
+			return
+		}
+		err := a.backend.call(service.Request{Action: "stop_turn", Command: service.Command{Session: s.ID}, TurnID: p.id, StartedMS: p.startedMS}, nil)
+		a.refresh()
+		if err != nil {
+			a.note = err.Error()
+		}
+	}})
 }

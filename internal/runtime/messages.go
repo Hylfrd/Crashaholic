@@ -8,7 +8,7 @@ import (
 	"github.com/Autumn-27/artex/internal/project"
 )
 
-const insertTurn = "INSERT INTO turns(session_id,message,queued_ms,request_key) VALUES(?,?,?,NULLIF(?,'')) ON CONFLICT(request_key) DO NOTHING"
+const insertTurn = project.InsertTurn
 
 func (r *Runtime) resumeWithMessage(s project.Session, msg, key string) (int64, error) {
 	o, err := r.Options()
@@ -53,7 +53,7 @@ func (r *Runtime) enqueue(s project.Session, msg, key string) (int64, error) {
 	if s.Role == "main" && r.P.Info.Mode == "manual" && userTurn(key) {
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		if r.paused {
+		if r.paused && !r.hold {
 			return r.resumeWithMessage(s, msg, key)
 		}
 	}

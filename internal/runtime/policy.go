@@ -1,8 +1,8 @@
 package runtime
 
 import (
+	"context"
 	"errors"
-	"fmt"
 	"time"
 	_ "time/tzdata"
 
@@ -11,17 +11,18 @@ import (
 )
 
 type Options struct {
-	Zone     string `json:"timezone"`
-	Server   string `json:"server"`
-	Start    int64  `json:"start_ms"`
-	End      int64  `json:"end_ms"`
-	Writeups bool   `json:"writeups"`
-	Paused   bool   `json:"paused"`
+	WebSearch bool   `json:"web_search"`
+	Zone      string `json:"timezone"`
+	Server    string `json:"server"`
+	Start     int64  `json:"start_ms"`
+	End       int64  `json:"end_ms"`
+	Writeups  bool   `json:"writeups"`
+	Paused    bool   `json:"paused"`
 }
 
 func (r *Runtime) Options() (Options, error) {
 	var o Options
-	err := r.P.DB.QueryRow("SELECT server,start_ms,end_ms,writeups,paused,zone FROM options").Scan(&o.Server, &o.Start, &o.End, &o.Writeups, &o.Paused, &o.Zone)
+	err := r.P.DB.QueryRow("SELECT server,start_ms,end_ms,writeups,paused,zone,web_search FROM options").Scan(&o.Server, &o.Start, &o.End, &o.Writeups, &o.Paused, &o.Zone, &o.WebSearch)
 	return o, err
 }
 func (r *Runtime) Configure(server, start, end string, wp *bool) error {
@@ -110,7 +111,7 @@ func (r *Runtime) SaveOptions(before, after Options) error {
 	}
 	if r.P.Info.Mode == "manual" && before.Server != after.Server {
 		var bound bool
-		if err := r.P.DB.QueryRow("SELECT EXISTS(SELECT 1 FROM platform_targets)").Scan(&bound); err != nil {
+		if err := r.P.DB.QueryRow("SELECT EXISTS(SELECT 1 FROM challenges WHERE source=? AND external_id!='')", before.Server).Scan(&bound); err != nil {
 			return err
 		}
 		if bound {
@@ -122,25 +123,15 @@ func (r *Runtime) SaveOptions(before, after Options) error {
 	if r.P.Info.Mode == "auto" && (after.Start != before.Start || after.End != before.End || after.Server != before.Server) {
 		after.Paused = true
 	}
-	tx, err := r.P.DB.Begin()
+	_, err = r.P.DB.Exec("UPDATE options SET server=?,start_ms=?,end_ms=?,writeups=?,zone=?,paused=?,web_search=? WHERE id=1", after.Server, after.Start, after.End, after.Writeups, after.Zone, after.Paused, after.WebSearch)
 	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if before.Server != after.Server || before.Start != after.Start || before.End != after.End {
-		if _, err = tx.Exec("UPDATE turns SET status='superseded', finished_ms=? WHERE status='queued' AND request_key GLOB 'watch:*'", time.Now().UnixMilli()); err != nil {
-			return err
-		}
-	}
-	_, err = tx.Exec("UPDATE options SET discovery=CASE WHEN server=? THEN discovery ELSE '' END,server=?,start_ms=?,end_ms=?,writeups=?,zone=?,paused=? WHERE id=1", after.Server, after.Server, after.Start, after.End, after.Writeups, after.Zone, after.Paused)
-	if err != nil {
-		return err
-	}
-	if err = tx.Commit(); err != nil {
 		return err
 	}
 	if r.managed && after.Server != "" && before.Server != after.Server {
 		r.Config.Servers = servers
+	}
+	if after.Paused && !before.Paused {
+		r.hold = true
 	}
 	r.paused = after.Paused
 	r.syncSchedule(after)
@@ -164,24 +155,18 @@ func (o Options) Unscheduled() bool { return o.Start == 0 && o.End == 0 }
 // Caller holds mu. Preserve interrupted work so rescheduling remains reversible.
 func (r *Runtime) syncSchedule(o Options) {
 	ready := o.InWindow(r.P.Info.Mode)
-	if !ready && r.exchangeCancel != nil {
-		r.exchangeCancel()
-	}
-	if !ready && r.watchCancel != nil {
-		r.watchCancel()
-	}
 	if ready != r.windowOpen {
-		if ready && r.watchWake != nil {
-			pulse(r.watchWake)
-		}
 		r.windowOpen = ready
-		if !ready {
+		if ready {
+			r.windowCtx, r.endWindow = context.WithCancel(r.ctx)
+		} else {
+			r.endWindow()
 			r.stopJobs("", "")
 		}
 		r.signal()
 	}
 	for _, v := range r.active {
-		if (v.digest || v.session.Role != "main") && (!ready || v.session.Role == "writeup" && !o.Writeups) {
+		if r.hold || (!ready && v.session.Role != "main") || (v.session.Role == "writeup" && !o.Writeups) {
 			v.cancel(agent.AbortPausedByUser)
 		}
 	}
@@ -197,22 +182,27 @@ func (r *Runtime) live(server string) bool {
 }
 
 func (r *Runtime) Pause(pause bool) error {
-	return r.setPaused(pause, false)
+	return r.setPaused(pause, false, false)
 }
 
 // PauseFromUI receives the explicit start/stop key in the local terminal.
 func (r *Runtime) PauseFromUI(pause bool) error {
-	return r.setPaused(pause, true)
+	return r.setPaused(pause, true, false)
 }
 
-func (r *Runtime) setPaused(pause, user bool) error {
+// TogglePause serializes key presses with dispatch, regardless of client snapshots.
+func (r *Runtime) TogglePause() error { return r.setPaused(false, true, true) }
+func (r *Runtime) setPaused(pause, user, toggle bool) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	o, err := r.Options()
 	if err != nil {
 		return err
 	}
-	if o.Paused == pause {
+	if toggle {
+		pause = !o.Paused
+	}
+	if o.Paused == pause && (!pause || r.hold) {
 		return nil
 	}
 	if r.managed && !pause && !user {
@@ -229,12 +219,12 @@ func (r *Runtime) setPaused(pause, user bool) error {
 			return errors.New("赛程已结束，请按 S 核对时间")
 		}
 	}
-	if _, e := r.P.DB.Exec("UPDATE options SET paused=?", pause); e != nil {
+	if e := r.P.SetPaused(pause, user); e != nil {
 		return e
 	}
-	r.paused = pause
+	r.paused, r.hold = pause, pause
 	o.Paused = pause
 	r.syncSchedule(o)
 	r.signal()
-	return r.P.Emit("pause_changed", "", r.P.Info.MainID, fmt.Sprint(pause))
+	return nil
 }

@@ -19,7 +19,8 @@ func TestHistoryIncludesToolsReceiptsAndInterruptedCalls(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.Models["default"] = settings.Model{Provider: "openai", Name: "fixture"}
+	cfg.Providers["fixture"] = settings.Provider{Protocol: "openai", BaseURL: "http://localhost/v1"}
+	cfg.Models["default"] = settings.Model{ProviderID: "fixture", Name: "fixture"}
 	db, err := project.Create(root, "fixture", "manual")
 	if err != nil {
 		t.Fatal(err)
@@ -29,11 +30,11 @@ func TestHistoryIncludesToolsReceiptsAndInterruptedCalls(t *testing.T) {
 	r, err := rt.OpenPaused(t.Context(), db, cfg, func(ctx context.Context, _ agent.Config, v agent.LocalTurn) (string, error) {
 		v.Emit("visible_delta", "公开回复")
 		for _, e := range []agent.ToolActivity{
-			{CallID: "private-key-A", Name: "read_file", Status: "running", Execution: "相对路径：test.md"},
-			{CallID: "private-key-B", Name: "read_file", Status: "running", Execution: "相对路径：other.txt"},
-			{CallID: "private-key-B", Name: "read_file", Status: "failed", Execution: "失败类型：权限不足"},
-			{CallID: "private-key-A", Name: "read_file", Status: "completed", TextBytes: 37, Execution: "下页字节：37"},
-			{CallID: "private-key-C", Name: "bash", Status: "running", Execution: "程序：ls"},
+			{CallID: "private-key-A", Name: "read_file", Status: "running", Instruction: `{"path":"test.md","limit":50}`},
+			{CallID: "private-key-B", Name: "read_file", Status: "running", Instruction: "other.txt"},
+			{CallID: "private-key-B", Name: "read_file", Status: "failed", Result: "permission denied: other.txt"},
+			{CallID: "private-key-A", Name: "read_file", Status: "completed", Result: "完整工具返回 A"},
+			{CallID: "private-key-C", Name: "bash", Status: "running", Instruction: "ls"},
 		} {
 			v.OnTool(e)
 		}
@@ -86,11 +87,14 @@ func TestHistoryIncludesToolsReceiptsAndInterruptedCalls(t *testing.T) {
 				receipts++
 			}
 		}
-		if receipts != 1 || len(tools) != 3 || tools[0].Detail != "completed" || !strings.Contains(tools[0].Text, "37") || tools[1].Detail != "failed" || tools[2].Detail != last {
+		if receipts != 1 || len(tools) != 3 || tools[0].Detail != "completed" || tools[1].Detail != "failed" || tools[2].Detail != last {
 			t.Fatalf("incorrect timeline: %+v", entries)
 		}
-		if tools[0].Execution != "相对路径：test.md\n下页字节：37" || tools[1].Execution != "相对路径：other.txt\n失败类型：权限不足" || tools[2].Execution != "程序：ls" {
+		if tools[1].Instruction != "other.txt" || tools[1].Result != "permission denied: other.txt" || tools[2].Instruction != "ls" {
 			t.Fatalf("activities mixed or missing: %+v", tools)
+		}
+		if tools[0].Instruction != `{"path":"test.md","limit":50}` || tools[0].Result != "完整工具返回 A" {
+			t.Fatalf("private tool details missing: %+v", tools[0])
 		}
 	}
 	verify(r, "running")
@@ -104,31 +108,5 @@ func TestHistoryIncludesToolsReceiptsAndInterruptedCalls(t *testing.T) {
 	var n int
 	if err = db.DB.QueryRow("SELECT count(*) FROM turns").Scan(&n); err != nil || n != 1 {
 		t.Fatal("progress queued a model turn", n, err)
-	}
-	// Simulate a project from before the optional execution table existed.
-	reopened.Close()
-	if _, err = db.DB.Exec("DROP TABLE tool_execution"); err != nil {
-		t.Fatal(err)
-	}
-	legacy, err := rt.OpenPaused(t.Context(), db, cfg, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer legacy.Close()
-	rows, err := history(legacy, "main")
-	if err != nil {
-		t.Fatal(err)
-	}
-	seen := 0
-	for _, row := range rows {
-		if row.Position == 4 {
-			seen++
-			if row.Execution != "" || row.Text == "" {
-				t.Fatal("bad legacy row", row)
-			}
-		}
-	}
-	if seen != 3 {
-		t.Fatal("lost legacy activity rows", seen)
 	}
 }

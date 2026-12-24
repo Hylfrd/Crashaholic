@@ -5,19 +5,22 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 
 	"github.com/pelletier/go-toml/v2"
 )
 
 // Update reloads an independent copy before applying a single validated edit.
-// Only one TOML document is replaced; cancellation and errors leave it intact.
 func Update(current Config, section string, edit func(*Config) error) (Config, error) {
 	next, err := Load(current.Root)
 	if err != nil {
 		return current, err
 	}
 	if !reflect.DeepEqual(next, current) {
-		return current, errors.New("配置已在外部更改，按 Esc 取消后用 R 重新加载")
+		if section == "tools" {
+			return current, errors.New("配置已由其他窗口修改，请退出工具管理后重新进入")
+		}
+		return current, errors.New("配置已在外部更改，请退出设置后重新进入")
 	}
 	if err := edit(&next); err != nil {
 		return current, err
@@ -25,15 +28,35 @@ func Update(current Config, section string, edit func(*Config) error) (Config, e
 	var doc any
 	switch section {
 	case "settings":
+		next.Limits.Proxy = strings.TrimSpace(next.Limits.Proxy)
+		if err := next.Limits.validate(); err != nil {
+			return current, err
+		}
 		doc = next.Limits
 	case "tools":
-		// Empty optional arrays are omitted by TOML. Keep the in-memory
-		// snapshot equal to the next Load after the final item is removed.
-		if len(next.Tools.ExtensionFiles) == 0 {
-			next.Tools.ExtensionFiles = nil
+		if err := next.Tools.validate(); err != nil {
+			return current, err
 		}
-		if len(next.Tools.Disabled) == 0 {
-			next.Tools.Disabled = nil
+		for i := range next.Tools.List {
+			v := &next.Tools.List[i]
+			if len(v.Args) == 0 {
+				v.Args = nil
+			}
+			if len(v.Members) == 0 {
+				v.Members = nil
+			}
+			if len(v.Allow) == 0 {
+				v.Allow = nil
+			}
+		}
+		if len(next.Tools.List) == 0 {
+			next.Tools.List = nil
+		}
+		if len(next.Tools.Manuals) == 0 {
+			next.Tools.Manuals = nil
+		}
+		if len(next.Tools.Environment) == 0 {
+			next.Tools.Environment = nil
 		}
 		doc = next.Tools
 	case "agents":
@@ -54,6 +77,9 @@ func Update(current Config, section string, edit func(*Config) error) (Config, e
 		doc = next.Providers
 	case "models":
 		for _, role := range next.Agents {
+			if _, used := current.Models[role.Model]; !used {
+				continue
+			}
 			if _, ok := next.Models[role.Model]; !ok {
 				return current, errors.New("模型仍由角色使用，请先重新绑定")
 			}
@@ -61,6 +87,12 @@ func Update(current Config, section string, edit func(*Config) error) (Config, e
 		doc = next.Models
 	case "mcp":
 		doc = next.Servers
+	case "search":
+		if err := next.Search.Validate(); err != nil {
+			return current, err
+		}
+		next.Search.BaseURL = strings.TrimRight(strings.TrimSpace(next.Search.BaseURL), "/")
+		doc = next.Search
 	default:
 		return current, errors.New("未知配置文件")
 	}
@@ -79,6 +111,13 @@ func saveDocument(root, section string, doc any) error {
 		return errors.New("配置文件过大")
 	}
 	dir := filepath.Join(root, "config")
+	if len(data) == 0 {
+		err := os.Remove(filepath.Join(dir, section+".toml"))
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
 	f, err := os.CreateTemp(dir, "."+section+"-*")
 	if err != nil {
 		return err

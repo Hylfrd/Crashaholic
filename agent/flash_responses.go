@@ -15,14 +15,12 @@ import (
 	"net/url"
 	"os"
 	"strings"
-	"time"
 
 	"github.com/Autumn-27/norma/llm"
 )
 
 const flashResponsesLimit = 32 * 1024 * 1024
 const flashResponsesSignature = "prtseek:deepseek-responses:v1:"
-const legacyFlashResponsesSignature = "artex:deepseek-responses:v1:"
 
 type flashResponsesProvider struct {
 	cfg       Config
@@ -85,9 +83,6 @@ func flashEncodeReasoning(text string, items []json.RawMessage) string {
 }
 func flashReplayReasoning(b llm.ContentBlock) ([]json.RawMessage, error) {
 	encoded, known := strings.CutPrefix(b.Signature, flashResponsesSignature)
-	if !known {
-		encoded, known = strings.CutPrefix(b.Signature, legacyFlashResponsesSignature)
-	}
 	if known {
 		data, err := base64.RawStdEncoding.DecodeString(encoded)
 		var state flashReasoningState
@@ -199,77 +194,30 @@ func (p *flashResponsesProvider) request(ctx context.Context, req llm.Completion
 // Reuse the host HTTP stack: every attempt retains capture, session routing,
 // context cancellation, timeout policy and the shared per-profile limiter.
 func (p *flashResponsesProvider) do(ctx context.Context, data []byte, stream bool) (*http.Response, error) {
-	retries := p.cfg.Retry.ConnectAttempts
-	if retries == 0 {
-		retries = 3
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(p.cfg.BaseURL, "/")+"/responses", bytes.NewReader(data))
+	if err != nil {
+		return nil, err
 	}
-	if retries < 0 {
-		retries = 0
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+p.cfg.APIKey)
+	if stream {
+		req.Header.Set("Accept", "text/event-stream")
+	} else {
+		req.Header.Set("Accept", "application/json")
 	}
-	for attempt := 0; ; attempt++ {
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(p.cfg.BaseURL, "/")+"/responses", bytes.NewReader(data))
-		if err != nil {
-			return nil, err
-		}
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Authorization", "Bearer "+p.cfg.APIKey)
-		if stream {
-			req.Header.Set("Accept", "text/event-stream")
-		} else {
-			req.Header.Set("Accept", "application/json")
-		}
-		resp, err := p.client.Do(req)
-		if err == nil && resp.StatusCode == http.StatusOK {
-			return resp, nil
-		}
-		if ctx.Err() != nil {
-			if resp != nil {
-				resp.Body.Close()
-			}
-			return nil, ctx.Err()
-		}
-		retry := err != nil
-		if resp != nil {
-			switch resp.StatusCode {
-			case 408, 429, 500, 502, 503, 504:
-				retry = true
-			}
-		}
-		if attempt >= retries || !retry {
-			if err != nil {
-				return nil, err
-			}
-			raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
-			resp.Body.Close()
-			var envelope struct {
-				Error json.RawMessage `json:"error"`
-			}
-			_ = json.Unmarshal(raw, &envelope)
-			remote := flashRemoteError(envelope.Error).(*FlashRemoteError)
-			remote.Status = resp.StatusCode
-			if resp.StatusCode == 402 {
-				remote.Code = "insufficient_quota"
-			}
-			return nil, remote
-		}
-		if resp != nil {
-			resp.Body.Close()
-		}
-		delay := p.cfg.Retry.ConnectInterval
-		if delay <= 0 {
-			delay = 500 * time.Millisecond * time.Duration(1<<min(attempt, 4))
-			if delay > 8*time.Second {
-				delay = 8 * time.Second
-			}
-		}
-		timer := time.NewTimer(delay)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return nil, ctx.Err()
-		case <-timer.C:
-		}
+	resp, err := p.client.Do(req)
+	if err != nil {
+		return nil, err
 	}
+	if resp.StatusCode == http.StatusOK {
+		return resp, nil
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	if err != nil {
+		return nil, err
+	}
+	return nil, fmt.Errorf("openai-responses: status %d: %s", resp.StatusCode, raw)
 }
 
 func decodeFlashResponse(raw []byte) (llm.Message, string, llm.Usage, error) {

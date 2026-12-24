@@ -46,12 +46,17 @@ CREATE TABLE artifacts (
  id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id),
  challenge_id TEXT NOT NULL REFERENCES challenges(id), version INTEGER NOT NULL, path TEXT NOT NULL
 );
-` + deliverySchema
-
-// Older projects could store competing answers. Preserve the full history,
-// preferring a verified answer or unresolved submission over a later guess.
-const deliverySchema = `
-DROP VIEW IF EXISTS current_flags;
+CREATE TABLE upload_batches (
+ id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id),
+ created_ms INTEGER NOT NULL, consumed_ms INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE upload_files (
+ batch_id TEXT NOT NULL REFERENCES upload_batches(id) ON DELETE CASCADE,
+ idx INTEGER NOT NULL, name TEXT NOT NULL, size INTEGER NOT NULL,
+ sha256 TEXT NOT NULL, image INTEGER NOT NULL DEFAULT 0,
+ PRIMARY KEY(batch_id,idx), UNIQUE(batch_id,name)
+);
+CREATE INDEX upload_batches_session ON upload_batches(session_id,created_ms DESC);
 CREATE VIEW current_flags AS
  SELECT f.id,(SELECT fs.session_id FROM flag_sources fs WHERE fs.flag_id=f.id
    AND fs.version=c.version ORDER BY fs.rowid LIMIT 1) AS session_id,
@@ -61,39 +66,14 @@ CREATE VIEW current_flags AS
   AND EXISTS(SELECT 1 FROM flag_sources fs WHERE fs.flag_id=x.id AND fs.version=c.version)
   ORDER BY x.status='ACCEPTED' DESC, x.status IN ('SUBMITTING','UNKNOWN') DESC, x.rowid DESC LIMIT 1
  );
-CREATE TABLE IF NOT EXISTS writeup_sessions (
+CREATE TABLE writeup_sessions (
  session_id TEXT PRIMARY KEY REFERENCES sessions(id),
  flag_id TEXT NOT NULL REFERENCES flags(id), version INTEGER NOT NULL
 );
+CREATE TABLE receipt_owners (
+ observation_ref TEXT PRIMARY KEY, flag_id TEXT NOT NULL REFERENCES flags(id)
+);
 `
-
-// Previous runtimes associated a writer with a candidate through its initial
-// turn key. Do not infer ownership from a shared solver or a filename alone.
-func (p *Project) upgradeDelivery() error {
-	tx, err := p.DB.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if _, err = tx.Exec(deliverySchema); err != nil {
-		return err
-	}
-	var turns bool
-	if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='turns')").Scan(&turns); err != nil {
-		return err
-	}
-	if turns {
-		_, err = tx.Exec(`INSERT OR IGNORE INTO writeup_sessions(session_id,flag_id,version)
- SELECT s.id,f.id,s.version FROM sessions s
- JOIN turns t ON t.session_id=s.id
- JOIN flags f ON t.request_key='writeup:'||f.id AND f.challenge_id=s.challenge_id
- WHERE s.role='writeup' AND s.parent_id=f.session_id ORDER BY s.rowid`)
-		if err != nil {
-			return err
-		}
-	}
-	return tx.Commit()
-}
 
 func database(dir, mode string) (*sql.DB, error) {
 	path := filepath.ToSlash(filepath.Join(dir, "project.db"))
@@ -303,9 +283,6 @@ func OpenListed(root string, i Info) (*Project, error) {
 	s, err := p.Session(i.MainID)
 	if err == nil && s.Role != "main" {
 		err = errors.New("invalid main session")
-	}
-	if err == nil {
-		err = p.upgradeDelivery()
 	}
 	if err == nil {
 		err = p.recoverFlags()

@@ -4,10 +4,13 @@ package agent
 // The generic SDK remains responsible for HTTP retries and wire serialization.
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"iter"
 	"strings"
 	"sync"
@@ -30,9 +33,14 @@ type FlashCapabilities struct {
 // model containing "deepseek". A vendor prefix is accepted for routed profiles.
 func IsDeepSeekFlash(model string) bool {
 	model = strings.ToLower(strings.TrimSpace(model))
-	model = strings.TrimPrefix(model, "deepseek/")
+	for _, prefix := range []string{"deepseek/", "ccode/"} {
+		if strings.HasPrefix(model, prefix) {
+			model = strings.TrimPrefix(model, prefix)
+			break
+		}
+	}
 	switch model {
-	case "deepseek-flash", "deepseek-v4.1-flash-1017", "deepseek-v4-flash":
+	case "deepseek-flash", "deepseek-v4.1-flash", "deepseek-v4.1-flash-1017", "deepseek-v4.1-flash-fast", "deepseek-v4-flash":
 		return true
 	}
 	return false
@@ -54,12 +62,24 @@ func FlashModelCapabilities(model string) (FlashCapabilities, bool) {
 // FlashProtocolError is deterministic. Replaying the same malformed history or
 // accepting partially generated tool arguments cannot repair it.
 type FlashProtocolError struct {
-	Code   string
-	Detail string
+	Code           string
+	Detail         string
+	ToolIndex      int
+	ArgumentsBytes int
+	ParseIssue     string
+	ParseOffset    int64
 }
 
 func (e *FlashProtocolError) Error() string {
-	return "DeepSeek 会话完整性错误 [" + e.Code + "]: " + e.Detail
+	text := "DeepSeek 会话完整性错误 [" + e.Code + "]: " + e.Detail
+	if e.ParseIssue != "" {
+		text += fmt.Sprintf("（工具 #%d，参数 %d 字节，%s", e.ToolIndex, e.ArgumentsBytes, e.ParseIssue)
+		if e.ParseOffset > 0 {
+			text += fmt.Sprintf("，JSON 偏移 %d", e.ParseOffset)
+		}
+		text += "）"
+	}
+	return text
 }
 
 func flashError(code, detail string) error { return &FlashProtocolError{Code: code, Detail: detail} }
@@ -164,8 +184,8 @@ func (p *flashProvider) prepare(ctx context.Context, req llm.CompletionRequest) 
 					return req, flashError("synthetic_reasoning", "历史含旧 SDK 生成的思考占位，不能作为原始模型思考回传")
 				}
 			}
-			for _, call := range uses {
-				if err := validateFlashTool(call); err != nil {
+			for i, call := range uses {
+				if err := validateFlashTool(call, i); err != nil {
 					return req, err
 				}
 				if seen[call.ID] {
@@ -204,13 +224,43 @@ func (p *flashProvider) prepare(ctx context.Context, req llm.CompletionRequest) 
 	return req, nil
 }
 
-func validateFlashTool(b llm.ContentBlock) error {
+func validateFlashTool(b llm.ContentBlock, index int) error {
 	if b.ID == "" || b.Name == "" {
-		return flashError("incomplete_tool", "工具调用缺少 ID 或名称")
+		return &FlashProtocolError{
+			Code: "incomplete_tool", Detail: "工具调用缺少 ID 或名称",
+			ToolIndex: index, ArgumentsBytes: len(b.Input), ParseIssue: "missing_identity",
+		}
 	}
 	var args map[string]json.RawMessage
-	if err := json.Unmarshal(b.Input, &args); err != nil || args == nil {
-		return flashError("invalid_arguments", "工具参数必须是完整 JSON 对象，拒绝替换为默认空参数")
+	err := json.Unmarshal(b.Input, &args)
+	if err != nil || args == nil {
+		issue, offset := "invalid_json", int64(0)
+		trimmed := bytes.TrimSpace(b.Input)
+		switch {
+		case len(trimmed) == 0:
+			issue = "empty"
+		case string(trimmed) == "null":
+			issue = "null"
+		case err != nil:
+			var syntax *json.SyntaxError
+			if errors.As(err, &syntax) {
+				offset = syntax.Offset
+				if strings.Contains(strings.ToLower(err.Error()), "unexpected end") {
+					issue = "truncated"
+				}
+			} else {
+				var typeErr *json.UnmarshalTypeError
+				if errors.As(err, &typeErr) {
+					issue, offset = "not_object", typeErr.Offset
+				}
+			}
+		default:
+			issue = "not_object"
+		}
+		return &FlashProtocolError{
+			Code: "invalid_arguments", Detail: "工具参数必须是完整 JSON 对象，拒绝替换为默认空参数",
+			ToolIndex: index, ArgumentsBytes: len(b.Input), ParseIssue: issue, ParseOffset: offset,
+		}
 	}
 	return nil
 }
@@ -224,8 +274,8 @@ func validateFlashResponse(msg llm.Message, stop string) error {
 		return flashError("truncated_tool", "模型工具回复未完整结束（"+stop+"）；本次工具没有执行")
 	}
 	seen := map[string]bool{}
-	for _, call := range uses {
-		if err := validateFlashTool(call); err != nil {
+	for i, call := range uses {
+		if err := validateFlashTool(call, i); err != nil {
 			return err
 		}
 		if seen[call.ID] {

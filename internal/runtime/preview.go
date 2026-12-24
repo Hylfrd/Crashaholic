@@ -4,8 +4,6 @@ import (
 	"strings"
 	"sync"
 	"unicode/utf8"
-
-	"github.com/Autumn-27/artex/agent"
 )
 
 // Ephemeral, scoped to one active turn. No tool inputs, results or reasoning
@@ -23,6 +21,10 @@ func (p *livePreview) observe(kind, detail string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	switch kind {
+	case "turn_retry":
+		// A failed partial response must not cover the error or prefix the next reply.
+		p.text = nil
+		p.version++
 	case "visible_delta":
 		if len(p.pending) == 0 {
 			p.tool = ""
@@ -38,11 +40,6 @@ func (p *livePreview) observe(kind, detail string) {
 	}
 }
 
-func (r *Runtime) Preview(id string) (turnID, startedMS int64, text, tool string) {
-	turnID, startedMS, text, tool, _ = r.ActivityPreview(id)
-	return
-}
-
 func (r *Runtime) ActivityPreview(id string) (turnID, startedMS int64, text, tool string, version int64) {
 	r.mu.Lock()
 	p := r.active[id].preview
@@ -53,5 +50,5 @@ func (r *Runtime) ActivityPreview(id string) (turnID, startedMS int64, text, too
 	p.mu.Lock()
 	text, tool, version = string(p.text), p.tool, p.version
 	p.mu.Unlock()
-	return p.id, p.started, agent.RedactResearchText(strings.ToValidUTF8(text, "")), tool, version
+	return p.id, p.started, strings.ToValidUTF8(text, ""), tool, version
 }

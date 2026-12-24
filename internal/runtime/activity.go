@@ -1,11 +1,10 @@
 package runtime
 
 import (
-	"fmt"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/internal/project"
@@ -16,16 +15,17 @@ import (
 const activitySchema = `
 CREATE TABLE IF NOT EXISTS tool_activity(
  id INTEGER PRIMARY KEY, turn_id INTEGER NOT NULL REFERENCES turns(id) ON DELETE CASCADE,
- name TEXT NOT NULL, status TEXT NOT NULL, summary TEXT NOT NULL DEFAULT '',
+ name TEXT NOT NULL, status TEXT NOT NULL,
  started_ms INTEGER NOT NULL, ended_ms INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS activity_turn ON tool_activity(turn_id,id);
-CREATE TABLE IF NOT EXISTS tool_execution(
+CREATE TABLE IF NOT EXISTS tool_io(
  activity_id INTEGER PRIMARY KEY REFERENCES tool_activity(id) ON DELETE CASCADE,
- detail TEXT NOT NULL
+ instruction TEXT NOT NULL DEFAULT '', result TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS progress_events ON events(id) WHERE kind='progress';
-UPDATE tool_activity SET status='interrupted',summary='后台中断，结束时间未知',ended_ms=started_ms WHERE status='running';
+CREATE INDEX IF NOT EXISTS retry_events ON events(session_id,id) WHERE kind='turn_retry';
+UPDATE tool_activity SET status='interrupted',ended_ms=started_ms WHERE status='running';
 `
 
 type pendingTool struct {
@@ -33,16 +33,31 @@ type pendingTool struct {
 	row          int64
 }
 
-var activityName = regexp.MustCompile(`^[a-zA-Z0-9_.-]{1,128}$`)
+const maxStoredToolDetail = 128 << 10
+
+func toolDetail(s string) string {
+	if s == "" {
+		return ""
+	}
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	s = strings.ReplaceAll(s, "\r", "\n")
+	s = strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\t' || r >= 32 && r != 127 {
+			return r
+		}
+		return ' '
+	}, s)
+	if len(s) > maxStoredToolDetail {
+		n := maxStoredToolDetail
+		for n > 0 && !utf8.RuneStart(s[n]) {
+			n--
+		}
+		s = s[:n] + "\n…（已截断）"
+	}
+	return s
+}
 
 func (r *Runtime) recordTool(s project.Session, p *livePreview, a agent.ToolActivity) error {
-	if !activityName.MatchString(a.Name) || agent.RedactResearchText(a.Name) != a.Name {
-		a.Name = "unknown_tool"
-		a.Execution, a.Summary = "", ""
-	}
-	if len(a.Execution) > 1024 || strings.ContainsAny(a.Execution, "\r\x00\x1b") || strings.Contains(a.Execution, "://") || agent.RedactResearchText(a.Execution) != a.Execution {
-		a.Execution = ""
-	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	now := time.Now().UnixMilli()
@@ -52,7 +67,7 @@ func (r *Runtime) recordTool(s project.Session, p *livePreview, a agent.ToolActi
 			return err
 		}
 		defer tx.Rollback()
-		res, err := tx.Exec("INSERT INTO tool_activity(turn_id,name,status,started_ms,summary) VALUES(?,?,'running',?,?)", p.id, a.Name, now, a.Summary)
+		res, err := tx.Exec("INSERT INTO tool_activity(turn_id,name,status,started_ms) VALUES(?,?,'running',?)", p.id, a.Name, now)
 		if err != nil {
 			return err
 		}
@@ -60,8 +75,8 @@ func (r *Runtime) recordTool(s project.Session, p *livePreview, a agent.ToolActi
 		if err != nil {
 			return err
 		}
-		if a.Execution != "" {
-			if _, err = tx.Exec("INSERT INTO tool_execution(activity_id,detail) VALUES(?,?)", id, a.Execution); err != nil {
+		if detail := toolDetail(a.Instruction); detail != "" {
+			if _, err = tx.Exec("INSERT INTO tool_io(activity_id,instruction) VALUES(?,?)", id, detail); err != nil {
 				return err
 			}
 		}
@@ -77,7 +92,7 @@ func (r *Runtime) recordTool(s project.Session, p *livePreview, a agent.ToolActi
 		return r.mainEvent("tool_use", s, a.Name)
 	}
 	// Concurrent calls to the same tool can finish out of order. Provider IDs
-	// never leave memory. Legacy runners without IDs use FIFO per tool name.
+	// never leave memory. Calls without IDs are matched in order by tool name.
 	i := slices.IndexFunc(p.pending, func(v pendingTool) bool {
 		return v.callID == a.CallID && (a.CallID != "" || a.Name == v.name)
 	})
@@ -85,20 +100,7 @@ func (r *Runtime) recordTool(s project.Session, p *livePreview, a agent.ToolActi
 		return nil
 	}
 	v := p.pending[i]
-	var summary string
-	switch a.Status {
-	case "completed":
-		summary = "调用完成"
-		if a.Summary != "" {
-			summary = a.Summary
-		} else if a.TextBytes > 0 {
-			summary = fmt.Sprintf("返回 %d 字节文本", a.TextBytes)
-		}
-	case "failed":
-		summary = "工具返回错误"
-	case "interrupted":
-		summary = "执行中断"
-	default:
+	if a.Status != "completed" && a.Status != "failed" && a.Status != "interrupted" {
 		return nil
 	}
 	tx, err := r.P.DB.Begin()
@@ -106,11 +108,12 @@ func (r *Runtime) recordTool(s project.Session, p *livePreview, a agent.ToolActi
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec("UPDATE tool_activity SET status=?,summary=CASE WHEN summary='' THEN ? ELSE summary || ' · ' || ? END,ended_ms=max(started_ms,?) WHERE id=?", a.Status, summary, summary, now, v.row); err != nil {
+	if _, err := tx.Exec("UPDATE tool_activity SET status=?,ended_ms=max(started_ms,?) WHERE id=?", a.Status, now, v.row); err != nil {
 		return err
 	}
-	if a.Execution != "" {
-		if _, err = tx.Exec("INSERT INTO tool_execution(activity_id,detail) VALUES(?,?) ON CONFLICT(activity_id) DO UPDATE SET detail=detail||char(10)||excluded.detail", v.row, a.Execution); err != nil {
+	if detail := toolDetail(a.Result); detail != "" {
+		if _, err = tx.Exec(`INSERT INTO tool_io(activity_id,result) VALUES(?,?)
+ ON CONFLICT(activity_id) DO UPDATE SET result=excluded.result`, v.row, detail); err != nil {
 			return err
 		}
 	}
@@ -132,7 +135,7 @@ func (r *Runtime) finishTools(p *livePreview) error {
 	if len(p.pending) == 0 {
 		return nil
 	}
-	_, err := r.P.DB.Exec("UPDATE tool_activity SET status='interrupted',summary='本轮结束，未收到结果',ended_ms=max(started_ms,?) WHERE turn_id=? AND status='running'", time.Now().UnixMilli(), p.id)
+	_, err := r.P.DB.Exec("UPDATE tool_activity SET status='interrupted',ended_ms=max(started_ms,?) WHERE turn_id=? AND status='running'", time.Now().UnixMilli(), p.id)
 	p.pending = nil
 	p.tool = ""
 	p.version++

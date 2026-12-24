@@ -8,8 +8,8 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// Bind a single advertised method on this session. The model supplies
-// only its arguments, never a transport, credentials or a wire method.
+// ProjectTool binds one advertised method on this MCP session. The model
+// supplies only its arguments, never a transport, credentials or wire method.
 func (c *Client) ProjectTool(server string, def Tool, blocked func(any) string) (tool.CoreTool, error) {
 	schema := &mcp.Tool{Name: def.Name, Description: def.Description, InputSchema: def.InputSchema}
 	if def.OutputSchema != nil {

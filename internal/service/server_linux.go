@@ -127,6 +127,9 @@ func (c Client) serve(parent context.Context) error {
 			if json.NewDecoder(io.LimitReader(conn, 192<<20)).Decode(&q) != nil {
 				return
 			}
+			if hasStreamingUpload(q) {
+				_ = conn.SetDeadline(time.Time{})
+			}
 			if q.Action == "shutdown" {
 				_ = json.NewEncoder(conn).Encode(response{})
 				cancel()

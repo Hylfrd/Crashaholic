@@ -2,8 +2,6 @@ package tui
 
 import (
 	"fmt"
-	"github.com/Autumn-27/artex/internal/settings"
-	"github.com/gdamore/tcell/v2"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,6 +9,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Autumn-27/artex/internal/settings"
+	"github.com/gdamore/tcell/v2"
 )
 
 func TestSettingsProviderFlow(t *testing.T) {
@@ -63,7 +64,6 @@ func TestSettingsProviderFlow(t *testing.T) {
 	}
 	enter()
 	press(tcell.KeyDown)
-	press(tcell.KeyDown)
 	enter()
 	select {
 	case res := <-a.prefs.pending:
@@ -76,10 +76,29 @@ func TestSettingsProviderFlow(t *testing.T) {
 	if a.prefs.profile != "relay/org/beta" {
 		t.Fatalf("model not selected: %s", a.note)
 	}
+	// The provider directory may go offline after a model has been saved.
+	srv.Close()
+	press(tcell.KeyEscape)
+	for range 4 {
+		press(tcell.KeyDown)
+	}
+	enter()
+	select {
+	case res := <-a.prefs.pending:
+		a.modelResponse(res)
+	case <-time.After(3 * time.Second):
+		t.Fatal("offline directory did not return")
+	}
+	if a.prefs.edit == nil || string(a.draft.text) != "org/beta" {
+		t.Fatalf("saved model unavailable: %s", a.note)
+	}
+	enter()
 	press(tcell.KeyRight)
-	for i, role := range []string{"main", "triage", "command", "solver", "writeup"} {
+	for i, role := range roleNames {
 		if i > 0 {
-			press(tcell.KeyDown)
+			for range 3 {
+				press(tcell.KeyDown)
+			}
 		}
 		enter()
 		typeText("beta")
@@ -88,16 +107,13 @@ func TestSettingsProviderFlow(t *testing.T) {
 			t.Fatalf("missing %s: %s", role, a.note)
 		}
 	}
-	// Select Solver, then use Tab to edit its settings without walking
-	// through the remaining roles.
+	// Move back from Writeup's model to Solver's reasoning effort.
+	for range 2 {
+		press(tcell.KeyUp)
+	}
+	enter()
 	press(tcell.KeyUp)
-	press(tcell.KeyTab)
-	enter()
-	press(tcell.KeyDown)
-	enter()
-	press(tcell.KeyDown)
-	enter()
-	typeText("high")
+	press(tcell.KeyUp)
 	enter()
 	press(tcell.KeyDown)
 	enter()
@@ -110,14 +126,14 @@ func TestSettingsProviderFlow(t *testing.T) {
 	}
 	for role := range next.Agents {
 		m, e := next.Model(role)
-		if e != nil || m.APIKey != "dummy-value" || m.BaseURL != srv.URL+"/v1" || m.Model != "org/beta" {
+		if e != nil || m.APIKey != "dummy-value" || m.BaseURL != srv.URL+"/v1" || m.Model != "org/beta" || m.ThinkingType != "enabled" {
 			t.Fatalf("bad binding for %s, %v", role, e)
 		}
 		if role == "solver" {
-			if m.ThinkingType != "enabled" || m.ReasoningEffort != "high" || m.CompactionWindow() != 96000 {
+			if m.ReasoningEffort != "high" || m.CompactionWindow() != 96000 {
 				t.Fatalf("wrong role settings: %+v (%s)", next.Agents[role], a.note)
 			}
-		} else if m.ThinkingType != "" || m.ReasoningEffort != "" || m.CompactionWindow() != 256000 {
+		} else if m.ReasoningEffort != "max" || m.CompactionWindow() != 256000 {
 			t.Fatalf("unexpected change to %s", role)
 		}
 		if !next.Models[next.Agents[role].Model].Vision {

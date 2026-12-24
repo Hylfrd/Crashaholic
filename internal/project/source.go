@@ -7,10 +7,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
-	"maps"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -132,35 +133,203 @@ func (p *Project) Challenges() ([]Challenge, error) {
 	return out, rows.Err()
 }
 
-// snapshotDigest uses deterministic JSON field and map ordering. The ID is
-// assigned by the local store, and is deliberately excluded from the snapshot.
-func snapshotDigest(in Input) (string, error) {
-	in.ID = ""
-	// JSON encodes a nil byte slice as null and an empty file as "". The
-	// filesystem represents both as a zero-byte file, so hash them alike.
-	in.Attachments = maps.Clone(in.Attachments)
-	in.Images = maps.Clone(in.Images)
-	for _, files := range []map[string][]byte{in.Attachments, in.Images} {
-		for key, data := range files {
-			if data == nil {
-				files[key] = []byte{}
-			}
-		}
-	}
-	data, err := json.Marshal(in)
+type inputFile struct {
+	FileRef
+	data []byte
+}
+
+type snapshotFileRecord struct {
+	FileRef
+	ModTimeNS int64 `json:"mod_time_ns"`
+}
+
+func fileSHA256(path string) (string, error) {
+	f, err := os.Open(path)
 	if err != nil {
 		return "", err
 	}
-	hash := sha256.Sum256(data)
-	return hex.EncodeToString(hash[:]), nil
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.CopyBuffer(h, f, make([]byte, 1<<20)); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-func materialize(dir string, in Input) error {
+// Normalize streamed files and inline MCP data before hashing the snapshot.
+func normalizeInputFiles(in Input) ([]inputFile, error) {
+	var files []inputFile
+	seen := map[string]bool{}
+	add := func(f inputFile) error {
+		if !validLeaf(f.Name) {
+			return fmt.Errorf("invalid filename %q", f.Name)
+		}
+		key := strings.ToLower(f.Name)
+		if seen[key] {
+			return fmt.Errorf("duplicate filename %q", f.Name)
+		}
+		seen[key] = true
+		if f.SHA256 == "" {
+			if f.data != nil {
+				sum := sha256.Sum256(f.data)
+				f.SHA256 = hex.EncodeToString(sum[:])
+				f.Size = int64(len(f.data))
+			} else {
+				sum, err := fileSHA256(f.Path)
+				if err != nil {
+					return fmt.Errorf("hash %q: %w", f.Name, err)
+				}
+				f.SHA256 = sum
+			}
+		}
+		f.SHA256 = strings.ToLower(f.SHA256)
+		if f.Size < 0 {
+			return fmt.Errorf("negative size for %q", f.Name)
+		}
+		files = append(files, f)
+		return nil
+	}
+	for _, f := range in.Files {
+		if f.Path == "" {
+			return nil, fmt.Errorf("file %q has no source path", f.Name)
+		}
+		st, err := os.Lstat(f.Path)
+		if err != nil {
+			return nil, fmt.Errorf("stat %q: %w", f.Name, err)
+		}
+		if !st.Mode().IsRegular() {
+			return nil, fmt.Errorf("%q is not a regular file", f.Name)
+		}
+		if f.Size != 0 && f.Size != st.Size() {
+			return nil, fmt.Errorf("size changed for %q: got %d, recorded %d", f.Name, st.Size(), f.Size)
+		}
+		f.Size = st.Size()
+		if err := add(inputFile{FileRef: f}); err != nil {
+			return nil, err
+		}
+	}
+	for _, group := range []struct {
+		image bool
+		files map[string][]byte
+	}{
+		{false, in.Attachments},
+		{true, in.Images},
+	} {
+		for name, data := range group.files {
+			if data == nil {
+				data = []byte{}
+			}
+			f := FileRef{Name: name, Size: int64(len(data)), Image: group.image}
+			if err := add(inputFile{FileRef: f, data: data}); err != nil {
+				return nil, err
+			}
+		}
+	}
+	sort.Slice(files, func(i, j int) bool {
+		if files[i].Image != files[j].Image {
+			return !files[i].Image
+		}
+		return files[i].Name < files[j].Name
+	})
+	return files, nil
+}
+
+type digestFile struct {
+	Name   string `json:"name"`
+	Size   int64  `json:"size"`
+	SHA256 string `json:"sha256"`
+	Image  bool   `json:"image,omitempty"`
+}
+
+type digestInput struct {
+	Version     int              `json:"version"`
+	Manifest    json.RawMessage  `json:"manifest,omitempty"`
+	Environment json.RawMessage  `json:"environment,omitempty"`
+	Name        string           `json:"name"`
+	ExternalID  string           `json:"external_id,omitempty"`
+	Source      string           `json:"source,omitempty"`
+	Category    string           `json:"category,omitempty"`
+	Description string           `json:"description"`
+	Hints       []string         `json:"hints,omitempty"`
+	Provenance  []MaterialSource `json:"provenance,omitempty"`
+	Files       []digestFile     `json:"files"`
+}
+
+func snapshotDigest(in Input, files []inputFile) (string, error) {
+	meta := make([]digestFile, 0, len(files))
+	for _, f := range files {
+		meta = append(meta, digestFile{Name: f.Name, Size: f.Size, SHA256: f.SHA256, Image: f.Image})
+	}
+	doc := digestInput{
+		Version: 2, Manifest: in.Manifest, Environment: in.Environment,
+		Name: in.Name, ExternalID: in.ExternalID, Source: in.Source, Category: in.Category,
+		Description: in.Description, Hints: in.Hints, Provenance: in.Provenance, Files: meta,
+	}
+	data, err := json.Marshal(doc)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(data)
+	return "v2:" + hex.EncodeToString(sum[:]), nil
+}
+
+func copyOrLink(root, source, target string) error {
+	within := false
+	if root != "" {
+		absRoot, rootErr := filepath.Abs(root)
+		absSource, sourceErr := filepath.Abs(source)
+		if rootErr == nil && sourceErr == nil {
+			if rel, err := filepath.Rel(absRoot, absSource); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				within = true
+			}
+		}
+	}
+	if within {
+		if err := os.Link(source, target); err == nil {
+			return nil
+		}
+	}
+	src, err := os.Open(source)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	dst, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	buf := make([]byte, 1<<20)
+	_, copyErr := io.CopyBuffer(dst, src, buf)
+	closeErr := dst.Close()
+	if copyErr == nil {
+		copyErr = closeErr
+	}
+	if copyErr != nil {
+		_ = os.Remove(target)
+	}
+	return copyErr
+}
+
+func materialize(dir string, in Input, files []inputFile, linkRoot string) error {
 	if err := os.WriteFile(filepath.Join(dir, "description.md"), []byte(in.Description), 0600); err != nil {
 		return err
 	}
+	if len(in.Environment) > 0 {
+		if err := os.WriteFile(filepath.Join(dir, "environment.json"), in.Environment, 0600); err != nil {
+			return err
+		}
+	}
 	if len(in.Manifest) > 0 {
 		if err := os.WriteFile(filepath.Join(dir, "manifest.json"), in.Manifest, 0600); err != nil {
+			return err
+		}
+	}
+	if len(in.Provenance) > 0 {
+		raw, err := json.MarshalIndent(in.Provenance, "", "  ")
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(dir, "provenance.json"), raw, 0600); err != nil {
 			return err
 		}
 	}
@@ -168,22 +337,58 @@ func materialize(dir string, in Input) error {
 	for i, text := range in.Hints {
 		hints[fmt.Sprintf("%03d.md", i+1)] = []byte(text)
 	}
-	for group, files := range map[string]map[string][]byte{"attachments": in.Attachments, "images": in.Images, "hints": hints} {
+	for _, group := range []string{"attachments", "images", "hints"} {
 		target := filepath.Join(dir, group)
 		if err := os.Mkdir(target, 0700); err != nil {
 			return err
 		}
-		used := map[string]bool{}
-		for name, data := range files {
-			key := strings.ToLower(name)
-			if !validLeaf(name) || used[key] {
-				return fmt.Errorf("invalid or duplicate %s filename %q", group, name)
+		if group == "hints" {
+			for name, data := range hints {
+				if err := os.WriteFile(filepath.Join(target, name), data, 0600); err != nil {
+					return err
+				}
 			}
-			used[key] = true
-			if err := os.WriteFile(filepath.Join(target, name), data, 0600); err != nil {
+			continue
+		}
+		image := group == "images"
+		for _, f := range files {
+			if f.Image != image {
+				continue
+			}
+			dst := filepath.Join(target, f.Name)
+			if f.data != nil {
+				err := os.WriteFile(dst, f.data, 0600)
+				if err != nil {
+					return err
+				}
+				continue
+			}
+			if err := copyOrLink(linkRoot, f.Path, dst); err != nil {
 				return err
 			}
 		}
+	}
+	records := make([]snapshotFileRecord, 0, len(files))
+	for _, f := range files {
+		group := "attachments"
+		if f.Image {
+			group = "images"
+		}
+		st, err := os.Stat(filepath.Join(dir, group, f.Name))
+		if err != nil {
+			return err
+		}
+		records = append(records, snapshotFileRecord{
+			FileRef:   FileRef{Name: f.Name, Size: f.Size, SHA256: f.SHA256, Image: f.Image},
+			ModTimeNS: st.ModTime().UnixNano(),
+		})
+	}
+	rawRecords, err := json.MarshalIndent(records, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".ctfagent-files.json"), rawRecords, 0600); err != nil {
+		return err
 	}
 	return nil
 }
@@ -216,7 +421,16 @@ func (p *Project) Import(in Input) (Challenge, bool, error) {
 	if in.Name == "" {
 		return c, false, errors.New("missing challenge name")
 	}
-	digest, err := snapshotDigest(in)
+	if c.ID != "" && isPlatformInput(in) && !in.SupplementsApplied {
+		if err = p.applyStoredSupplements(c, &in); err != nil {
+			return c, false, err
+		}
+	}
+	files, err := normalizeInputFiles(in)
+	if err != nil {
+		return c, false, err
+	}
+	digest, err := snapshotDigest(in, files)
 	if err != nil {
 		return c, false, err
 	}
@@ -228,7 +442,7 @@ func (p *Project) Import(in Input) (Challenge, bool, error) {
 		return c, false, err
 	}
 	defer os.RemoveAll(stage)
-	if err = materialize(stage, in); err != nil {
+	if err = materialize(stage, in, files, p.Dir); err != nil {
 		return c, false, err
 	}
 	for _, name := range []string{"conversation", "session"} {
@@ -319,7 +533,7 @@ func (p *Project) Input(id string) (Input, error) {
 	if err != nil {
 		return Input{}, err
 	}
-	in := Input{ID: id, Name: c.Name, Category: c.Category, Source: c.Source, ExternalID: c.ExternalID, Attachments: map[string][]byte{}, Images: map[string][]byte{}}
+	in := Input{ID: id, Name: c.Name, Category: c.Category, Source: c.Source, ExternalID: c.ExternalID}
 	root, err := os.OpenRoot(c.SourceDir)
 	if err != nil {
 		return Input{}, err
@@ -335,6 +549,34 @@ func (p *Project) Input(id string) (Input, error) {
 	} else if !errors.Is(e, fs.ErrNotExist) {
 		return Input{}, e
 	}
+	if raw, e := root.ReadFile("environment.json"); e == nil {
+		in.Environment = raw
+	} else if !errors.Is(e, fs.ErrNotExist) {
+		return Input{}, e
+	}
+	if raw, e := root.ReadFile("provenance.json"); e == nil {
+		if err := json.Unmarshal(raw, &in.Provenance); err != nil {
+			return Input{}, errors.New("invalid material provenance")
+		}
+	} else if !errors.Is(e, fs.ErrNotExist) {
+		return Input{}, e
+	}
+	recordMap := map[string]snapshotFileRecord{}
+	raw, err := root.ReadFile(".ctfagent-files.json")
+	if err != nil {
+		return Input{}, err
+	}
+	var records []snapshotFileRecord
+	if err := json.Unmarshal(raw, &records); err != nil {
+		return Input{}, errors.New("invalid source file index")
+	}
+	for _, record := range records {
+		key := fmt.Sprintf("%t:%s", record.Image, strings.ToLower(record.Name))
+		if _, exists := recordMap[key]; exists || !validLeaf(record.Name) {
+			return Input{}, errors.New("invalid duplicate source file index")
+		}
+		recordMap[key] = record
+	}
 	for _, group := range []string{"attachments", "images", "hints"} {
 		entries, err := fs.ReadDir(root.FS(), group)
 		if err != nil {
@@ -347,16 +589,32 @@ func (p *Project) Input(id string) (Input, error) {
 			if !e.Type().IsRegular() {
 				return Input{}, errors.New("unexpected material in source")
 			}
-			b, err = root.ReadFile(filepath.Join(group, e.Name()))
-			if err != nil {
-				return Input{}, err
-			}
 			switch group {
-			case "attachments":
-				in.Attachments[e.Name()] = b
-			case "images":
-				in.Images[e.Name()] = b
+			case "attachments", "images":
+				image := group == "images"
+				abs := filepath.Join(c.SourceDir, group, e.Name())
+				info, err := e.Info()
+				if err != nil {
+					return Input{}, err
+				}
+				key := fmt.Sprintf("%t:%s", image, strings.ToLower(e.Name()))
+				record, ok := recordMap[key]
+				if !ok {
+					return Input{}, errors.New("unexpected material in source")
+				}
+				sum := record.SHA256
+				if record.Size != info.Size() || record.ModTimeNS != info.ModTime().UnixNano() {
+					sum, err = fileSHA256(abs)
+					if err != nil {
+						return Input{}, err
+					}
+				}
+				in.Files = append(in.Files, FileRef{Name: e.Name(), Size: info.Size(), SHA256: sum, Image: image, Path: abs})
 			case "hints":
+				b, err = root.ReadFile(filepath.Join(group, e.Name()))
+				if err != nil {
+					return Input{}, err
+				}
 				index, err := strconv.Atoi(strings.TrimSuffix(e.Name(), ".md"))
 				if err != nil || index <= 0 || index > len(entries) || fmt.Sprintf("%03d.md", index) != e.Name() {
 					return Input{}, errors.New("invalid hint index")
@@ -365,7 +623,12 @@ func (p *Project) Input(id string) (Input, error) {
 			}
 		}
 	}
-	if actual, err := snapshotDigest(in); err != nil || actual != digest {
+	files, err := normalizeInputFiles(in)
+	if err != nil {
+		return Input{}, err
+	}
+	actual, err := snapshotDigest(in, files)
+	if err != nil || actual != digest {
 		return Input{}, errors.New("source snapshot has changed outside the importer")
 	}
 	return in, nil

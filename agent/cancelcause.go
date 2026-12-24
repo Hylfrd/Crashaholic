@@ -23,7 +23,6 @@ var (
 	AbortPausedByUser      = cause("paused_by_user", "用户暂停了项目", "项目已暂停，当前题目会话停止执行，历史和已保存的文件保留。")
 	AbortChatStoppedByUser = cause("chat_stopped_by_user", "用户停止了本轮对话", "用户停止了当前会话，可以在保留历史的情况下继续发送消息。")
 	AbortShutdown          = cause("shutdown", "项目已关闭", "项目已关闭，正在执行的轮次标记为中断，重开时不会自动重放。")
-	AbortRunHardTimeout    = cause("run_hard_timeout", "会话超时", "本轮运行超过了角色设置中的时间上限。")
 )
 
 // AbortReason resolves the named cause attached to a cancelled run context.

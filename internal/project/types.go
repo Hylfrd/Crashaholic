@@ -26,16 +26,46 @@ type Project struct {
 }
 
 type Input struct {
-	Manifest    json.RawMessage   `json:"manifest,omitempty"`
-	ID          string            `json:"id,omitempty"`
-	Name        string            `json:"name"`
-	ExternalID  string            `json:"external_id,omitempty"`
-	Source      string            `json:"source,omitempty"`
-	Category    string            `json:"category,omitempty"`
-	Description string            `json:"description"`
+	Manifest    json.RawMessage `json:"manifest,omitempty"`
+	Environment json.RawMessage `json:"environment,omitempty"`
+	ID          string          `json:"id,omitempty"`
+	Name        string          `json:"name"`
+	ExternalID  string          `json:"external_id,omitempty"`
+	Source      string          `json:"source,omitempty"`
+	Category    string          `json:"category,omitempty"`
+	Description string          `json:"description"`
+	// Files is the streaming path. Path is an absolute source file while the
+	// input is being imported, and an absolute snapshot file after Input reads
+	// it back. File bytes never live in Input or the snapshot digest.
+	Files []FileRef `json:"-"`
+	// Attachments and Images hold inline data from a platform response.
 	Attachments map[string][]byte `json:"attachments,omitempty"`
 	Images      map[string][]byte `json:"images,omitempty"`
 	Hints       []string          `json:"hints,omitempty"`
+	// Provenance identifies local material added on top of immutable platform
+	// originals. It is empty when no local layer was applied.
+	Provenance []MaterialSource `json:"provenance,omitempty"`
+	// SupplementsApplied prevents a platform refresh from applying local
+	// supplement layers twice. It is an internal import flag, not material.
+	SupplementsApplied bool `json:"-"`
+}
+
+type FileRef struct {
+	Name   string `json:"name"`
+	Size   int64  `json:"size"`
+	SHA256 string `json:"sha256"`
+	Image  bool   `json:"image,omitempty"`
+	Path   string `json:"-"`
+}
+
+type MaterialSource struct {
+	Layer        string `json:"layer"`
+	Name         string `json:"name"`
+	OriginalName string `json:"original_name,omitempty"`
+	SupplementID string `json:"supplement_id,omitempty"`
+	Size         int64  `json:"size,omitempty"`
+	SHA256       string `json:"sha256,omitempty"`
+	Image        bool   `json:"image,omitempty"`
 }
 
 type Challenge struct {

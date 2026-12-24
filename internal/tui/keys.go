@@ -37,7 +37,7 @@ func terminalKey(e *tcell.EventKey) *tcell.EventKey {
 	case tcell.KeyF63, tcell.KeyF64:
 		return tcell.NewEventKey(tcell.KeyEnter, '\r', tcell.ModCtrl)
 	case tcell.KeyLF:
-		// Legacy Windows Terminal sends CR for Enter, LF for Ctrl+Enter.
+		// Windows Terminal can send CR for Enter, LF for Ctrl+Enter.
 		// LF cannot be distinguished from Ctrl+J on that wire.
 		if os.Getenv("WT_SESSION") != "" || os.Getenv("WSL_INTEROP") != "" || os.Getenv("WSL_DISTRO_NAME") != "" {
 			return tcell.NewEventKey(tcell.KeyEnter, '\r', tcell.ModCtrl)

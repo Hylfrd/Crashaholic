@@ -26,11 +26,6 @@ func (r *Runtime) Import(in project.Input) (project.Challenge, bool, error) {
 	if err != nil {
 		return c, false, err
 	}
-	if len(in.Manifest) > 0 {
-		if _, err = r.P.DB.Exec("DELETE FROM material_drafts WHERE server=? AND external_id=?", in.Source, in.ExternalID); err != nil {
-			return c, changed, err
-		}
-	}
 	err = r.intake(c)
 	return c, changed, err
 }
@@ -60,6 +55,7 @@ func (r *Runtime) intake(c project.Challenge) error {
 	}
 	// A recovered publication may have lost files before its first intake.
 	// Verify the whole snapshot before creating the first reader.
+	hasEnvironment := false
 	if c.ExternalID != "" {
 		in, e := r.P.Input(c.ID)
 		if e == nil {
@@ -70,6 +66,7 @@ func (r *Runtime) intake(c project.Challenge) error {
 			_, e = r.P.DB.Exec("UPDATE challenge_control SET reason='needs_human',detail='原件校验失败' WHERE challenge_id=? AND reason=''", c.ID)
 			return e
 		}
+		hasEnvironment = len(in.Environment) > 0
 	}
 	sessions, err := r.P.Sessions(c.ID)
 	if err != nil {
@@ -89,6 +86,9 @@ func (r *Runtime) intake(c project.Challenge) error {
 		}
 	}
 	msg := fmt.Sprintf("题目 %s (%s) 已收到第 %d 版材料。请盘点 source，按需求分派。", c.Name, c.Category, c.Version)
+	if hasEnvironment {
+		msg += " 当前版本 source/environment.json 含平台提供的环境连接信息，请读取并交给对应解题会话。"
+	}
 	if c.Version > 1 {
 		// A version change never replays old queued assignments or reports.
 		if _, err = r.P.DB.Exec(`UPDATE challenge_control SET reason='',detail='' WHERE challenge_id=? AND reason IN ('complete','needs_human') AND NOT EXISTS(SELECT 1 FROM current_flags WHERE challenge_id=? AND status='ACCEPTED')`, c.ID, c.ID); err != nil {
