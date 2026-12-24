@@ -122,7 +122,7 @@ func state(s string) (string, tcell.Color) {
 	case "running":
 		return "运行中", mint
 	case "completed":
-		return "已完成", green
+		return "本轮完成", dim
 	case "queued":
 		return "队列中", gold
 	case "delivered":
@@ -130,7 +130,7 @@ func state(s string) (string, tcell.Color) {
 	case "failed":
 		return "失败", red
 	case "blocked":
-		return "待补充", gold
+		return "受阻", gold
 	case "waiting":
 		return "等回报", dim
 	case "unpublished":

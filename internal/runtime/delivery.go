@@ -15,7 +15,7 @@ import (
 func (r *Runtime) Inbox(after int64) ([]project.Event, error) {
 	rows, err := r.P.DB.Query(`SELECT id,created_ms,kind,challenge_id,session_id,detail
  FROM events WHERE id>? AND (kind GLOB 'flag_*' OR kind IN
- ('writeup_ready','mcp_error','delivery_error','challenge_needs_human','challenge_timeout','challenge_stopped','report_result'))
+ ('writeup_ready','mcp_error','delivery_error','challenge_needs_human','member_report','challenge_timeout','challenge_stopped','report_result'))
  ORDER BY id LIMIT 200`, after)
 	if err != nil {
 		return nil, err
@@ -46,6 +46,7 @@ type SessionState struct {
 	ConfirmedID  string `json:"confirmed_id,omitempty"`
 	PendingScope string `json:"pending_scope,omitempty"`
 	ProposalID   string `json:"proposal_id,omitempty"`
+	finishedMS   int64
 }
 
 // A short, explicitly shared title survives later turns. Never expose the
@@ -65,7 +66,7 @@ func initialScope(message string) string {
 }
 
 func (r *Runtime) team(id string) ([]SessionState, error) {
-	rows, err := r.P.DB.Query(`SELECT s.id,role,coalesce(parent_id,''),s.version,coalesce(t.status,'idle'),substr(coalesce(t.result,''),1,2000),
+	rows, err := r.P.DB.Query(`SELECT s.id,role,coalesce(parent_id,''),s.version,coalesce(t.status,'idle'),coalesce(t.finished_ms,0),substr(coalesce(t.result,''),1,2000),
  (SELECT count(*) FROM turns WHERE session_id=s.id AND status='queued'),
  coalesce(substr(a.message,1,512),''),
  coalesce(confirmed.scope,''),coalesce(confirmed.id,''),coalesce(proposal.scope,''),coalesce(proposal.id,'')
@@ -83,7 +84,7 @@ func (r *Runtime) team(id string) ([]SessionState, error) {
 	for rows.Next() {
 		var st SessionState
 		var assignment string
-		if err = rows.Scan(&st.ID, &st.Role, &st.Parent, &st.Version, &st.State, &st.Result, &st.Pending, &assignment, &st.CurrentScope, &st.ConfirmedID, &st.PendingScope, &st.ProposalID); err != nil {
+		if err = rows.Scan(&st.ID, &st.Role, &st.Parent, &st.Version, &st.State, &st.finishedMS, &st.Result, &st.Pending, &assignment, &st.CurrentScope, &st.ConfirmedID, &st.PendingScope, &st.ProposalID); err != nil {
 			return nil, err
 		}
 		st.InitialScope = initialScope(assignment)
@@ -115,9 +116,6 @@ func (r *Runtime) team(id string) ([]SessionState, error) {
 		if st.Role == "triage" || st.Role == "command" {
 			st.SolverLimit = control.Solvers
 		}
-		if st.State == "cancelled" && control.Reason == "needs_human" {
-			st.State = "blocked"
-		}
 		if st.State != "queued" {
 			continue
 		}
@@ -134,7 +132,7 @@ func (r *Runtime) team(id string) ([]SessionState, error) {
 			st.State = "wp_disabled"
 		case st.Role != "writeup" && control.Verdict == "ACCEPTED":
 			st.State = "complete"
-		case st.Role != "writeup" && control.waiting() && control.Verdict != "DELIVERED":
+		case st.Role != "writeup" && control.waiting():
 			st.State = "waiting_verdict"
 		}
 	}
@@ -209,7 +207,7 @@ func (r *Runtime) conversationState(c project.Challenge, opts Options) (map[stri
 	if state.Verdict == "REJECTED" {
 		wp = "invalidated"
 	}
-	item := map[string]any{"control": state, "challenge": c, "sessions": team, "writeup": path, "writeup_state": wp, "model_calls": calls}
+	item := map[string]any{"control": state, "task_state": state.taskState(c.Version, team), "challenge": c, "sessions": team, "writeup": path, "writeup_state": wp, "model_calls": calls}
 	if writerID != "" {
 		item["writeup_session"] = writerID
 		item["writeup_last_attempt"] = attempt
@@ -242,8 +240,11 @@ func (r *Runtime) Delegate(id, role, msg string) (project.Session, error) {
 	if e != nil {
 		return child, e
 	}
-	if r.paused || state.Paused || state.Reason != "" || state.waiting() {
-		return child, errors.New("challenge is not active")
+	if r.paused {
+		return child, errors.New("项目已暂停")
+	}
+	if !state.allows(role) {
+		return child, state.unavailable()
 	}
 	c, e := r.P.Challenge(parent.ChallengeID)
 	if e != nil {
@@ -293,8 +294,11 @@ func (r *Runtime) Report(sid, value string) (project.Flag, bool, error) {
 	if e != nil {
 		return project.Flag{}, false, e
 	}
-	if r.paused || state.Paused || (state.Reason != "" && state.Reason != "complete") {
-		return project.Flag{}, false, errors.New("challenge not active")
+	if r.paused {
+		return project.Flag{}, false, errors.New("项目已暂停")
+	}
+	if state.Paused || (state.Reason != "" && state.Reason != "complete") {
+		return project.Flag{}, false, state.unavailable()
 	}
 	f, newFlag, e := r.P.ReportFlag(sid, value)
 	if e != nil {

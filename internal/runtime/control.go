@@ -35,6 +35,67 @@ func (r *Runtime) control(id string) (ChallengeControl, error) {
 
 func (c ChallengeControl) waiting() bool { return c.Verdict != "" && c.Verdict != "REJECTED" }
 
+// Task state is a snapshot, not a second run switch. A completed turn only
+// closes that member's work; the verdict owns completion of the task.
+func (c ChallengeControl) taskState(version int, team []SessionState) string {
+	switch {
+	case c.Verdict == "ACCEPTED":
+		return "complete"
+	case c.Reason == "stopped":
+		return "cancelled"
+	case c.Paused:
+		return "paused"
+	case c.Reason == "needs_human":
+		return "blocked"
+	case c.waiting():
+		return "waiting_verdict"
+	}
+	var last SessionState
+	var queued string
+	for _, s := range team {
+		if s.Role == "writeup" || s.Version != version {
+			continue
+		}
+		if s.State == "running" {
+			return "running"
+		}
+		if s.Pending > 0 {
+			queued = "queued"
+			if s.State == "paused" || s.State == "outside_window" {
+				queued = s.State
+			}
+		}
+		if s.finishedMS > last.finishedMS {
+			last = s
+		}
+	}
+	if queued != "" {
+		return queued
+	}
+	switch last.State {
+	case "blocked", "failed", "interrupted", "stalled", "timed_out", "waiting":
+		return last.State
+	}
+	return "idle"
+}
+
+func (c ChallengeControl) unavailable() error {
+	switch {
+	case c.Verdict == "ACCEPTED" || c.Reason == "complete":
+		return errors.New("本题已通过")
+	case c.Reason == "stopped":
+		return errors.New("本题已终止")
+	case c.Paused:
+		return errors.New("本题已暂停")
+	case c.Reason != "":
+		return fmt.Errorf("本题受阻：%s", c.Reason)
+	case c.waiting():
+		return fmt.Errorf("等待候选判定（%s），当前操作未执行", c.Verdict)
+	default:
+		return errors.New("当前角色尚未满足执行条件")
+	}
+}
+
 func (c ChallengeControl) allows(role string) bool {
 	if c.Paused {
 		return false
@@ -105,7 +166,7 @@ func (r *Runtime) ControlChallenge(id, action, detail string) error {
  SELECT 1 FROM turns t JOIN sessions s ON s.id=t.session_id
  WHERE s.challenge_id=? AND s.role!='writeup' AND t.status IN ('queued','running')
 ), coalesce((
- SELECT t.status IN ('interrupted','failed','timed_out','stalled')
+ SELECT t.status IN ('blocked','interrupted','failed','timed_out','stalled')
  FROM turns t JOIN sessions s ON s.id=t.session_id JOIN challenges c ON c.id=s.challenge_id
  WHERE c.id=? AND s.version=c.version AND s.role!='writeup'
  ORDER BY t.finished_ms DESC,t.id DESC LIMIT 1),0)`, id, id).Scan(&idle, &interrupted)

@@ -71,7 +71,7 @@ type TurnEnd struct {
 	Status, Result     string
 	Event, Summary     string
 	Recipient, Message string
-	HoldIfIdle         bool
+	NotifyIfIdle       bool
 	Progress           string
 }
 
@@ -98,19 +98,16 @@ func (p *Project) FinishTurn(s Session, id int64, end TurnEnd) error {
 	if err = emit(tx, end.Status, s.ChallengeID, s.ID, end.Result); err != nil {
 		return err
 	}
-	if end.HoldIfIdle {
-		res, err = tx.Exec(`UPDATE challenge_control SET reason='needs_human',detail=?
- WHERE challenge_id=? AND reason='' AND NOT EXISTS(
+	if end.NotifyIfIdle {
+		// A member's assessment is a report, not a change to user controls.
+		var busy bool
+		err = tx.QueryRow(`SELECT EXISTS(
  SELECT 1 FROM turns t JOIN sessions s ON s.id=t.session_id
- WHERE s.challenge_id=? AND s.version=? AND t.status IN ('running','queued'))`, end.Summary, s.ChallengeID, s.ChallengeID, s.Version)
+ WHERE s.challenge_id=? AND s.version=? AND t.status IN ('running','queued'))`, s.ChallengeID, s.Version).Scan(&busy)
 		if err != nil {
 			return err
 		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return err
-		}
-		if n == 0 {
+		if busy {
 			end.Event, end.Recipient, end.Progress = "child_result", "", ""
 		}
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
@@ -34,14 +35,32 @@ func retryDelay(attempt int) time.Duration {
 	return seconds[attempt-1]*time.Second + time.Duration(time.Now().UnixNano()%int64(500*time.Millisecond))
 }
 
-func (r *Runtime) runAttempts(ctx context.Context, s project.Session, preview *livePreview, run func(int) (string, error)) (string, error, bool) {
+func (r *Runtime) runAttempts(ctx context.Context, s project.Session, cfg agent.Config, preview *livePreview, run func(context.Context, int) (string, error)) (string, error, bool) {
+	observer := r.tokenObserver(s, cfg, preview.id)
+	record := observer.Finished
+	var recovered, modelFailed atomic.Bool
+	observer.Finished = func(result agent.ModelRequestResult) {
+		if result.Status == "completed" {
+			recovered.Store(true)
+		}
+		modelFailed.Store(result.Status != "completed")
+		record(result)
+	}
+	ctx = agent.WithModelObserver(ctx, observer)
 	for attempt := 0; ; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return "", err, false
 		}
-		result, err := run(attempt)
+		recovered.Store(false)
+		modelFailed.Store(false)
+		result, err := run(ctx, attempt)
 		if ctx.Err() != nil || !shouldRetryRun(err) {
 			return result, err, false
+		}
+		// A new failed request after a valid response starts a new streak.
+		// A successful model call followed by a local error still consumes a retry.
+		if recovered.Load() && modelFailed.Load() {
+			attempt = 0
 		}
 		if attempt == maxRunRetries {
 			return "", fmt.Errorf("已自动重试 %d 次仍失败：%w", maxRunRetries, err), true

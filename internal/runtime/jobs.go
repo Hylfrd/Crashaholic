@@ -133,7 +133,7 @@ func (r *Runtime) launch(call context.Context, s project.Session, shell, command
 			return nil, e
 		}
 		if !state.allows(s.Role) {
-			return nil, errors.New("challenge not active")
+			return nil, state.unavailable()
 		}
 	}
 	turn, ok := r.active[s.ID]

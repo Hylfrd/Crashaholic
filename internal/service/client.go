@@ -156,15 +156,17 @@ func (p ProjectState) State() string {
 		return "不可用"
 	case o.Paused:
 		return "已暂停"
-	case p.Mode == "manual":
-		return "运行中"
-	case o.Server == "" || o.Start <= 0 || o.End <= o.Start:
+	case p.Mode == "auto" && (o.Server == "" || o.Start <= 0 || o.End <= o.Start):
 		return "待配置"
-	case o.End > 0 && time.Now().UnixMilli() >= o.End:
+	case p.Mode == "auto" && time.Now().UnixMilli() >= o.End:
 		return "已结束"
 	case !o.InWindow(p.Mode):
 		return "待开始"
-	default:
+	case p.Running > 0:
 		return "运行中"
+	case p.Queued > 0:
+		return "等待中"
+	default:
+		return "空闲"
 	}
 }

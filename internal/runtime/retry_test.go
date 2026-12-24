@@ -3,6 +3,9 @@ package runtime
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -105,6 +108,38 @@ func TestTransientFailureExhaustionFailsAndNotifiesParent(t *testing.T) {
 	}
 	if status != "failed" || !strings.Contains(result, "已自动重试 5 次仍失败") {
 		t.Fatalf("status=%q result=%q", status, result)
+	}
+}
+
+func TestRetryAfterSuccessfulModelRequest(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		switch calls.Add(1) {
+		case 3, 5:
+			fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`)
+		default:
+			http.Error(w, "fixture unavailable", http.StatusServiceUnavailable)
+		}
+	}))
+	defer server.Close()
+	r := retryFixture(t, func(ctx context.Context, _ agent.Config, turn agent.LocalTurn) (string, error) {
+		cfg := agent.ConfigFrom("openai", "fixture", server.URL+"/v1", "fixture", "")
+		cfg.Stream = false
+		result, err := agent.RunLocal(ctx, cfg, turn)
+		if err == nil && calls.Load() == 3 {
+			return agent.RunLocal(ctx, cfg, turn)
+		}
+		return result, err
+	})
+	if _, err := r.Send("main", "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	waitTurnStatus(t, r, r.P.Info.MainID, "completed")
+	var counts string
+	err := r.P.DB.QueryRow(`SELECT group_concat(json_extract(detail,'$.attempt') ORDER BY id)
+ FROM events WHERE kind='turn_retry'`).Scan(&counts)
+	if err != nil || calls.Load() != 5 || counts != "1,2,1" {
+		t.Fatalf("requests=%d retries=%q err=%v", calls.Load(), counts, err)
 	}
 }
 

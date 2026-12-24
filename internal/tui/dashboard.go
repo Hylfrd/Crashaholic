@@ -78,13 +78,17 @@ func reportState(t topic) (string, tcell.Color) {
 	return state(t.Writeup)
 }
 func stage(t topic) (string, tcell.Color) {
-	if t.Flag != "" {
+	switch t.TaskState {
+	case "complete", "waiting_verdict":
 		f, c := flagState(t)
 		if !t.NoReport && t.Writeup != "" && t.Writeup != "not_started" {
 			wp, _ := reportState(t)
 			f += "   WP " + wp
 		}
 		return "Flag " + f, c
+	case "running", "idle", "":
+	default:
+		return state(t.TaskState)
 	}
 	running, solvers := "", 0
 	for _, s := range t.Sessions {
@@ -104,7 +108,7 @@ func stage(t topic) (string, tcell.Color) {
 	if len(t.Sessions) == 0 {
 		return "等待分配", dim
 	}
-	return state(t.Sessions[focus(t)].State)
+	return state(t.TaskState)
 }
 func focus(t topic) int {
 	for _, status := range []string{"running", "queued", "paused", "blocked", "failed"} {

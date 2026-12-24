@@ -62,8 +62,11 @@ func (r *Runtime) checkAssignment(s project.Session) error {
 	if err != nil {
 		return err
 	}
-	if ch.Version != s.Version || r.paused || !c.allows("solver") {
-		return errors.New("材料已变化或当前题目不可改派")
+	if ch.Version != s.Version || r.paused {
+		return errors.New("材料已变化或项目已暂停")
+	}
+	if !c.allows("solver") {
+		return c.unavailable()
 	}
 	return nil
 }

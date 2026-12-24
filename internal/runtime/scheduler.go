@@ -5,8 +5,6 @@ import (
 	"errors"
 	"strings"
 	"time"
-
-	"github.com/Autumn-27/artex/agent"
 )
 
 func (r *Runtime) loop() {
@@ -120,7 +118,6 @@ func (r *Runtime) dispatch() error {
 			r.mainEvent("needs_model", s, err.Error())
 			continue
 		}
-		ctx := agent.WithModelObserver(r.ctx, r.tokenObserver(s, cfg, q.id))
 		started := time.Now().UnixMilli()
 		claimed, err := r.P.StartTurn(s, q.id, started)
 		if err != nil {
@@ -129,7 +126,7 @@ func (r *Runtime) dispatch() error {
 		if !claimed {
 			continue
 		}
-		ctx, cancel := context.WithCancelCause(ctx)
+		ctx, cancel := context.WithCancelCause(r.ctx)
 		q.preview = &livePreview{id: q.id, started: started}
 		r.active[s.ID] = runningTurn{session: s, cancel: cancel, profile: q.profile, preview: q.preview}
 		r.wg.Add(1)

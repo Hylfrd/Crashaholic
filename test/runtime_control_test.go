@@ -125,6 +125,14 @@ func TestRejectedCandidateCreatesCommandOnce(t *testing.T) {
 	receiveTurn(t, starts)
 	f, _, e := r.Report(s.ID, "example")
 	check(t, e)
+	snapshot, e := r.Status()
+	check(t, e)
+	if got := snapshot["challenges"].([]map[string]any)[0]["task_state"]; got != "waiting_verdict" {
+		t.Fatalf("pending candidate reported as %v", got)
+	}
+	if _, err := r.Delegate(triage.ID, "solver", "review"); err == nil || !strings.Contains(err.Error(), "等待候选判定") {
+		t.Fatalf("expected a verdict hold, got %v", err)
+	}
 	check(t, r.P.SetFlagStatus(f.ID, "REJECTED", "test"))
 	got := map[string]bool{}
 	for len(got) < 2 {
@@ -144,7 +152,7 @@ func TestRejectedCandidateCreatesCommandOnce(t *testing.T) {
 	}
 }
 
-func TestHumanIntervention(t *testing.T) {
+func TestBlockedReportDoesNotPauseTask(t *testing.T) {
 	starts := make(chan agent.LocalTurn, 10)
 	r := fixtureRuntime(t, func(ctx context.Context, _ agent.Config, v agent.LocalTurn) (string, error) {
 		starts <- v
@@ -161,8 +169,10 @@ func TestHumanIntervention(t *testing.T) {
 	}
 	status, e := r.Status()
 	check(t, e)
-	if status["challenges"].([]map[string]any)[0]["control"].(rt.ChallengeControl).Reason != "needs_human" {
-		t.Fatal("missing reason")
+	item := status["challenges"].([]map[string]any)[0]
+	ctrl := item["control"].(rt.ChallengeControl)
+	if ctrl.Reason != "" || ctrl.Paused || item["task_state"] != "blocked" || item["sessions"].([]rt.SessionState)[0].State != "blocked" {
+		t.Fatalf("turn assessment changed task controls: %+v", item)
 	}
 	check(t, r.ControlChallenge(c.ID, "resume", "new input"))
 	if receiveTurn(t, starts).ID != triage.ID {

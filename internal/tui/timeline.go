@@ -170,6 +170,9 @@ func (c *markdownCache) toolRows(group []line, width int, expanded bool, fold ma
 		id := l.tool.id
 		c.nodes = append(c.nodes, foldNode{key: id, row: len(c.rows)})
 		status, color := state(l.tool.state)
+		if l.tool.state == "completed" {
+			status, color = "已完成", green
+		}
 		icon := "›"
 		if fold[id] {
 			icon = "⌄"

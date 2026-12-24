@@ -6,8 +6,7 @@ import (
 	"github.com/Autumn-27/artex/internal/project"
 )
 
-// The actor owns routing; the store owns the commit. A blocked child never
-// puts siblings on hold. Only an idle root can request human intervention.
+// Reports end a turn, never the task. Only an idle root notifies Main of a blocker.
 func (r *Runtime) routeOutcome(s project.Session, q pendingTurn, end *project.TurnEnd) error {
 	status := end.Status
 	if s.Role == "main" || r.ctx.Err() != nil || status == "cancelled" || status == "interrupted" || status == "waiting" || status == "paused" {
@@ -42,10 +41,10 @@ func (r *Runtime) routeOutcome(s project.Session, q pendingTurn, end *project.Tu
 	}
 	switch status {
 	case "blocked":
-		end.HoldIfIdle = true
-		end.Progress = progressText(c.Name + " · 已暂停，等待补充信息")
-		end.Event = "challenge_needs_human"
-		end.Message = end.Summary + "\n请向用户说明原因和恢复条件。"
+		end.NotifyIfIdle = true
+		end.Progress = progressText(c.Name + " · 本轮受阻")
+		end.Event = "member_report"
+		end.Message = end.Summary + "\n这是成员报告的障碍，不代表任务已完成或已暂停。请区分已核实的缺失条件和成员推测。"
 	case "failed", "timed_out", "stalled":
 		end.Progress = progressText(c.Name + " · 本轮未完成（" + status + "）")
 		end.Event = "member_report"

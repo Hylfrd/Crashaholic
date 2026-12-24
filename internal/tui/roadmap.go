@@ -64,11 +64,13 @@ func (a *app) roadmap(t topic, x, w int) {
 	// Stage rail. Each segment is independent: a flag can arrive before a solver stops.
 	stages := []string{"接收", "解题", "Flag", "WP"}
 	colors := []tcell.Color{green, dim, dim, dim}
-	if len(t.Sessions) > 0 {
+	if t.TaskState == "running" {
 		colors[1] = mint
 	}
-	if t.Flag != "" {
+	if t.FlagStatus == "ACCEPTED" {
 		colors[1] = green
+	} else if t.TaskState == "blocked" || t.TaskState == "waiting_verdict" {
+		colors[1] = gold
 	}
 	_, colors[2] = flagState(t)
 	_, colors[3] = reportState(t)

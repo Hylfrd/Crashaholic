@@ -82,7 +82,7 @@ func (r *Runtime) execute(ctx context.Context, s project.Session, cfg agent.Conf
 				Emit:              emit,
 			}
 		}
-		result, err, retryExhausted = r.runAttempts(ctx, s, q.preview, func(retry int) (string, error) {
+		result, err, retryExhausted = r.runAttempts(ctx, s, cfg, q.preview, func(ctx context.Context, retry int) (string, error) {
 			q.handoff = ""
 			return r.runTurn(ctx, cfg, makeTurn(retry), s, q.key, q.profile)
 		})

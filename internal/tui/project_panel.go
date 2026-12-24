@@ -57,23 +57,6 @@ func (a *app) openProjectPanel() {
 
 const localClock = "2006-01-02 15:04"
 
-func matchPhase(o runtime.Options, mode string) string {
-	now := time.Now().UnixMilli()
-	switch {
-	case o.Paused:
-		return "已暂停"
-	case mode == "auto" && (o.Server == "" || o.Start <= 0 || o.End <= o.Start):
-		return "待配置"
-	case mode == "auto" && now >= o.End:
-		return "已结束"
-	case mode == "auto" && o.Start > now:
-		return "待开始"
-	case mode == "auto":
-		return "比赛中"
-	}
-	return "运行中"
-}
-
 func (a *app) projectSummary(x, bottom int) {
 	if bottom < 16 {
 		return
@@ -300,7 +283,7 @@ func (a *app) drawProjectPanel() {
 	now := time.Now().UnixMilli()
 	switch {
 	case a.board.Mode == "manual":
-		status = "运行中"
+		status = a.board.Phase
 	case (o.Start == 0) != (o.End == 0) || o.Start > 0 && o.End <= o.Start:
 		status = "赛程不完整"
 	case a.board.Mode == "auto" && o.Server == "":

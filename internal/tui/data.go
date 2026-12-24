@@ -23,6 +23,7 @@ type topic struct {
 	Tokens                                        int64
 	SolverLimit                                   int
 	ID, Name, Category, Flag, FlagStatus, Writeup string
+	TaskState                                     string
 	Calls                                         int64
 	Version                                       int
 	Parents, Results                              map[string]string
@@ -71,6 +72,7 @@ func (b *backend) snapshot() (board, error) {
 		Flags      []project.Flag
 		Challenges []struct {
 			Challenge        project.Challenge
+			TaskState        string `json:"task_state"`
 			Sessions         []runtime.SessionState
 			ModelCalls       int64  `json:"model_calls"`
 			WriteupState     string `json:"writeup_state"`
@@ -81,10 +83,15 @@ func (b *backend) snapshot() (board, error) {
 		return board{}, err
 	}
 	info, opts, usage := raw.Project, raw.Options, raw.Usage
-	view := board{Name: info.Name, Mode: info.Mode, Options: opts, Summary: raw.Summary, Paused: opts.Paused, Phase: matchPhase(opts, info.Mode)}
+	view := board{Name: info.Name, Mode: info.Mode, Options: opts, Summary: raw.Summary, Paused: opts.Paused}
+	phase := service.ProjectState{Info: info, Options: opts}
 	team := func(states []runtime.SessionState) []session {
 		out := make([]session, len(states))
 		for i, s := range states {
+			if s.State == "running" {
+				phase.Running++
+			}
+			phase.Queued += s.Pending
 			u := usage[s.ID]
 			if u.Role == "" && usage != nil {
 				u.Role = s.Role
@@ -144,13 +151,14 @@ func (b *backend) snapshot() (board, error) {
 			Version: c.Version, Parents: parents, Results: results, NoReport: !opts.Writeups,
 			ID: c.ID, Name: c.Name, Category: c.Category, Flag: f.Value, FlagStatus: f.Status,
 			Reviewable: reviewable, Unlinked: item.SubmissionStatus == "unlinked",
-			Calls: item.ModelCalls, Writeup: item.WriteupState,
+			Calls: item.ModelCalls, Writeup: item.WriteupState, TaskState: item.TaskState,
 			Sessions: team(states),
 		})
 	}
 	if view.Summary.Sessions == 0 && len(usage) > 0 {
 		view.Summary = runtime.SummarizeSessions(usage)
 	}
+	view.Phase = phase.State()
 	return view, nil
 }
 
@@ -288,7 +296,7 @@ func (b board) notice(l line) string {
 	}
 	kind := strings.TrimPrefix(l.Label, "会话")
 	if strings.Contains(header, "，状态 blocked，") {
-		kind = "回报（待补充）"
+		kind = "回报（受阻）"
 	}
 	return "来自 " + sender + " 的" + kind
 }
