@@ -225,6 +225,15 @@ func (c Config) SetContestToken(id, value string) (Config, error) {
 	return c.saveContest(id, srv, &value)
 }
 
+// DeleteContestCredential clears both manual tokens and OAuth grants bound to
+// a contest MCP id after its public server entry has been removed.
+func DeleteContestCredential(root, id string) error {
+	lock := grantLock(root, id)
+	lock.Lock()
+	defer lock.Unlock()
+	return DeleteCredential(root, contestKeyID(id))
+}
+
 func (c Config) OpenContest(ctx context.Context, id string) (*contest.Client, error) {
 	server, ok := c.Servers[id]
 	if !ok {

@@ -11,18 +11,21 @@ import (
 )
 
 type Options struct {
-	WebSearch bool   `json:"web_search"`
-	Zone      string `json:"timezone"`
-	Server    string `json:"server"`
-	Start     int64  `json:"start_ms"`
-	End       int64  `json:"end_ms"`
-	Writeups  bool   `json:"writeups"`
-	Paused    bool   `json:"paused"`
+	WebSearch    bool   `json:"web_search"`
+	Zone         string `json:"timezone"`
+	Server       string `json:"server"`
+	Start        int64  `json:"start_ms"`
+	End          int64  `json:"end_ms"`
+	Writeups     bool   `json:"writeups"`
+	GPTHelper    bool   `json:"gpt_helper"`
+	GeminiHelper bool   `json:"gemini_helper"`
+	Paused       bool   `json:"paused"`
+	ManualStart  bool   `json:"manual_start"`
 }
 
 func (r *Runtime) Options() (Options, error) {
 	var o Options
-	err := r.P.DB.QueryRow("SELECT server,start_ms,end_ms,writeups,paused,zone,web_search FROM options").Scan(&o.Server, &o.Start, &o.End, &o.Writeups, &o.Paused, &o.Zone, &o.WebSearch)
+	err := r.P.DB.QueryRow("SELECT server,start_ms,end_ms,writeups,paused,zone,web_search,manual_start,gpt_helper,gemini_helper FROM options").Scan(&o.Server, &o.Start, &o.End, &o.Writeups, &o.Paused, &o.Zone, &o.WebSearch, &o.ManualStart, &o.GPTHelper, &o.GeminiHelper)
 	return o, err
 }
 func (r *Runtime) Configure(server, start, end string, wp *bool) error {
@@ -118,19 +121,31 @@ func (r *Runtime) SaveOptions(before, after Options) error {
 			return errors.New("已有平台题号关联，不能切换提交服务")
 		}
 	}
-	after.Paused = current.Paused
-	// Changing a schedule or its source requires the user to arm it again.
-	if r.P.Info.Mode == "auto" && (after.Start != before.Start || after.End != before.End || after.Server != before.Server) {
-		after.Paused = true
+	if r.P.Info.Mode == "auto" {
+		// Editing the clock or platform returns the project to time-window
+		// control. Other edits preserve an active manual override.
+		if after.Start != before.Start || after.End != before.End || after.Server != before.Server {
+			after.Paused = after.Server == "" || after.Start <= 0 || after.End <= after.Start
+			after.ManualStart = false
+		} else {
+			after.Paused = current.Paused
+			after.ManualStart = current.ManualStart
+		}
+	} else {
+		after.Paused = current.Paused
+		after.ManualStart = false
 	}
-	_, err = r.P.DB.Exec("UPDATE options SET server=?,start_ms=?,end_ms=?,writeups=?,zone=?,paused=?,web_search=? WHERE id=1", after.Server, after.Start, after.End, after.Writeups, after.Zone, after.Paused, after.WebSearch)
+	_, err = r.P.DB.Exec("UPDATE options SET server=?,start_ms=?,end_ms=?,writeups=?,zone=?,paused=?,web_search=?,manual_start=?,gpt_helper=?,gemini_helper=? WHERE id=1", after.Server, after.Start, after.End, after.Writeups, after.Zone, after.Paused, after.WebSearch, after.ManualStart, after.GPTHelper, after.GeminiHelper)
 	if err != nil {
 		return err
 	}
 	if r.managed && after.Server != "" && before.Server != after.Server {
 		r.Config.Servers = servers
 	}
-	if after.Paused && !before.Paused {
+	if r.P.Info.Mode == "auto" {
+		r.hold = false
+		r.clearPendingSchedule()
+	} else if after.Paused && !before.Paused {
 		r.hold = true
 	}
 	r.paused = after.Paused
@@ -146,8 +161,22 @@ func (o Options) InWindow(mode string) bool {
 	if mode == "manual" {
 		return true
 	}
+	// An unscheduled automatic project can still be opened explicitly by the
+	// user. Manual start remains an override until the user closes it again.
+	if o.ManualStart && o.Unscheduled() {
+		return true
+	}
+	if o.Server == "" || o.Start <= 0 || o.End <= o.Start {
+		return false
+	}
 	now := time.Now().UnixMilli()
-	return o.Server != "" && o.Start > 0 && now >= o.Start && now < o.End
+	if now >= o.End {
+		return false
+	}
+	if o.ManualStart {
+		return true
+	}
+	return now >= o.Start
 }
 
 func (o Options) Unscheduled() bool { return o.Start == 0 && o.End == 0 }
@@ -162,6 +191,7 @@ func (r *Runtime) syncSchedule(o Options) {
 		} else {
 			r.endWindow()
 			r.stopJobs("", "")
+			r.stopIdleMCP("", "")
 		}
 		r.signal()
 	}
@@ -199,6 +229,12 @@ func (r *Runtime) setPaused(pause, user, toggle bool) error {
 	if err != nil {
 		return err
 	}
+	if r.P.Info.Mode == "auto" {
+		if toggle {
+			pause = o.InWindow("auto")
+		}
+		return r.setAutoPausedLocked(o, pause, user)
+	}
 	if toggle {
 		pause = !o.Paused
 	}
@@ -208,22 +244,54 @@ func (r *Runtime) setPaused(pause, user, toggle bool) error {
 	if r.managed && !pause && !user {
 		return errors.New("项目暂停中，请由用户按 P 启动")
 	}
-	if !pause && r.P.Info.Mode == "auto" {
-		if _, ok := r.Config.Servers[o.Server]; o.Server == "" || !ok {
-			return errors.New("请按 S 选择有效的比赛 MCP 服务")
-		}
-		if o.Unscheduled() {
-			return errors.New("请按 S 设置比赛起止时间")
-		}
-		if time.Now().UnixMilli() >= o.End {
-			return errors.New("赛程已结束，请按 S 核对时间")
-		}
-	}
 	if e := r.P.SetPaused(pause, user); e != nil {
 		return e
 	}
 	r.paused, r.hold = pause, pause
 	o.Paused = pause
+	r.syncSchedule(o)
+	r.signal()
+	return nil
+}
+
+// setAutoPausedLocked applies the automatic project's manual override:
+// starting before Start forces the window open, while stopping forces it
+// closed even during the normal window. The clock resumes control after End
+// or after the schedule is edited.
+func (r *Runtime) setAutoPausedLocked(o Options, pause, user bool) error {
+	if r.managed && !pause && !user {
+		return errors.New("项目不在赛程中，请由用户按 P 启动")
+	}
+	var manualStart bool
+	if !pause {
+		if o.Server == "" {
+			return errors.New("请按 S 选择有效的比赛 MCP 服务")
+		}
+		if _, ok := r.Config.Servers[o.Server]; !ok {
+			return errors.New("请按 S 选择有效的比赛 MCP 服务")
+		}
+		if o.Unscheduled() {
+			manualStart = true
+		} else if o.Start <= 0 || o.End <= o.Start {
+			return errors.New("请按 S 设置比赛起止时间")
+		} else {
+			now := time.Now().UnixMilli()
+			if now >= o.End {
+				return errors.New("赛程已结束，请按 S 核对时间")
+			}
+			manualStart = now < o.Start
+		}
+	}
+	if o.Paused == pause && o.ManualStart == manualStart {
+		return nil
+	}
+	if err := r.P.SetAutoSchedule(pause, manualStart, user); err != nil {
+		return err
+	}
+	r.paused = pause
+	r.hold = false
+	o.Paused, o.ManualStart = pause, manualStart
+	r.clearPendingSchedule()
 	r.syncSchedule(o)
 	r.signal()
 	return nil

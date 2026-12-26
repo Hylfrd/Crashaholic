@@ -48,6 +48,14 @@ func (r *Runtime) intake(c project.Challenge) error {
 	if _, err := r.P.DB.Exec("INSERT OR IGNORE INTO challenge_control(challenge_id) VALUES(?)", c.ID); err != nil {
 		return err
 	}
+	if err := r.promoteSkeleton(c); err != nil {
+		return err
+	}
+	if c.Version > 1 {
+		if err := r.expireWaits(c.ID, c.Version); err != nil {
+			return err
+		}
+	}
 	key := fmt.Sprintf("intake:%s:%d", c.ID, c.Version)
 	var seen int
 	if e := r.P.DB.QueryRow("SELECT count(*) FROM turns WHERE request_key=?", key).Scan(&seen); e != nil || seen > 0 {
@@ -56,6 +64,7 @@ func (r *Runtime) intake(c project.Challenge) error {
 	// A recovered publication may have lost files before its first intake.
 	// Verify the whole snapshot before creating the first reader.
 	hasEnvironment := false
+	var envInput project.Input
 	if c.ExternalID != "" {
 		in, e := r.P.Input(c.ID)
 		if e == nil {
@@ -67,6 +76,15 @@ func (r *Runtime) intake(c project.Challenge) error {
 			return e
 		}
 		hasEnvironment = len(in.Environment) > 0
+		envInput = in
+	} else if in, e := r.P.Input(c.ID); e == nil {
+		hasEnvironment = len(in.Environment) > 0
+		envInput = in
+	}
+	if hasEnvironment {
+		if err := r.markEnvironmentReady(c, envInput, ""); err != nil {
+			return err
+		}
 	}
 	sessions, err := r.P.Sessions(c.ID)
 	if err != nil {
@@ -91,10 +109,10 @@ func (r *Runtime) intake(c project.Challenge) error {
 	}
 	if c.Version > 1 {
 		// A version change never replays old queued assignments or reports.
-		if _, err = r.P.DB.Exec(`UPDATE challenge_control SET reason='',detail='' WHERE challenge_id=? AND reason IN ('complete','needs_human') AND NOT EXISTS(SELECT 1 FROM current_flags WHERE challenge_id=? AND status='ACCEPTED')`, c.ID, c.ID); err != nil {
+		if _, err = r.P.DB.Exec(`UPDATE challenge_control SET reason='',detail='' WHERE challenge_id=? AND reason IN ('complete','needs_human',?) AND NOT EXISTS(SELECT 1 FROM current_flags WHERE challenge_id=? AND status='ACCEPTED')`, c.ID, ReasonWaitingEnvironment, c.ID); err != nil {
 			return err
 		}
-		if _, err = r.P.DB.Exec(`UPDATE turns SET status='superseded',finished_ms=? WHERE status='queued' AND session_id IN (SELECT id FROM sessions WHERE challenge_id=? AND version<>?) AND coalesce(request_key,'') NOT LIKE 'user:%' AND coalesce(request_key,'') NOT LIKE 'upload:%'`, time.Now().UnixMilli(), c.ID, c.Version); err != nil {
+		if _, err = r.P.DB.Exec(`UPDATE turns SET status='superseded',finished_ms=? WHERE status='queued' AND session_id IN (SELECT id FROM sessions WHERE challenge_id=? AND version<>? AND role NOT IN ('gpt_helper','gemini_helper')) AND coalesce(request_key,'') NOT LIKE 'user:%' AND coalesce(request_key,'') NOT LIKE 'upload:%'`, time.Now().UnixMilli(), c.ID, c.Version); err != nil {
 			return err
 		}
 		for _, other := range sessions {

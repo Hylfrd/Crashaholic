@@ -81,3 +81,63 @@ func TestAgentMessageClickExpandsOneNotice(t *testing.T) {
 		t.Fatalf("refresh lost per-message fold state: %s", got)
 	}
 }
+
+func TestSystemBatchFoldsWithoutHidingMainReply(t *testing.T) {
+	screen := tcell.NewSimulationScreen("UTF-8")
+	if err := screen.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer screen.Fini()
+	screen.SetSize(110, 24)
+	b := board{Mode: "auto"}
+	now := time.Now().UnixMilli()
+	rows := []service.HistoryEntry{
+		{ID: 10, Label: "系统", Detail: "running", StartedMS: now, Text: "[自动接题批次 d0fd3f05-aaf0-40f1-b8bb-54095424aa6b]\n统一事件流报告了 2 道尚未登记的题目，已为本批次预留：\n- external_id=case-1，题名=第一题\n- external_id=case-2，题名=第二题"},
+		{ID: 10, Position: 1, Label: "Main", Text: "本批暂缓登记，等待环境释放"},
+	}
+	lines, progress := renderHistory(rows, "main", b, false)
+	a := &app{screen: screen, backend: &backend{}, board: b, selected: 0, member: 0, lines: lines, progress: progress}
+	draw := func() string {
+		t.Helper()
+		a.draw()
+		var out strings.Builder
+		for y := range a.h {
+			for x := 0; x < a.w; {
+				r, _, _, width := screen.GetContent(x, y)
+				out.WriteRune(r)
+				x += max(1, width)
+			}
+			out.WriteByte('\n')
+		}
+		return out.String()
+	}
+	click := func(label string) string {
+		t.Helper()
+		for y, row := range strings.Split(draw(), "\n") {
+			if strings.Contains(row, label) {
+				a.mouse(tcell.NewEventMouse(a.side()+3, y, tcell.Button1, 0))
+				return draw()
+			}
+		}
+		t.Fatalf("missing clickable %q", label)
+		return ""
+	}
+	got := draw()
+	if !strings.Contains(got, "自动接题批次 d0fd3f05… · 2 道题") || !strings.Contains(got, "本批暂缓登记") ||
+		strings.Contains(got, "统一事件流") || strings.Contains(got, "external_id") {
+		t.Fatalf("system batch was not folded independently: %s", got)
+	}
+	got = click("自动接题批次 d0fd3f05… · 2 道题")
+	if !strings.Contains(got, "统一事件流报告了 2 道") || !strings.Contains(got, "external_id=case-1") || !strings.Contains(got, "本批暂缓登记") {
+		t.Fatalf("single system batch did not expand: %s", got)
+	}
+	got = click("⌄ 系统")
+	if strings.Contains(got, "external_id=case-1") || !strings.Contains(got, "自动接题批次 d0fd3f05… · 2 道题") {
+		t.Fatalf("single system batch did not collapse: %s", got)
+	}
+	lines, progress = renderHistory(rows, "main", b, true)
+	a.lines, a.progress = lines, progress
+	if got = draw(); !strings.Contains(got, "external_id=case-1") || !strings.Contains(got, "本批暂缓登记") {
+		t.Fatalf("global message expansion did not reveal system batch: %s", got)
+	}
+}

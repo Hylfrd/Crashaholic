@@ -11,10 +11,17 @@ import (
 
 func (r *Runtime) execute(ctx context.Context, s project.Session, cfg agent.Config, q pendingTurn) {
 	defer r.wg.Done()
+	runCtx, stopTurn := context.WithCancelCause(ctx)
+	defer stopTurn(nil)
+	helperState := &helperTurnResult{}
 	before, err := r.publication(s)
 	var result string
 	var attemptedPublication bool
 	recordTool := func(a agent.ToolActivity) {
+		if isHelperRole(s.Role) && a.Status == "failed" && helperPolicyError(errors.New(a.Result)) {
+			helperState.set("refused", a.Result, a.Result)
+			stopTurn(errHelperPolicyRefused)
+		}
 		if a.Status == "running" && a.Name == "publish_writeup" {
 			attemptedPublication = true
 		}
@@ -25,26 +32,6 @@ func (r *Runtime) execute(ctx context.Context, s project.Session, cfg agent.Conf
 	retryExhausted := false
 	if err == nil {
 		basePrompt := r.prompt(s)
-		preserveObjective := false
-		if agent.RequiresResearchMemory(s.Role) {
-			origin, _, _ := strings.Cut(q.key, ":")
-			switch origin {
-			case "user", "upload":
-				switch strings.ToLower(strings.Trim(strings.TrimSpace(q.msg), "。.!！ ")) {
-				case "继续", "继续吧", "continue", "resume":
-					preserveObjective = true
-				default:
-					basePrompt += "\n本轮是用户直接输入。仅在用户明确修正时更新原目标与验收条件。"
-				}
-			case "intake", "assignment", "command":
-				basePrompt += "\n本轮是本版收题或上级委派，仅在项目原有范围内处理。"
-			default:
-				preserveObjective = true
-			}
-			if preserveObjective {
-				basePrompt += "\n本轮是续接或内部消息，沿用已有目标。不要向 research_record 传 objective 或 completion_criteria。确认正式改派后以新记录为准。"
-			}
-		}
 		emit := func(kind, detail string) {
 			switch kind {
 			case "visible_delta":
@@ -57,33 +44,27 @@ func (r *Runtime) execute(ctx context.Context, s project.Session, cfg agent.Conf
 				r.mainEvent(kind, s, detail)
 			}
 		}
-		var evidenceStart uint64
 		makeTurn := func(retry int) agent.LocalTurn {
-			prompt, message, preserve := basePrompt, q.msg, preserveObjective
-			if q.resuming || retry > 0 {
-				preserve = true
-			}
+			prompt, message := basePrompt, q.msg
 			if q.resuming {
 				message = "[暂停已解除] 先核对已有记录，接续暂停前的分工，避免重复操作。原消息：" + q.msg
 			}
 			if retry > 0 {
 				message = "[宿主重试] 上次执行失败。先核对历史与工具结果，继续原任务，避免重复操作。原消息：" + q.msg
 				prompt += "\n本轮是宿主对同一任务的失败自动续跑，不是新任务，也不扩大授权。先核对已有记录与工具结果，继续原任务；不要重复已完成的副作用操作。"
-				preserve = true
+			}
+			tools := r.tools(s)
+			if isHelperRole(s.Role) {
+				tools = append(tools, helperResultTool(stopTurn, helperState))
 			}
 			return agent.LocalTurn{
 				ID: s.ID, Role: s.Role, WorkDir: s.WorkDir, TranscriptDir: s.TranscriptDir,
 				Message: message, Prompt: prompt,
-				EvidenceStart: &evidenceStart, Tools: r.tools(s), Inbox: r.turnInbox(s, q),
-				PreserveObjective: preserve,
-				CanWait:           func() bool { return r.hasActiveChild(s) },
-				OnHandoff:         func(detail string) { q.handoff = detail },
-				OnTool:            recordTool,
-				Emit:              emit,
+				Tools: tools, Inbox: r.turnInbox(s, q),
+				OnTool: recordTool, Emit: emit,
 			}
 		}
-		result, err, retryExhausted = r.runAttempts(ctx, s, cfg, q.preview, func(ctx context.Context, retry int) (string, error) {
-			q.handoff = ""
+		result, err, retryExhausted = r.runAttempts(runCtx, s, cfg, q.preview, func(ctx context.Context, retry int) (string, error) {
 			return r.runTurn(ctx, cfg, makeTurn(retry), s, q.key, q.profile)
 		})
 	}
@@ -91,10 +72,18 @@ func (r *Runtime) execute(ctx context.Context, s project.Session, cfg agent.Conf
 		r.mainEvent("storage_error", s, "未完成的工具状态保存失败")
 	}
 	status := "completed"
-	if err != nil {
+	refused := isHelperRole(s.Role) && errors.Is(context.Cause(runCtx), errHelperPolicyRefused)
+	stateStatus, stateAnswer, stateReason := helperState.result()
+	switch {
+	case refused:
+		status, result = "policy_refused", stateAnswer
+		if result == "" {
+			result = stateReason
+		}
+	case err != nil:
 		status = "failed"
 		result = err.Error()
-		var incomplete *agent.ResearchIncompleteError
+		var incomplete *agent.TurnIncompleteError
 		if errors.As(err, &incomplete) && !retryExhausted {
 			status = incomplete.Status
 			if status == "waiting" {
@@ -102,6 +91,22 @@ func (r *Runtime) execute(ctx context.Context, s project.Session, cfg agent.Conf
 			}
 		} else if errors.Is(err, agent.ErrIncompleteRun) && !retryExhausted {
 			status = "interrupted"
+		}
+		if isHelperRole(s.Role) && helperPolicyError(err) {
+			status = "policy_refused"
+		}
+	case isHelperRole(s.Role):
+		if stateStatus == "needs_context" {
+			status = "needs_context"
+		}
+		if result == "" && stateAnswer != "" {
+			result = stateAnswer
+		}
+		if stateStatus == "needs_context" && result == "" {
+			result = stateReason
+		}
+		if helperRefusalText(result) || (stateStatus == "refused" && !refused) {
+			status = "policy_refused"
 		}
 	}
 	r.mu.Lock()
@@ -111,13 +116,13 @@ func (r *Runtime) execute(ctx context.Context, s project.Session, cfg agent.Conf
 		r.mu.Unlock()
 		pulse(r.wake)
 	}()
-	if ctx.Err() != nil {
+	if !refused && runCtx.Err() != nil {
 		status = "cancelled"
 		result = "本轮已停止。"
 		if r.ctx.Err() != nil {
 			status = "interrupted"
 			result = "项目已关闭，本轮中断。未重放原请求。"
-		} else if errors.Is(context.Cause(ctx), agent.AbortPausedByUser) {
+		} else if errors.Is(context.Cause(runCtx), agent.AbortPausedByUser) {
 			status = "paused"
 			result = "项目或本题已暂停。"
 		} else if st, e := r.control(s.ChallengeID); e == nil {
@@ -143,10 +148,21 @@ func (r *Runtime) execute(ctx context.Context, s project.Session, cfg agent.Conf
 		}
 	}
 	end := project.TurnEnd{Status: status, Result: result}
-	if err := r.routeOutcome(s, q, &end); err != nil {
+	if err := r.routeOutcome(s, q.id, &end); err != nil {
 		r.mainEvent("dispatch_error", s, err.Error())
 	}
 	if err := r.P.FinishTurn(s, q.id, end); err != nil {
 		r.mainEvent("storage_error", s, err.Error())
+	} else {
+		if isHelperRole(s.Role) {
+			if err := r.finishHelperCall(q.id, status, result); err != nil {
+				r.mainEvent("storage_error", s, err.Error())
+			}
+		}
+		if strings.HasPrefix(q.key, platformEventTurnPrefix) {
+			if err := r.reconcilePlatformEvents(); err != nil {
+				r.mainEvent("storage_error", s, err.Error())
+			}
+		}
 	}
 }

@@ -11,6 +11,8 @@ import (
 	"github.com/google/uuid"
 )
 
+const ReasonWaitingEnvironment = "waiting_environment"
+
 // Reason is empty while work is enabled. Waiting for a verdict does not end a challenge.
 type ChallengeControl struct {
 	Paused  bool   `json:"paused"`
@@ -45,19 +47,24 @@ func (c ChallengeControl) taskState(version int, team []SessionState) string {
 		return "cancelled"
 	case c.Paused:
 		return "paused"
+	case c.Reason == ReasonWaitingEnvironment:
+		return ReasonWaitingEnvironment
 	case c.Reason == "needs_human":
 		return "blocked"
 	case c.waiting():
 		return "waiting_verdict"
 	}
 	var last SessionState
-	var queued string
+	var queued, waiting string
 	for _, s := range team {
 		if s.Role == "writeup" || s.Version != version {
 			continue
 		}
 		if s.State == "running" {
 			return "running"
+		}
+		if s.State == "waiting_user" || s.State == "waiting_user_environment" || s.State == "waiting_environment" {
+			waiting = s.State
 		}
 		if s.Pending > 0 {
 			queued = "queued"
@@ -68,6 +75,9 @@ func (c ChallengeControl) taskState(version int, team []SessionState) string {
 		if s.finishedMS > last.finishedMS {
 			last = s
 		}
+	}
+	if waiting != "" {
+		return waiting
 	}
 	if queued != "" {
 		return queued
@@ -87,6 +97,11 @@ func (c ChallengeControl) unavailable() error {
 		return errors.New("本题已终止")
 	case c.Paused:
 		return errors.New("本题已暂停")
+	case c.Reason == ReasonWaitingEnvironment:
+		if c.Detail == "" {
+			return errors.New("本题正在等待可用环境")
+		}
+		return fmt.Errorf("本题正在等待可用环境：%s", c.Detail)
 	case c.Reason != "":
 		return fmt.Errorf("本题受阻：%s", c.Reason)
 	case c.waiting():
@@ -108,7 +123,11 @@ func (c ChallengeControl) allows(role string) bool {
 
 // Called under r.mu. Queued sessions do not consume capacity.
 func (r *Runtime) available(s project.Session, c ChallengeControl) bool {
-	if !c.allows(s.Role) {
+	return r.availableRole(s, c, s.Role)
+}
+
+func (r *Runtime) availableRole(s project.Session, c ChallengeControl, policyRole string) bool {
+	if !c.allows(policyRole) {
 		return false
 	}
 	limit := 1
@@ -152,6 +171,7 @@ func (r *Runtime) ControlChallenge(id, action, detail string) error {
 			return e
 		}
 		r.stopJobs(id, "")
+		r.stopIdleMCP(id, "")
 		for _, a := range r.active {
 			if a.session.ChallengeID == id {
 				a.cancel(agent.AbortPausedByUser)
@@ -179,7 +199,7 @@ func (r *Runtime) ControlChallenge(id, action, detail string) error {
 					return err
 				}
 				if state.Reason != "" || interrupted || review {
-					if _, err = r.Send(owner, "已恢复本题。先核对之前的记录、成员回报和待确认操作，不要重复执行结果未知的操作。"+detail); err != nil {
+					if _, err = r.enqueueSystem(owner, "已恢复本题。先核对之前的记录、成员回报和待确认操作，不要重复执行结果未知的操作。"+detail, "resume"); err != nil {
 						return err
 					}
 				}
@@ -200,17 +220,99 @@ func (r *Runtime) ControlChallenge(id, action, detail string) error {
 	return r.P.Emit("challenge_"+action, id, r.P.Info.MainID, detail)
 }
 
+// WaitForEnvironment parks a registered challenge until Main or the host
+// explicitly resumes it. Unlike a generic blocker, this is a named deferred
+// state that maintenance and scheduling both understand.
+func (r *Runtime) WaitForEnvironment(sessionID, reason string) (map[string]any, error) {
+	if sessionID == "" || sessionID == "main" {
+		sessionID = r.P.Info.MainID
+	}
+	s, err := r.P.Session(sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if s.ChallengeID == "" || s.Role == "main" || s.Role == "writeup" {
+		return nil, errors.New("只有题内解题角色可以等待本题环境")
+	}
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		reason = "平台环境配额暂不可用"
+	}
+	if len(reason) > 1000 {
+		runes := []rune(reason)
+		if len(runes) > 500 {
+			reason = string(runes[:500]) + "…"
+		}
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	state, err := r.control(s.ChallengeID)
+	if err != nil {
+		return nil, err
+	}
+	if state.Verdict == "ACCEPTED" || state.Reason == "complete" || state.Reason == "stopped" {
+		return nil, errors.New("本题已经结束，不能标记为等待环境")
+	}
+	if state.Paused {
+		return nil, errors.New("本题已暂停；恢复后再按环境需求处理")
+	}
+	if state.waiting() {
+		return nil, errors.New("已有等待中的候选判定，不能标记为等待环境")
+	}
+	if state.Reason != "" && state.Reason != ReasonWaitingEnvironment {
+		return nil, fmt.Errorf("本题当前状态为 %s，不能标记为等待环境", state.Reason)
+	}
+	if _, err := r.P.DB.Exec(`UPDATE challenge_control SET reason=?,detail=? WHERE challenge_id=?`, ReasonWaitingEnvironment, reason, s.ChallengeID); err != nil {
+		return nil, err
+	}
+	r.signal()
+	if err := r.P.Emit("challenge_waiting_environment", s.ChallengeID, r.P.Info.MainID, reason); err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"challenge_id": s.ChallengeID,
+		"status":       ReasonWaitingEnvironment,
+		"reason":       reason,
+	}, nil
+}
+
 func (r *Runtime) halt(id, reason, detail string) error {
 	if _, e := r.P.DB.Exec("UPDATE challenge_control SET reason=?,detail=? WHERE challenge_id=?", reason, detail, id); e != nil {
 		return e
 	}
-	r.stopJobs(id, "")
-	for _, a := range r.active {
-		if a.session.ChallengeID == id && (reason != "complete" || a.session.Role != "writeup") {
-			a.cancel(agent.AbortChatStoppedByUser)
-		}
+	if e := r.expireWaits(id, 0); e != nil {
+		return e
 	}
-	if _, e := r.P.DB.Exec(`UPDATE turns SET status='cancelled',finished_ms=? WHERE status='queued' AND session_id IN (SELECT id FROM sessions WHERE challenge_id=? AND (role!='writeup' OR ?!='complete'))`, time.Now().UnixMilli(), id, reason); e != nil {
+	r.stopJobs(id, "")
+	r.stopIdleMCP(id, "")
+	for _, a := range r.active {
+		if a.session.ChallengeID != id {
+			continue
+		}
+		if reason == "complete" {
+			if a.session.Role == "writeup" {
+				continue
+			}
+			if isHelperRole(a.session.Role) {
+				var callerRole string
+				if err := r.P.DB.QueryRow("SELECT caller_role FROM helper_calls WHERE turn_id=? AND status='running'", a.preview.id).Scan(&callerRole); err == nil && callerRole == "writeup" {
+					continue
+				}
+			}
+		}
+		a.cancel(agent.AbortChatStoppedByUser)
+	}
+	now := time.Now().UnixMilli()
+	if _, e := r.P.DB.Exec(`UPDATE turns AS t SET status='cancelled',finished_ms=?
+ WHERE t.status='queued' AND EXISTS (
+  SELECT 1 FROM sessions s WHERE s.id=t.session_id AND s.challenge_id=?
+  AND (?!='complete' OR s.role='writeup' OR (
+   s.role IN ('gpt_helper','gemini_helper') AND EXISTS (
+    SELECT 1 FROM helper_calls hc WHERE hc.turn_id=t.id AND hc.caller_role='writeup'))))`, now, id, reason); e != nil {
+		return e
+	}
+	if _, e := r.P.DB.Exec(`UPDATE helper_calls SET status='cancelled',charged=0,finished_ms=?,error='题目状态已改变，排队调用未执行。'
+ WHERE status IN ('reserved','paused') AND turn_id IN (SELECT id FROM turns WHERE status='cancelled' AND finished_ms=?)`, now, now); e != nil {
 		return e
 	}
 	return r.P.Emit("challenge_"+reason, id, r.P.Info.MainID, detail)
@@ -293,6 +395,9 @@ func (r *Runtime) maintain() error {
  WHERE c.reason='' AND NOT EXISTS(SELECT 1 FROM current_flags f WHERE f.challenge_id=c.challenge_id AND f.status='ACCEPTED')
  AND c.paused=0
  AND NOT EXISTS(SELECT 1 FROM current_flags f WHERE f.challenge_id=c.challenge_id AND f.status!='REJECTED')
+ AND NOT EXISTS(SELECT 1 FROM human_requests h WHERE h.challenge_id=c.challenge_id AND h.status='waiting')
+ AND NOT EXISTS(SELECT 1 FROM challenge_environment e JOIN challenges cv ON cv.id=e.challenge_id AND cv.version=e.version
+   WHERE e.challenge_id=c.challenge_id AND e.state IN ('awaiting_user','queued','starting'))
  AND NOT EXISTS(SELECT 1 FROM turns t JOIN sessions s ON t.session_id=s.id WHERE s.challenge_id=c.challenge_id AND s.role!='writeup' AND t.status IN ('running','queued'))
  AND (SELECT t.status IN ('completed','budget_exhausted') AND t.finished_ms<=? FROM turns t JOIN sessions s ON t.session_id=s.id JOIN challenges v ON s.challenge_id=v.id WHERE s.challenge_id=c.challenge_id AND s.version=v.version AND s.role!='writeup' ORDER BY t.finished_ms DESC,t.id DESC LIMIT 1)`, time.Now().Add(-3*time.Second).UnixMilli())
 	if e != nil {
@@ -316,7 +421,7 @@ func (r *Runtime) maintain() error {
 			return err
 		}
 		if !review {
-			if _, err = r.Send(owner, "本题仍未完成，目前没有运行或排队的题内分工。请核对上次记录和成员回报，继续负责本题。如必须由用户介入，说明具体原因与恢复条件。"); err != nil {
+			if _, err = r.enqueueSystem(owner, "本题仍未完成，目前没有运行或排队的题内分工。请核对上次记录和成员回报，继续负责本题。如必须由用户介入，说明具体原因与恢复条件。", "maintain"); err != nil {
 				return err
 			}
 		}

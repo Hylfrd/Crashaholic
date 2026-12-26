@@ -5,6 +5,8 @@ import (
 	"errors"
 	"strings"
 	"time"
+
+	"github.com/Autumn-27/artex/agent"
 )
 
 func (r *Runtime) loop() {
@@ -32,7 +34,6 @@ type pendingTurn struct {
 	preview           *livePreview
 	resuming          bool
 	id                int64
-	handoff           string
 	session, msg, key string
 	profile           string
 }
@@ -48,14 +49,34 @@ func (r *Runtime) dispatch() error {
 	if r.hold {
 		return nil
 	}
-	rows, e := r.P.DB.Query(`SELECT t.id,t.session_id,t.message,coalesce(t.request_key,''),coalesce(m.profile,''),t.started_ms IS NOT NULL
- FROM turns t JOIN (
- SELECT coalesce(min(id) FILTER(WHERE started_ms IS NOT NULL),min(id) FILTER(WHERE session_id=? AND id>? AND
- (request_key LIKE 'user:%' OR request_key LIKE 'upload:%')),min(id)) id
- FROM turns WHERE status='queued'
- AND (? OR (session_id=? AND started_ms IS NULL AND id>? AND (request_key LIKE 'user:%' OR request_key LIKE 'upload:%')))
- GROUP BY session_id) q ON q.id=t.id
- LEFT JOIN session_models m ON m.session_id=t.session_id ORDER BY t.id`, r.P.Info.MainID, r.startupCursor, r.windowOpen, r.P.Info.MainID, r.startupCursor)
+	// A session runs one turn at a time. Explicit priority outranks older
+	// low-priority notices; an interrupted turn that is being resumed keeps
+	// precedence so a pause/resume cannot replay a different request first.
+	rows, e := r.P.DB.Query(`SELECT t.id,t.session_id,t.message,t.request_key,t.profile,t.resuming
+ FROM (
+  SELECT t.id,t.session_id,t.message,coalesce(t.request_key,'') AS request_key,
+   t.started_ms IS NOT NULL AS resuming,t.priority,
+   row_number() OVER (
+    PARTITION BY t.session_id
+    ORDER BY (t.started_ms IS NOT NULL) DESC,
+             t.priority DESC,
+             CASE WHEN t.request_key LIKE 'user:%' OR t.request_key LIKE 'upload:%' THEN 0 ELSE 1 END,
+             t.id ASC
+   ) AS rn
+  FROM turns t
+  WHERE t.status='queued'
+    AND (? OR (t.session_id=? AND (
+      (t.started_ms IS NULL AND t.id>? AND
+        (t.request_key LIKE 'user:%' OR t.request_key LIKE 'upload:%'))
+      OR t.request_key LIKE 'auto:env-release:%')))
+ ) picked
+ JOIN (
+  SELECT t.id,t.session_id,t.message,coalesce(t.request_key,'') AS request_key,
+   t.started_ms IS NOT NULL AS resuming,coalesce(m.profile,'') AS profile
+  FROM turns t LEFT JOIN session_models m ON m.session_id=t.session_id
+ ) t ON t.id=picked.id
+ WHERE picked.rn=1
+ ORDER BY picked.priority DESC,t.id ASC`, r.windowOpen, r.P.Info.MainID, r.startupCursor)
 	if e != nil {
 		return e
 	}
@@ -86,18 +107,38 @@ func (r *Runtime) dispatch() error {
 			continue
 		}
 		s, err := r.P.Session(q.session)
+		var call helperCall
+		if err == nil && isHelperRole(s.Role) {
+			call, err = r.helperCallForTurn(q.id)
+			if err == nil {
+				s, err = r.P.SessionAtVersion(s, call.RequestVersion)
+			}
+		}
 		if err == nil && s.ChallengeID != "" {
+			if isHelperRole(s.Role) && !r.helperRoleEnabled(s.Role) {
+				if e := r.releaseQueuedHelperCall(q.id, "disabled", helperLabel(s.Role)+" 已关闭，本次未执行且不消耗调用次数。"); e != nil {
+					return e
+				}
+				continue
+			}
 			state, e := r.control(s.ChallengeID)
 			if e != nil {
 				return e
 			}
-			// Once a manual answer is delivered the research jobs are gated,
+			// Once a manual answer is delivered the task jobs are gated,
 			// but follow-up messages (including requests from Writeup) still
 			// belong to their recipient. Do not resume old work assignments.
 			if state.Verdict == "DELIVERED" && (strings.HasPrefix(q.key, "user:") || strings.HasPrefix(q.key, "upload:") || strings.HasPrefix(q.msg, "[会话消息，来源 ")) && s.Role != "writeup" {
 				state.Verdict = ""
 			}
-			if (!o.Writeups && s.Role == "writeup") || !r.available(s, state) {
+			policyRole := s.Role
+			if isHelperRole(s.Role) {
+				policyRole = call.CallerRole
+			}
+			if (!o.Writeups && policyRole == "writeup") || !r.availableRole(s, state, policyRole) {
+				continue
+			}
+			if !isHelperRole(s.Role) && r.sessionWaiting(s.ID, s.ChallengeID, s.Version) {
 				continue
 			}
 		}
@@ -112,11 +153,21 @@ func (r *Runtime) dispatch() error {
 			pulse(r.wake)
 			continue
 		}
-		cfg, err := r.Config.WithSessionModel(s.Role, q.profile).Model(s.Role)
+		var cfg agent.Config
+		if isHelperRole(s.Role) {
+			cfg, err = r.helperModelConfig(s.Role)
+		} else {
+			cfg, err = r.Config.WithSessionModel(s.Role, q.profile).Model(s.Role)
+		}
 		if err != nil {
 			// Preserve the message until configuration is supplied on reopen.
 			r.mainEvent("needs_model", s, err.Error())
 			continue
+		}
+		if isHelperRole(s.Role) {
+			// GPT/Gemini helpers use the selected sub2api profile directly.
+			// Vendor-specific DeepSeek compatibility wrappers never apply.
+			cfg.DisableVendorOptimizations = true
 		}
 		started := time.Now().UnixMilli()
 		claimed, err := r.P.StartTurn(s, q.id, started)
@@ -126,6 +177,12 @@ func (r *Runtime) dispatch() error {
 		if !claimed {
 			continue
 		}
+		if isHelperRole(s.Role) {
+			if err := r.startHelperCall(q.id); err != nil {
+				return err
+			}
+		}
+		r.markPlatformTurnDelivered(q.key, started)
 		ctx, cancel := context.WithCancelCause(r.ctx)
 		q.preview = &livePreview{id: q.id, started: started}
 		r.active[s.ID] = runningTurn{session: s, cancel: cancel, profile: q.profile, preview: q.preview}

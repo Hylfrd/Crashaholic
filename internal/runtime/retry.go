@@ -15,12 +15,18 @@ const maxRunRetries = 5
 
 // shouldRetryRun retries every execution failure uniformly, without matching
 // provider-specific error codes or message text. Cancellation and explicit
-// research outcomes are terminal states, not failures to replay.
+// task outcomes are terminal states, not failures to replay.
 func shouldRetryRun(err error) bool {
 	if err == nil || errors.Is(err, context.Canceled) {
 		return false
 	}
-	var incomplete *agent.ResearchIncompleteError
+	// A provider's explicit policy refusal is an outcome, not a transient
+	// transport failure. All other failures continue through this existing
+	// five-attempt runtime retry path unchanged.
+	if helperPolicyError(err) {
+		return false
+	}
+	var incomplete *agent.TurnIncompleteError
 	if errors.As(err, &incomplete) {
 		switch incomplete.Status {
 		case "waiting", "blocked", "stalled", "timed_out", "cancelled", "paused", "budget_exhausted":

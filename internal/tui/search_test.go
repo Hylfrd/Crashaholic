@@ -14,7 +14,7 @@ func TestDeepSeekSearchPreferences(t *testing.T) {
 		t.Fatal(err)
 	}
 	fields := searchPreferences(cfg)
-	if len(fields) != 10 || !fields[0].heading || fields[0].label != "DeepSeek 文本搜索" || fields[1].label != "启用文本搜索" || fields[6].label != "Brave 图片搜索" || !fields[6].heading || fields[7].label != "启用图片搜索" || fields[8].label != "图片 API Key" || fields[9].label != "图片结果数量" {
+	if len(fields) != 9 || !fields[0].heading || fields[0].label != "DeepSeek 文本搜索" || fields[1].label != "启用文本搜索" || fields[6].label != "DeepSeek 图片搜索" || !fields[6].heading || fields[7].label != "启用图片搜索" || fields[8].label != "图片结果数量" {
 		t.Fatalf("unexpected fields: %#v", fields)
 	}
 	a := &app{}
@@ -34,12 +34,8 @@ func TestDeepSeekSearchPreferences(t *testing.T) {
 	if err := fields[7].set(&cfg, "开启"); err != nil || !cfg.Search.ImageEnabled {
 		t.Fatal(err, cfg.Search.ImageEnabled)
 	}
-	if err := fields[8].submit(a, "brave-key"); err != nil {
-		t.Fatal(err)
-	}
-	key, err = settings.ReadBraveImageSearchKey(cfg.Root)
-	if err != nil || key != "brave-key" {
-		t.Fatal(key, err)
+	if err := fields[8].set(&cfg, "30"); err != nil || cfg.Search.ImageCount != 30 {
+		t.Fatal(err, cfg.Search.ImageCount)
 	}
 }
 
@@ -67,7 +63,7 @@ func TestSearchSettingsSections(t *testing.T) {
 		}
 	}
 	got := out.String()
-	for _, want := range []string{"网络搜索", "DeepSeek 文本搜索", "启用文本搜索", "Brave 图片搜索", "启用图片搜索"} {
+	for _, want := range []string{"网络搜索", "DeepSeek 文本搜索", "启用文本搜索", "DeepSeek 图片搜索", "启用图片搜索"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("missing %q:\n%s", want, got)
 		}

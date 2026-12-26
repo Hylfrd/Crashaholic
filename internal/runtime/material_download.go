@@ -52,6 +52,7 @@ type materialBatchPayload struct {
 	ExternalID  string          `json:"external_id"`
 	Name        string          `json:"name"`
 	Category    string          `json:"category,omitempty"`
+	Difficulty  string          `json:"difficulty,omitempty"`
 	Description string          `json:"description"`
 	Environment json.RawMessage `json:"environment,omitempty"`
 	Hints       []string        `json:"hints,omitempty"`
@@ -325,7 +326,11 @@ func (r *Runtime) processMaterialBatch(batchID string, payload materialBatchPayl
 		if err != nil {
 			return err
 		}
-		_, _, err = r.Import(in)
+		c, _, importErr := r.Import(in)
+		err = importErr
+		if err == nil && payload.Difficulty != "" {
+			err = r.setChallengeDifficulty(c.ID, payload.Difficulty)
+		}
 		if err == nil || (ctx.Err() == nil && r.live(server)) {
 			return err
 		}

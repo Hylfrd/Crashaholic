@@ -76,9 +76,6 @@ func TestLocalMainResumesOnlyOwnTranscript(t *testing.T) {
 	if err != nil || len(records) != 4 {
 		t.Fatalf("records=%d err=%v", len(records), err)
 	}
-	if _, err := os.Stat(filepath.Join(req.WorkDir, ".research")); !os.IsNotExist(err) {
-		t.Fatal("main acquired a research runtime")
-	}
 	if err := os.WriteFile(store.MainPath(req.ID), []byte("invalid-json\n"), 0600); err != nil {
 		t.Fatal(err)
 	}

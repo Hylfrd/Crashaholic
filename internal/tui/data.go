@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/Autumn-27/artex/internal/contest"
@@ -18,6 +19,8 @@ type board struct {
 	Paused     bool
 	Topics     []topic
 }
+
+func (b board) active() bool { return b.Options.InWindow(b.Mode) }
 
 type topic struct {
 	Tokens                                        int64
@@ -41,6 +44,7 @@ type session struct {
 
 type line struct {
 	Label, Text   string
+	action        historyAction
 	tool          toolActivity
 	messageKey    int64
 	messageOpen   bool
@@ -49,6 +53,17 @@ type line struct {
 	messageLabel  string
 	messageText   string
 	messageFold   string
+}
+
+type historyAction struct {
+	Kind, TargetID, Copy, Filename string
+}
+
+func actionFromHistory(row service.HistoryEntry) historyAction {
+	return historyAction{
+		Kind: row.ActionKind, TargetID: row.ActionTargetID,
+		Copy: row.ActionCopy, Filename: row.ActionFilename,
+	}
 }
 
 type backend struct {
@@ -60,6 +75,12 @@ type backend struct {
 func (b *backend) call(q service.Request, dst any) error {
 	q.Project = b.id
 	return b.client.Call(q, dst)
+}
+
+func (b *backend) exportArtifact(id string) (project.ArtifactDownload, error) {
+	var out project.ArtifactDownload
+	err := b.call(service.Request{Action: "artifact-export", ArtifactID: id}, &out)
+	return out, err
 }
 
 func (b *backend) snapshot() (board, error) {
@@ -194,7 +215,7 @@ func renderHistory(rows []service.HistoryEntry, role string, board board, expand
 	var progress turnProgress
 	for _, row := range rows {
 		key, pos, detail := row.ID, row.Position, row.Detail
-		x := line{Label: row.Label, Text: row.Text}
+		x := line{Label: row.Label, Text: row.Text, action: actionFromHistory(row)}
 		if pos == 3 {
 			progress.update(row)
 			continue
@@ -226,24 +247,35 @@ func renderHistory(rows []service.HistoryEntry, role string, board board, expand
 		}
 		if pos == 2 {
 			x = inboxLine(x.Label, x.Text, detail)
+			x.action = actionFromHistory(row)
+			if x.action.Kind == project.ActionCopyFlag && row.EventKind != "flag_found" && x.action.Copy != "" {
+				x.Text += "  " + x.action.Copy
+			}
 		}
-		if pos == 0 && (x.Label == "项目回执" || x.Label == "会话消息" || x.Label == "会话回报" || x.Label == "会话委派") {
-			notices[key] = true
+		if pos == 0 && (x.Label == "项目回执" || x.Label == "会话消息" || x.Label == "会话回报" || x.Label == "会话委派" || x.Label == "系统") {
+			notice := x.Label != "系统"
+			if notice {
+				notices[key] = true
+			}
 			original := x
-			x.messageKey, x.messageNotice, x.messageOpen = key, true, messageOpen(key)
+			x.messageKey, x.messageNotice, x.messageOpen = key, notice, messageOpen(key)
 			x.messageLabel, x.messageText = original.Label, original.Text
 			if !x.messageOpen {
 				x.Label = "简讯"
-				if original.Label == "项目回执" {
+				if notice && original.Label == "项目回执" {
 					x.Text = "来自项目的回执通知"
-				} else {
+				} else if notice {
 					x.Text = board.notice(original)
+				} else {
+					x.Text = systemNotice(original.Text)
 				}
 				x.messageFold = x.Text
 				// Hide only the matching successful Main acknowledgement and
 				// internal tool activity. User replies and errors can interleave
 				// with multiple background turns.
-				hidden[key] = role == "main"
+				if notice {
+					hidden[key] = role == "main"
+				}
 			}
 		}
 		if pos == 1 && notices[key] && x.Label == "Main" {
@@ -277,6 +309,39 @@ func renderHistory(rows []service.HistoryEntry, role string, board board, expand
 	return out, progress
 }
 
+func systemNotice(text string) string {
+	lines := strings.Split(strings.TrimSpace(text), "\n")
+	if len(lines) == 0 {
+		return "系统消息"
+	}
+	header := strings.TrimSpace(lines[0])
+	if strings.HasPrefix(header, "[自动接题批次 ") && strings.HasSuffix(header, "]") {
+		id := strings.TrimSuffix(strings.TrimPrefix(header, "[自动接题批次 "), "]")
+		if len(id) > 8 {
+			id = id[:8] + "…"
+		}
+		count := 0
+		for _, line := range lines[1:] {
+			if strings.HasPrefix(strings.TrimSpace(line), "- external_id=") {
+				count++
+			}
+		}
+		if count > 0 {
+			return fmt.Sprintf("自动接题批次 %s · %d 道题", id, count)
+		}
+		return "自动接题批次 " + id
+	}
+	if strings.HasPrefix(header, "[") {
+		if end := strings.IndexByte(header, ']'); end > 1 {
+			header = header[1:end]
+		}
+	}
+	if header == "" {
+		return "系统消息"
+	}
+	return header
+}
+
 func (b board) notice(l line) string {
 	header, _, _ := strings.Cut(l.Text, "\n")
 	prefix := map[string]string{"会话消息": "[会话消息，来源 ", "会话回报": "，成员 ", "会话委派": "[委派来源 "}[l.Label]
@@ -304,6 +369,12 @@ func (b board) notice(l line) string {
 func displayRole(role string) string {
 	if role == "" {
 		return "系统"
+	}
+	switch role {
+	case "gpt_helper":
+		return "GPT Helper"
+	case "gemini_helper":
+		return "Gemini Helper"
 	}
 	return strings.ToUpper(role[:1]) + role[1:]
 }

@@ -20,10 +20,6 @@ type editor struct {
 
 func (a *app) editShortcut(e *tcell.EventKey) bool {
 	f := &a.draft
-	if a.form == "chat" && (e.Key() == tcell.KeyCtrlC || e.Key() == tcell.KeyCtrlX) && a.contestDraft() {
-		a.note = "配置输入不支持复制或剪切"
-		return true
-	}
 	if a.settings {
 		if a.prefs.edit != nil && a.prefs.edit.secret && (e.Key() == tcell.KeyCtrlC || e.Key() == tcell.KeyCtrlX) {
 			a.note = "密钥输入不支持复制或剪切"

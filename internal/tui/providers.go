@@ -18,7 +18,7 @@ const customAPI = "自定义模型 API"
 
 var protocols = []string{"openai", "openai-responses", "anthropic"}
 
-var roleNames = []string{"main", "triage", "command", "solver", "writeup"}
+var roleNames = []string{"main", "triage", "command", "solver", "writeup", "gpt_helper", "gemini_helper"}
 
 func protocolName(id string) string {
 	switch id {
@@ -53,29 +53,6 @@ func modelTitle(c settings.Config, id string) string {
 		return providerTitle(c, m.ProviderID) + " / " + m.Name
 	}
 	return m.Name
-}
-
-func modelPreferences(c settings.Config, id string) []preference {
-	m, ok := c.Models[id]
-	if !ok {
-		return nil
-	}
-	out := []preference{
-		{label: "模型 ID", section: "models", value: m.Name, set: func(c *settings.Config, v string) error {
-			if v == "" || strings.ContainsAny(v, "\r\n\t") {
-				return errors.New("请填写模型 ID")
-			}
-			m.Name = v
-			c.Models[id] = m
-			return nil
-		}},
-	}
-	proto := m.Protocol
-	if proto == "" {
-		proto = c.Providers[m.ProviderID].Protocol
-	}
-	out = append(out, preference{label: "请求协议", section: "models", value: proto, options: protocols, format: protocolName, hint: "只影响这个模型", set: func(c *settings.Config, v string) error { m.Protocol = v; c.Models[id] = m; return nil }})
-	return append(out, preference{label: "验证连接", value: "Enter 运行", hint: "向该模型发送请求并验证工具调用", action: func(a *app) { a.testProfile(id) }})
 }
 
 func providerPreferences(c settings.Config, id string) []preference {
@@ -117,7 +94,7 @@ func providerPreferences(c settings.Config, id string) []preference {
 			}
 			return settings.SaveCredential(c.Root, id, p.Endpoint(), v)
 		}},
-		{label: "模型列表", value: fmt.Sprintf("已配置 %d 个", count), action: func(a *app) { a.fetchModels(id) }},
+		{label: "获取模型列表", value: fmt.Sprintf("已配置 %d 个", count), action: func(a *app) { a.fetchModels(id) }},
 	}
 }
 func (a *app) addProvider() {
@@ -164,56 +141,44 @@ func (a *app) showEdit(f preference) {
 	a.draft.pos = len(a.draft.text)
 }
 
-// The provider directory can be unavailable or omit an already configured model.
-// Keep saved profiles selectable and only persist the selected new model.
-func (a *app) chooseModel(provider string, remote []string) {
-	saved := map[string]string{}
-	for _, id := range slices.Sorted(maps.Keys(a.cfg.Models)) {
-		m := a.cfg.Models[id]
-		if m.ProviderID != provider {
+// Fetching the directory is the only model-addition path. Every returned ID
+// becomes immediately usable with defaults inherited from its provider. The
+// dialog is display-only and never opens a per-model editor.
+func (a *app) addFetchedModels(provider string, remote []string) {
+	names := make([]string, 0, len(remote))
+	seen := make(map[string]bool)
+	for _, name := range remote {
+		name = strings.TrimSpace(name)
+		if name == "" || seen[name] {
 			continue
 		}
-		name := m.Name
-		if _, exists := saved[name]; exists || name == "" {
-			name = id
-		}
-		saved[name] = id
+		seen[name] = true
+		names = append(names, name)
 	}
-	items := slices.Sorted(maps.Keys(saved))
-	for _, name := range remote {
-		if _, exists := saved[name]; !exists {
-			items = append(items, name)
-		}
-	}
-	if len(items) == 0 {
-		if a.note == "" {
-			a.note = "此提供商暂无可用模型"
-		}
+	if len(names) == 0 {
+		a.note = "此提供商暂无可用模型"
 		return
 	}
-	a.showEdit(preference{label: "模型列表", value: items[0], options: items, submit: func(a *app, name string) error {
-		id, exists := saved[name]
-		if !exists {
-			if !slices.Contains(remote, name) {
-				return errors.New("请选择目录中的模型")
+	cfg, err := settings.Update(a.cfg, "models", func(c *settings.Config) error {
+		for _, name := range names {
+			c.Models[provider+"/"+name] = settings.Model{
+				ProviderID: provider, Name: name, Stream: true, Vision: true, Window: settings.DefaultWindowK,
 			}
-			id = provider + "/" + name
-			cfg, err := settings.Update(a.cfg, "models", func(c *settings.Config) error {
-				if _, exists := c.Models[id]; exists {
-					return errors.New("同名模型配置已存在，请重新打开模型列表")
-				}
-				c.Models[id] = settings.Model{ProviderID: provider, Name: name, Stream: true, Vision: true, Window: settings.DefaultWindowK}
-				return nil
-			})
-			if err != nil {
-				return err
-			}
-			a.cfg = cfg
-			a.note = "已添加 " + name
 		}
-		a.prefs = preferences{page: 2, profile: id, parent: provider}
 		return nil
-	}})
+	})
+	if err != nil {
+		a.note = err.Error()
+		return
+	}
+	a.cfg = cfg
+	title := providerTitle(cfg, provider)
+	a.showEdit(preference{
+		label: "模型列表", options: names,
+		format: func(name string) string { return title + " / " + name },
+		submit: func(*app, string) error { return nil },
+	})
+	a.note = fmt.Sprintf("已获取并添加 %d 个模型", len(names))
 }
 
 type modelResponse struct {
@@ -237,8 +202,8 @@ func (a *app) modelResponse(result modelResponse) {
 	if result.err != nil {
 		a.note = result.err.Error()
 	}
-	if result.provider != "" {
-		a.chooseModel(result.provider, result.ids)
+	if result.err == nil && result.provider != "" {
+		a.addFetchedModels(result.provider, result.ids)
 	}
 }
 func (a *app) fetchModels(id string) {
@@ -248,33 +213,78 @@ func (a *app) fetchModels(id string) {
 		return modelResponse{provider: id, ids: ids, err: err}
 	})
 }
-func (a *app) testProfile(id string) {
-	cfg, e := a.cfg.Profile(id)
-	if e != nil {
-		a.note = e.Error()
-		return
-	}
-	a.runQuery("正在验证模型与工具回传", func(ctx context.Context) modelResponse {
-		d, e := settings.CheckModel(ctx, cfg)
-		return modelResponse{err: e, note: fmt.Sprintf("模型与工具回传已验证   %d ms", d.Milliseconds())}
-	})
-}
-func (a *app) deleteModel() {
-	id := a.prefs.profile
+func (a *app) deleteProvider(id string) {
 	if id == "" {
 		return
 	}
-	a.showEdit(preference{label: "删除 " + id + "？", value: "取消", options: []string{"取消", "确认删除"}, submit: func(a *app, v string) error {
+	a.showEdit(preference{label: "删除提供商 " + id + "？", value: "取消", options: []string{"取消", "确认删除"}, submit: func(a *app, v string) error {
 		if v != "确认删除" {
 			return nil
 		}
-		cfg, err := settings.Update(a.cfg, "models", func(c *settings.Config) error { delete(c.Models, id); return nil })
+		for roleName, role := range a.cfg.Agents {
+			if model, ok := a.cfg.Models[role.Model]; ok && model.ProviderID == id {
+				return fmt.Errorf("模型仍由角色 %s 使用，请先重新绑定", roleName)
+			}
+		}
+		cfg, err := settings.Update(a.cfg, "models", func(c *settings.Config) error {
+			for modelID, model := range c.Models {
+				if model.ProviderID == id {
+					delete(c.Models, modelID)
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		cfg, err = settings.Update(cfg, "providers", func(c *settings.Config) error {
+			delete(c.Providers, id)
+			return nil
+		})
 		if err != nil {
 			return err
 		}
 		a.cfg = cfg
-		a.prefs = preferences{page: providerPage, profile: a.prefs.parent}
-		a.note = "已删除 " + id
+		if err = settings.DeleteCredential(cfg.Root, id); err != nil {
+			return err
+		}
+		ids := slices.Sorted(maps.Keys(cfg.Providers))
+		next := ""
+		if len(ids) > 0 {
+			next = ids[0]
+		}
+		a.prefs = preferences{page: providerPage, profile: next}
+		a.note = "已删除提供商 " + id
+		return nil
+	}})
+}
+
+func (a *app) deleteContest(id string) {
+	if id == "" {
+		return
+	}
+	a.showEdit(preference{label: "删除比赛 MCP " + id + "？", value: "取消", options: []string{"取消", "确认删除"}, submit: func(a *app, v string) error {
+		if v != "确认删除" {
+			return nil
+		}
+		cfg, err := settings.Update(a.cfg, "mcp", func(c *settings.Config) error {
+			delete(c.Servers, id)
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		a.cfg = cfg
+		if err = settings.DeleteContestCredential(cfg.Root, id); err != nil {
+			return err
+		}
+		ids := slices.Sorted(maps.Keys(cfg.Servers))
+		next := ""
+		if len(ids) > 0 {
+			next = ids[0]
+		}
+		a.prefs = preferences{page: 3, profile: next}
+		a.note = "已删除比赛 MCP " + id
 		return nil
 	}})
 }

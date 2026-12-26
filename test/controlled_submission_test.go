@@ -125,6 +125,22 @@ func TestControlledSubmissionAndCrossTurnObservation(t *testing.T) {
 	defer r.Close()
 	check(t, r.Configure("fixture", "", "", nil))
 	check(t, r.PauseFromUI(false))
+	// The background event stream probes the server once and records that
+	// this fixture has no sync_events capability. Wait for that probe to
+	// settle so its one-time MCP handshake is not mistaken for a submission
+	// session reinitialization.
+	probeDeadline := time.Now().Add(3 * time.Second)
+	for {
+		var syncError string
+		_ = p.DB.QueryRow("SELECT last_error FROM platform_sync WHERE server='fixture'").Scan(&syncError)
+		if strings.Contains(syncError, "sync_events") {
+			break
+		}
+		if time.Now().After(probeDeadline) {
+			t.Fatal("background event stream probe did not settle")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	waitHeld := func(role string) heldTurn {
 		t.Helper()
 		select {
@@ -167,12 +183,13 @@ func TestControlledSubmissionAndCrossTurnObservation(t *testing.T) {
 	if !strings.Contains(bound, `"bound":true`) {
 		t.Fatalf("binding failed: %s", bound)
 	}
-	// A previously advertised native tool must stop sending immediately.
-	call(t, mainOne.turn, rawTool, map[string]any{
+	// A previously advertised native tool remains directly callable. Runtime
+	// does not add a second pre-send policy after MCP has exposed the tool.
+	rawSent := call(t, mainOne.turn, rawTool, map[string]any{
 		"solution": "good-flag", "target": "18", "confirmation": true,
-	}, true)
-	if answerCalls.Load() != 1 {
-		t.Fatal("native submission escaped the binding")
+	}, false)
+	if !strings.Contains(rawSent, "accepted by fixture") || answerCalls.Load() != 2 {
+		t.Fatalf("native tool did not reach the MCP: %s calls=%d", rawSent, answerCalls.Load())
 	}
 	var rawObservation struct {
 		Ref string `json:"observation_ref"`

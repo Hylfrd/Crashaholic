@@ -157,7 +157,7 @@ func TestBlockedReportDoesNotPauseTask(t *testing.T) {
 	r := fixtureRuntime(t, func(ctx context.Context, _ agent.Config, v agent.LocalTurn) (string, error) {
 		starts <- v
 		if v.Role == "triage" && !strings.Contains(v.Message, "new input") {
-			return "", &agent.ResearchIncompleteError{Status: "blocked", Detail: "missing file"}
+			return "", &agent.TurnIncompleteError{Status: "blocked", Detail: "missing file"}
 		}
 		return "ok", nil
 	})
@@ -327,7 +327,7 @@ func TestResumeAfterServiceRestart(t *testing.T) {
 	for range 2 {
 		v := receiveTurn(t, started)
 		msg, ok := want[v.ID]
-		if !ok || !v.PreserveObjective || !strings.Contains(v.Message, msg) {
+		if !ok || !strings.Contains(v.Message, msg) {
 			t.Fatalf("wrong continuation: %s", v.ID)
 		}
 		delete(want, v.ID)
@@ -340,50 +340,97 @@ func TestResumeAfterServiceRestart(t *testing.T) {
 }
 
 func TestServiceColdStartHoldsQueue(t *testing.T) {
-	for _, mode := range []string{"manual", "auto"} {
-		t.Run(mode, func(t *testing.T) {
-			cfg := fixtureConfig(t)
-			p, err := project.Create(cfg.Root, "saved", mode)
-			check(t, err)
-			defer p.Close()
-			turns := make(chan agent.LocalTurn, 6)
-			run := func(ctx context.Context, _ agent.Config, turn agent.LocalTurn) (string, error) {
-				turns <- turn
-				return "done", nil
-			}
-			r, err := rt.OpenPaused(t.Context(), p, cfg, run)
-			check(t, err)
-			r.Close()
-			// Simulate a crash inside an active schedule with an existing Main request.
-			_, err = p.DB.Exec("UPDATE options SET paused=0,start_ms=?,end_ms=?", time.Now().Add(-time.Hour).UnixMilli(), time.Now().Add(time.Hour).UnixMilli())
-			check(t, err)
-			_, err = p.DB.Exec("INSERT INTO turns(session_id,message,queued_ms,request_key) VALUES(?,?,?,?)", p.Info.MainID, "old", 1, "user:before")
-			check(t, err)
-			r, err = rt.OpenPaused(t.Context(), p, cfg, run)
-			check(t, err)
-			defer r.Close()
-			o, err := r.Options()
-			check(t, err)
-			if !o.Paused || r.Pause(false) == nil {
-				t.Fatal("service cold start was not held for operator")
-			}
-			_, err = r.SendFiles("main", "new", nil)
-			check(t, err)
-			if v := receiveTurn(t, turns); v.Message != "new" {
-				t.Fatalf("replayed old queue while paused: %q", v.Message)
-			}
-			if mode == "manual" {
-				if o, err := r.Options(); err != nil || o.Paused {
-					t.Fatal("operator message did not start manual project", err)
-				}
-				if v := receiveTurn(t, turns); v.Message != "old" {
-					t.Fatal("lost queued message")
-				}
-			} else if o, err := r.Options(); err != nil || !o.Paused {
-				t.Fatal("automatic project started from message", err)
-			}
+	t.Run("manual", func(t *testing.T) {
+		cfg := fixtureConfig(t)
+		p, err := project.Create(cfg.Root, "saved", "manual")
+		check(t, err)
+		defer p.Close()
+		turns := make(chan agent.LocalTurn, 6)
+		run := func(ctx context.Context, _ agent.Config, turn agent.LocalTurn) (string, error) {
+			turns <- turn
+			return "done", nil
+		}
+		r, err := rt.OpenPaused(t.Context(), p, cfg, run)
+		check(t, err)
+		r.Close()
+		_, err = p.DB.Exec("UPDATE options SET paused=0")
+		check(t, err)
+		_, err = p.DB.Exec("INSERT INTO turns(session_id,message,queued_ms,request_key) VALUES(?,?,?,?)", p.Info.MainID, "old", 1, "user:before")
+		check(t, err)
+		r, err = rt.OpenPaused(t.Context(), p, cfg, run)
+		check(t, err)
+		defer r.Close()
+		o, err := r.Options()
+		check(t, err)
+		if !o.Paused || r.Pause(false) == nil {
+			t.Fatal("manual service cold start was not held for operator")
+		}
+		_, err = r.SendFiles("main", "new", nil)
+		check(t, err)
+		if v := receiveTurn(t, turns); v.Message != "new" {
+			t.Fatalf("replayed manual queue while paused: %q", v.Message)
+		}
+		if o, err := r.Options(); err != nil || o.Paused {
+			t.Fatal("operator message did not start manual project", err)
+		}
+		if v := receiveTurn(t, turns); v.Message != "old" {
+			t.Fatal("lost queued manual message")
+		}
+	})
+	t.Run("automatic preserves window state", func(t *testing.T) {
+		cfg := fixtureConfig(t)
+		p, err := project.Create(cfg.Root, "saved-auto", "auto")
+		check(t, err)
+		defer p.Close()
+		turns := make(chan agent.LocalTurn, 6)
+		run := func(ctx context.Context, _ agent.Config, turn agent.LocalTurn) (string, error) {
+			turns <- turn
+			return "done", nil
+		}
+		r, err := rt.OpenPaused(t.Context(), p, cfg, run)
+		check(t, err)
+		r.Close()
+		_, err = p.DB.Exec("UPDATE options SET paused=0,manual_start=0,server='fixture',start_ms=?,end_ms=?",
+			time.Now().Add(-time.Hour).UnixMilli(), time.Now().Add(time.Hour).UnixMilli())
+		check(t, err)
+		_, err = p.DB.Exec("INSERT INTO turns(session_id,message,queued_ms,request_key) VALUES(?,?,?,?)", p.Info.MainID, "old", 1, "user:before")
+		check(t, err)
+		r, err = rt.OpenPaused(t.Context(), p, cfg, run)
+		check(t, err)
+		defer r.Close()
+		o, err := r.Options()
+		check(t, err)
+		if o.Paused || !o.InWindow("auto") {
+			t.Fatalf("automatic cold start did not preserve active window: %+v", o)
+		}
+		if v := receiveTurn(t, turns); v.Message != "old" {
+			t.Fatalf("automatic cold start lost queued message: %q", v.Message)
+		}
+	})
+	t.Run("automatic preserves manual close", func(t *testing.T) {
+		cfg := fixtureConfig(t)
+		p, err := project.Create(cfg.Root, "saved-auto-paused", "auto")
+		check(t, err)
+		defer p.Close()
+		r, err := rt.OpenPaused(t.Context(), p, cfg, func(context.Context, agent.Config, agent.LocalTurn) (string, error) {
+			return "done", nil
 		})
-	}
+		check(t, err)
+		r.Close()
+		_, err = p.DB.Exec("UPDATE options SET paused=1,manual_start=0,server='fixture',start_ms=?,end_ms=?",
+			time.Now().Add(-time.Hour).UnixMilli(), time.Now().Add(time.Hour).UnixMilli())
+		check(t, err)
+		r, err = rt.OpenPaused(t.Context(), p, cfg, func(context.Context, agent.Config, agent.LocalTurn) (string, error) {
+			return "done", nil
+		})
+		check(t, err)
+		defer r.Close()
+		o, err := r.Options()
+		check(t, err)
+		if !o.Paused || o.InWindow("auto") {
+			t.Fatalf("automatic cold start cleared manual close: %+v", o)
+		}
+	})
 }
 
 func TestBlockedChildIsLocal(t *testing.T) {
@@ -393,7 +440,7 @@ func TestBlockedChildIsLocal(t *testing.T) {
 		turns <- v
 		if v.Role == "solver" {
 			if strings.HasSuffix(v.Message, "missing") {
-				return "", &agent.ResearchIncompleteError{Status: "blocked", Detail: "missing file"}
+				return "", &agent.TurnIncompleteError{Status: "blocked", Detail: "missing file"}
 			}
 			<-ctx.Done()
 			close(stopped)

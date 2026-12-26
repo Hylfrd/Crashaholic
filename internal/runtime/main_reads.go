@@ -5,7 +5,6 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/internal/project"
 	"github.com/Autumn-27/norma/tool"
 )
@@ -138,11 +137,6 @@ func (r *Runtime) feed(a args, query string, params ...any) (any, error) {
 		if err = json.Unmarshal([]byte(raw), &data); err != nil {
 			return nil, err
 		}
-		for k, value := range data {
-			if text, ok := value.(string); ok {
-				data[k] = agent.RedactResearchText(text)
-			}
-		}
 		v, err = json.Marshal(data)
 		if err != nil {
 			return nil, err
@@ -200,7 +194,6 @@ func (r *Runtime) sessionStatus(a args) (any, error) {
 	}
 	for _, st := range team {
 		if st.ID == s.ID {
-			st.Result = agent.RedactResearchText(st.Result)
 			var total int64
 			err = r.P.DB.QueryRow("SELECT coalesce(sum(total),0) FROM session_tokens WHERE session_id=?", s.ID).Scan(&total)
 			return map[string]any{"session": st, "challenge_id": s.ChallengeID, "tokens": total}, err
@@ -223,7 +216,6 @@ func (r *Runtime) sessionHistory(a args) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		body = agent.RedactResearchText(body)
 		return readContent(strings.NewReader(body), int64(len(body)), a, r.Config.Tools.ReadMax)
 	}
 	if a["part"] != "" || a["offset"] != "" || a["byte_offset"] != "" {

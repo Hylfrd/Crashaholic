@@ -4,9 +4,11 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
+	autop "github.com/Autumn-27/artex/internal/auto"
 	"github.com/Autumn-27/artex/internal/runtime"
 	"github.com/Autumn-27/artex/internal/service"
 	"github.com/gdamore/tcell/v2"
@@ -15,6 +17,9 @@ import (
 
 type projectPanel struct {
 	before, next runtime.Options
+	beforeAuto   int
+	autoMax      int
+	mode         string
 	zone         *time.Location
 	servers      []string
 	row          int
@@ -29,6 +34,7 @@ const (
 	projectWriteups
 	projectWebSearch
 	projectServer
+	projectAutoLimit
 )
 
 func (a *app) openProjectPanel() {
@@ -38,7 +44,15 @@ func (a *app) openProjectPanel() {
 		a.note = err.Error()
 		return
 	}
-	p := &projectPanel{before: o, next: o}
+	p := &projectPanel{before: o, next: o, mode: a.board.Mode}
+	if a.board.Mode == "auto" {
+		var policy autop.Policy
+		if err := a.backend.call(service.Request{Action: "auto-policy"}, &policy); err != nil {
+			a.note = err.Error()
+			return
+		}
+		p.beforeAuto, p.autoMax = policy.MaxActiveChallenges, policy.MaxActiveChallenges
+	}
 	if a.board.Mode == "manual" {
 		p.first, p.row = projectWriteups, projectWriteups
 	}
@@ -56,6 +70,7 @@ func (a *app) openProjectPanel() {
 }
 
 const localClock = "2006-01-02 15:04"
+const projectSavedNote = "项目设置已保存"
 
 func (a *app) projectSummary(x, bottom int) {
 	if bottom < 16 {
@@ -69,23 +84,26 @@ func (a *app) projectSummary(x, bottom int) {
 		}
 		return
 	}
-	if o.Unscheduled() || o.Server == "" {
-		a.put(x+2, 14, 22, "等待配置", dim, panel, false)
-		a.put(x+2, 15, 22, "MCP 或赛程未设置", text, panel, false)
-		return
+	a.put(x+2, 14, 22, "项目 MCP", dim, panel, false)
+	server := o.Server
+	if server == "" {
+		server = "未选择"
 	}
+	a.put(x+2, 15, 22, server, text, panel, false)
 	if bottom < 17 {
 		return
 	}
-	loc, err := time.LoadLocation(o.Zone)
-	if err != nil {
-		return
+	schedule := "未到赛程"
+	switch {
+	case o.ManualStart && o.InWindow("auto"):
+		schedule = "手动运行中"
+	case o.Server == "" || o.Start <= 0 || o.End <= o.Start:
+		schedule = "未设置"
+	case o.InWindow("auto"):
+		schedule = "运行中"
 	}
-	a.put(x+2, 14, 22, o.Zone, dim, panel, false)
-	for i, ms := range []int64{o.Start, o.End} {
-		label := []string{"开始  ", "结束  "}[i]
-		a.put(x+2, 15+i, 22, label+time.UnixMilli(ms).In(loc).Format("01-02 15:04"), text, panel, false)
-	}
+	a.put(x+2, 16, 22, "赛程", dim, panel, false)
+	a.put(x+2, 17, 22, schedule, text, panel, false)
 }
 
 func (p *projectPanel) clock(ms int64) string {
@@ -107,11 +125,38 @@ func (p *projectPanel) fields() []string {
 		}
 		return "关闭"
 	}
-	return []string{o.Zone, p.clock(o.Start), p.clock(o.End), onOff(o.Writeups), onOff(o.WebSearch), o.Server}
+	fields := []string{o.Zone, p.clock(o.Start), p.clock(o.End), onOff(o.Writeups), onOff(o.WebSearch), o.Server}
+	if p.mode == "auto" {
+		fields = append(fields, strconv.Itoa(p.autoMax))
+	}
+	return fields
+}
+
+func projectFieldNames(mode string) []string {
+	names := []string{"比赛时区", "开始时间", "结束时间", "生成 Writeup", "网络搜索", "项目 MCP"}
+	if mode == "auto" {
+		names = append(names, "自动接题上限")
+	}
+	return names
+}
+
+func (p *projectPanel) fieldCount() int {
+	if p.mode == "auto" {
+		return projectAutoLimit + 1
+	}
+	return projectServer + 1
 }
 
 func (p *projectPanel) apply(value string) error {
 	v := strings.TrimSpace(value)
+	if p.row == projectAutoLimit {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 || n > 20 {
+			return fmt.Errorf("请输入 1 到 20 之间的整数")
+		}
+		p.autoMax = n
+		return nil
+	}
 	if p.row == projectZone {
 		loc, err := time.LoadLocation(v)
 		if err != nil || v == "" || v == "Local" {
@@ -152,26 +197,34 @@ func (a *app) saveProjectPanel() {
 			return
 		}
 	}
-	if p.next == p.before {
-		a.note = "当前设置已保存"
+	runtimeChanged := p.next != p.before
+	autoChanged := p.mode == "auto" && p.autoMax != p.beforeAuto
+	if !runtimeChanged && !autoChanged {
+		a.note = projectSavedNote
 		return
 	}
-	if err := a.backend.call(service.Request{Action: "configure", Before: p.before, Next: p.next}, nil); err != nil {
-		a.note = err.Error()
-		return
+	if runtimeChanged {
+		if err := a.backend.call(service.Request{Action: "configure", Before: p.before, Next: p.next}, nil); err != nil {
+			a.note = err.Error()
+			return
+		}
 	}
-	a.note = "项目设置已保存"
+	if autoChanged {
+		if err := a.backend.call(service.Request{Action: "auto-configure", AutoMaxChallenges: p.autoMax}, nil); err != nil {
+			a.note = err.Error()
+			return
+		}
+	}
+	a.note = projectSavedNote
 	a.refresh()
 	if a.disconnected {
 		return
 	}
-	// The service may also disarm a changed schedule. Use its committed
+	// The service may also normalize schedule overrides. Use its committed
 	// options as the baseline for the next edit in this same panel.
 	p.before, p.next = a.board.Options, a.board.Options
+	p.beforeAuto = p.autoMax
 	p.zone, _ = time.LoadLocation(p.next.Zone)
-	if a.board.Mode == "auto" && a.board.Paused && p.next.Server != "" && p.next.End > time.Now().UnixMilli() {
-		a.note = "项目设置已保存。Esc 返回后按 P 启用赛程"
-	}
 }
 
 func (a *app) editProjectField() {
@@ -186,7 +239,7 @@ func (a *app) projectKey(e *tcell.EventKey) {
 	p := a.panelOptions
 	k := e.Key()
 	if a.pasted {
-		if p.row < projectWriteups && k == tcell.KeyRune {
+		if (p.row < projectWriteups || p.row == projectAutoLimit) && k == tcell.KeyRune {
 			if !p.editing {
 				a.editProjectField()
 			}
@@ -222,7 +275,7 @@ func (a *app) projectKey(e *tcell.EventKey) {
 	case tcell.KeyEnter:
 		a.saveProjectPanel()
 	case tcell.KeyF2, tcell.KeyRune:
-		if p.row < projectWriteups {
+		if p.row < projectWriteups || p.row == projectAutoLimit {
 			a.editProjectField()
 			if k == tcell.KeyRune {
 				a.draft.edit(e, false)
@@ -233,7 +286,7 @@ func (a *app) projectKey(e *tcell.EventKey) {
 		if k == tcell.KeyUp || k == tcell.KeyBacktab {
 			d = -1
 		}
-		count := projectServer - p.first + 1
+		count := p.fieldCount() - p.first
 		p.row = p.first + (p.row-p.first+d+count)%count
 	case tcell.KeyDelete:
 		switch p.row {
@@ -274,41 +327,29 @@ func (a *app) drawProjectPanel() {
 	if a.h >= 24 {
 		step = 2
 	}
-	h := 7 + (projectServer-p.first+1)*step
+	h := 7 + (p.fieldCount()-p.first)*step
 	x, y := (a.w-w)/2, (a.h-1-h)/2
 	a.fill(x, y, w, h, panel)
 	a.put(x, y, w, strings.Repeat("━", w), brand, panel, false)
 	a.put(x+3, y+1, w-6, "项目设置    "+a.board.Name, white, panel, true)
-	status := "未设置赛程"
-	now := time.Now().UnixMilli()
-	switch {
-	case a.board.Mode == "manual":
+	status := "未到赛程"
+	if a.board.Mode == "manual" {
 		status = a.board.Phase
-	case (o.Start == 0) != (o.End == 0) || o.Start > 0 && o.End <= o.Start:
-		status = "赛程不完整"
-	case a.board.Mode == "auto" && o.Server == "":
-		status = "未选择比赛服务"
-	case o.End > 0 && now >= o.End:
-		status = "已结束"
-	case o.Start > now:
-		status = "未开始"
-	case o.Start > 0:
-		status = "比赛中"
-	}
-	if a.board.Paused {
-		if a.board.Mode == "manual" {
-			status = "已暂停"
-		} else {
-			status += "   已暂停"
+	} else {
+		switch {
+		case o.ManualStart && o.InWindow("auto"):
+			status = "手动运行中"
+		case o.Server == "":
+			status = "未选择比赛服务"
+		case o.Start <= 0 || o.End <= o.Start || (o.Start == 0) != (o.End == 0):
+			status = "赛程不完整"
+		case o.InWindow("auto"):
+			status = "赛程运行中"
 		}
-	}
-	if a.board.Mode == "auto" && o.End > o.Start && o.Start > 0 {
-		minutes := (o.End - o.Start) / 60000
-		status += fmt.Sprintf("   时长 %d 小时 %d 分", minutes/60, minutes%60)
 	}
 	a.put(x+3, y+3, w-6, modeName(a.board.Mode)+"    "+status, mint, panel, false)
 	values := p.fields()
-	for i, name := range []string{"比赛时区", "开始时间", "结束时间", "生成 Writeup", "网络搜索", "项目 MCP"} {
+	for i, name := range projectFieldNames(p.mode) {
 		if i < p.first {
 			continue
 		}
@@ -320,24 +361,34 @@ func (a *app) drawProjectPanel() {
 		a.fill(x+2, row, w-4, 1, bg)
 		a.put(x+3, row, 17, name, fg, bg, true)
 		v := values[i]
+		placeholder := false
 		if v == "" {
-			v = "未设置"
+			placeholder = true
+			if i == projectStart || i == projectEnd {
+				v = "YYYY-MM-DD HH:MM"
+			} else {
+				v = "未设置"
+			}
 		}
 		if p.editing && p.row == i {
 			a.fill(x+21, row, w-25, 1, panel)
 			a.input(x+21, row, w-25)
-		} else if i >= projectWriteups {
+		} else if i >= projectWriteups && i <= projectServer {
 			a.put(x+21, row, 2, "‹", mint, bg, true)
 			a.put(x+24, row, w-31, v, fg, bg, false)
 			a.put(x+w-5, row, 2, "›", mint, bg, true)
 		} else {
-			a.put(x+21, row, w-25, v, fg, bg, false)
+			valueFG := fg
+			if placeholder && i != p.row {
+				valueFG = dim
+			}
+			a.put(x+21, row, w-25, v, valueFG, bg, false)
 		}
 		if !p.editing {
 			click := func(k tcell.Key) func() {
 				return func() { p.row = i; a.projectKey(tcell.NewEventKey(k, 0, 0)) }
 			}
-			if i >= projectWriteups {
+			if i >= projectWriteups && i <= projectServer {
 				a.hits = append(a.hits, hit{x + 2, row, 18, 1, func() { p.row = i; a.note = "" }},
 					hit{x + 20, row, 4, 1, click(tcell.KeyLeft)}, hit{x + 24, row, w - 26, 1, click(tcell.KeyRight)})
 			} else {
@@ -346,15 +397,17 @@ func (a *app) drawProjectPanel() {
 		}
 	}
 	prefix, confirm, cancel := "↑↓ 选择    ←→ 切换    ", "Enter 保存", "Esc 退出"
-	if p.row < projectWriteups {
+	if p.row < projectWriteups || p.row == projectAutoLimit {
 		prefix = "↑↓ 选择    F2 编辑    "
 		if p.editing {
 			prefix = "Tab 下一项    "
-			if p.row != projectZone {
-				prefix += "YYYY-MM-DD HH:MM    "
+			if p.row == projectStart || p.row == projectEnd {
+				prefix += "格式 YYYY-MM-DD HH:MM    "
+			} else if p.row == projectZone {
+				prefix += "例如 Asia/Shanghai 或 UTC    "
 			}
-		} else if p.row != projectZone {
-			prefix += "Del 清空    "
+		} else if p.row == projectStart || p.row == projectEnd {
+			prefix += "格式 YYYY-MM-DD HH:MM    Del 清空    "
 		}
 	}
 	a.put(x+3, y+h-2, w-6, a.note, gold, panel, false)

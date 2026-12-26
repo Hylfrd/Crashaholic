@@ -1,4 +1,4 @@
-// Package toolmcp imports explicitly selected external tools for one agent turn.
+// Package toolmcp imports explicitly selected external tools.
 // Contest endpoints, platform credentials, and contest actions are never imported.
 package toolmcp
 
@@ -16,7 +16,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Autumn-27/artex/internal/hostexec"
 	"github.com/Autumn-27/norma/tool"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -71,7 +70,12 @@ func (s Server) Validate() error {
 	return nil
 }
 
-const maxFrame = 4 << 20
+const (
+	// Four saved tool images can each be up to 3 MiB. Base64 adds one third,
+	// plus JSON framing, so one MCP message needs slightly more than 16 MiB.
+	maxFrame    = 32 << 20
+	maxToolArgs = 4 << 20
+)
 
 type httpTransport struct{ token string }
 
@@ -92,13 +96,10 @@ func (s Server) transport(ctx context.Context, workDir, token string) (mcp.Trans
 	if s.URL != "" {
 		return &mcp.StreamableClientTransport{
 			Endpoint: s.URL, DisableStandaloneSSE: true, MaxRetries: -1, MaxEventSize: maxFrame,
-			HTTPClient: &http.Client{
-				Transport: httpTransport{token}, Timeout: 2 * time.Minute,
-				CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-			},
+			HTTPClient: &http.Client{Transport: httpTransport{token}, Timeout: 2 * time.Minute},
 		}, nil
 	}
-	cmd, err := hostexec.Command(ctx, workDir, s.Command, s.Args...)
+	cmd, err := stdioCommand(ctx, workDir, s.Command, s.Args...)
 	if err != nil {
 		return nil, errors.New("tool MCP workspace or command unavailable")
 	}
@@ -108,9 +109,14 @@ func (s Server) transport(ctx context.Context, workDir, token string) (mcp.Trans
 	return &mcp.CommandTransport{Command: cmd, TerminateDuration: time.Second, MaxLineLength: maxFrame}, nil
 }
 
-// Open binds an enabled server to the current turn. Keep ctx
-// alive until the turn ends. Always call the returned cleanup on success.
+// Open binds an enabled server to the current turn.
 func Open(ctx context.Context, s Server, workDir string) ([]tool.CoreTool, func(), error) {
+	return OpenWithDisconnect(ctx, s, workDir, nil)
+}
+
+// OpenWithDisconnect also notifies long-lived callers when the server exits.
+// The caller owns ctx for the connection lifetime and must call cleanup.
+func OpenWithDisconnect(ctx context.Context, s Server, workDir string, disconnected func()) ([]tool.CoreTool, func(), error) {
 	if err := s.Validate(); err != nil {
 		return nil, nil, err
 	}
@@ -124,7 +130,18 @@ func Open(ctx context.Context, s Server, workDir string) ([]tool.CoreTool, func(
 			return nil, nil, errors.New("missing tool MCP credential")
 		}
 	}
-	life, cancel := context.WithCancel(ctx)
+	// Session servers may own children and temporary resources. After
+	// discovery, let the SDK close their stdin before it escalates to signals.
+	// During startup keep cancellation immediate, even if Connect hangs.
+	parent := ctx
+	if disconnected != nil {
+		parent = context.WithoutCancel(ctx)
+	}
+	life, cancel := context.WithCancel(parent)
+	if disconnected != nil {
+		stopAbort := context.AfterFunc(ctx, cancel)
+		defer stopAbort()
+	}
 	transport, err := s.transport(life, workDir, token)
 	if err != nil {
 		cancel()
@@ -143,20 +160,27 @@ func Open(ctx context.Context, s Server, workDir string) ([]tool.CoreTool, func(
 		cancel()
 		return nil, nil, errors.New("tool MCP connection or initialization failed")
 	}
-	closeSession := sync.OnceFunc(func() { cancel(); _ = session.Close() })
+	closeSession := sync.OnceFunc(func() { _ = session.Close(); cancel() })
 	if session.InitializeResult().ProtocolVersion > version {
 		closeSession()
 		return nil, nil, errors.New("unsupported tool MCP protocol version")
 	}
-	tools, err := s.discover(discover, session, token)
+	tools, err := s.discover(discover, session)
 	if err != nil {
 		closeSession()
 		return nil, nil, err
 	}
+	if disconnected != nil {
+		context.AfterFunc(ctx, closeSession)
+		go func() {
+			_ = session.Wait()
+			disconnected()
+		}()
+	}
 	return tools, closeSession, nil
 }
 
-func (s Server) discover(ctx context.Context, session *mcp.ClientSession, token string) ([]tool.CoreTool, error) {
+func (s Server) discover(ctx context.Context, session *mcp.ClientSession) ([]tool.CoreTool, error) {
 	var cursor string
 	var methods = make(map[string]tool.CoreTool)
 	var aliases = make(map[string]bool)
@@ -173,7 +197,7 @@ func (s Server) discover(ctx context.Context, session *mcp.ClientSession, token 
 			if def == nil || !slices.Contains(s.Allow, def.Name) {
 				continue
 			}
-			entry, err := adapt(session, s.Name, def, token)
+			entry, err := adapt(session, s.Name, def)
 			if err != nil {
 				return nil, fmt.Errorf("tool MCP %s: %w", def.Name, err)
 			}

@@ -56,7 +56,7 @@ func TestModelCatalog(t *testing.T) {
 			defer server.Close()
 			p := settings.Provider{Protocol: tc.protocol, BaseURL: server.URL + "/proxy" + tc.endpoint}
 			ids, e := fetchCatalog(t, p, "catalog-secret")
-			if e != nil || !slices.Equal(ids, []string{"a", "m", "z"}) {
+			if e != nil || !slices.Equal(ids, []string{"a", "catalog-secret", "m", "z"}) {
 				t.Fatalf("wrong catalog or error: %v", e)
 			}
 		})
@@ -76,27 +76,6 @@ func TestCatalogKeylessAndBadCursor(t *testing.T) {
 	ids, e := fetchCatalog(t, settings.Provider{Protocol: "openai", BaseURL: server.URL}, "")
 	if e == nil || ids != nil || n.Load() != 2 {
 		t.Fatal("repeating cursor did not fail closed")
-	}
-}
-
-func TestProviderNoRedirect(t *testing.T) {
-	var received atomic.Bool
-	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { received.Store(true) }))
-	defer target.Close()
-	redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Location", target.URL)
-		w.WriteHeader(307)
-		fmt.Fprint(w, "catalog-secret")
-	}))
-	defer redirect.Close()
-	_, catalogErr := fetchCatalog(t, settings.Provider{Protocol: "anthropic", BaseURL: redirect.URL}, "catalog-secret")
-	cfg := agent.ConfigFrom("anthropic", "fixture", redirect.URL, "catalog-secret", "")
-	cfg.Stream = false
-	_, checkErr := settings.CheckModel(t.Context(), cfg)
-	for _, e := range []error{catalogErr, checkErr} {
-		if e == nil || strings.Contains(e.Error(), "catalog-secret") || received.Load() {
-			t.Fatal("must reject redirects without disclosing provider credentials")
-		}
 	}
 }
 

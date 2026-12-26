@@ -9,9 +9,8 @@ import (
 const (
 	DefaultDeepSeekSearchURL   = "https://api.deepseek.com"
 	DefaultDeepSeekSearchCount = 6
-	DefaultImageSearchCount    = 20
+	DefaultImageSearchCount    = 10
 	deepSeekSearchCredential   = "deepseek-search"
-	braveImageSearchCredential = "brave-image-search"
 )
 
 type SearchConfig struct {
@@ -35,8 +34,8 @@ func (s SearchConfig) Validate() error {
 	if s.Count < 1 || s.Count > 50 {
 		return errors.New("DeepSeek 搜索结果数量须在 1 到 50 之间")
 	}
-	if s.ImageCount < 1 || s.ImageCount > 200 {
-		return errors.New("图片搜索结果数量须在 1 到 200 之间")
+	if s.ImageCount < 1 || s.ImageCount > 50 {
+		return errors.New("DeepSeek 图片搜索结果数量须在 1 到 50 之间")
 	}
 	return nil
 }
@@ -62,15 +61,4 @@ func SetDeepSeekSearchKey(root, base, key string) error {
 		return DeleteCredential(root, deepSeekSearchCredential)
 	}
 	return SaveCredential(root, deepSeekSearchCredential, deepSeekSearchEndpoint(base), strings.TrimSpace(key))
-}
-
-func ReadBraveImageSearchKey(root string) (string, error) {
-	return ReadCredential(root, braveImageSearchCredential, "images|https://api.search.brave.com")
-}
-
-func SetBraveImageSearchKey(root, key string) error {
-	if strings.TrimSpace(key) == "" {
-		return DeleteCredential(root, braveImageSearchCredential)
-	}
-	return SaveCredential(root, braveImageSearchCredential, "images|https://api.search.brave.com", strings.TrimSpace(key))
 }

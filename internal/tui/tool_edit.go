@@ -17,7 +17,7 @@ type toolForm struct {
 	index, row                                    int
 	kind, name, summary, command, module, service string
 	members, python, args, allow, token, exposure string
-	bind, guide                                   string
+	bind, guide, lifetime                         string
 }
 
 func (a *app) editTool(index int) {
@@ -27,7 +27,7 @@ func (a *app) editTool(index int) {
 	}
 	f := &toolForm{index: index, kind: t.Kind, name: t.Name, summary: t.Summary,
 		members: strings.Join(t.Members, ", "), python: t.Python, allow: strings.Join(t.Allow, ", "),
-		token: t.TokenEnv, exposure: t.Exposure, bind: "否", guide: t.Guide}
+		token: t.TokenEnv, exposure: t.Exposure, bind: "否", guide: t.Guide, lifetime: t.Lifetime}
 	switch t.Kind {
 	case "CLI":
 		f.command = t.Path
@@ -41,6 +41,9 @@ func (a *app) editTool(index int) {
 	}
 	if f.exposure == "" {
 		f.exposure = "deferred"
+	}
+	if f.lifetime == "" {
+		f.lifetime = "turn"
 	}
 	if len(t.Args) > 0 {
 		data, _ := json.Marshal(t.Args)
@@ -69,6 +72,10 @@ func (f *toolForm) fields() []preference {
 					return "按需加载"
 				case "direct":
 					return "直接展示"
+				case "turn":
+					return "每轮新建"
+				case "session":
+					return "会话复用"
 				}
 				return s
 			}
@@ -96,6 +103,9 @@ func (f *toolForm) fields() []preference {
 		add("允许的方法", "服务提供的原始方法名，用逗号分隔", &f.allow)
 		add("令牌变量", "可选，只填环境变量名，不填令牌", &f.token)
 		add("展示方式", "", &f.exposure, "deferred", "direct")
+		if !f.remote() {
+			add("进程生命周期", "", &f.lifetime, "turn", "session")
+		}
 	}
 	add("用途", "可选，简述何时使用该工具", &f.summary)
 	add("绑定 Skill", "", &f.bind, "否", "是")
@@ -125,6 +135,9 @@ func (f *toolForm) tool() (settings.Tool, error) {
 		t.Path, t.Python = f.module, f.python
 	case "MCP":
 		t.Path, t.Allow, t.TokenEnv, t.Exposure = f.service, toolValues(f.allow), f.token, f.exposure
+		if !f.remote() && f.lifetime == "session" {
+			t.Lifetime = "session"
+		}
 		if !f.remote() && f.args != "" {
 			var args []any
 			if json.Unmarshal([]byte(f.args), &args) != nil || args == nil {

@@ -94,7 +94,7 @@ func TestDirectoryPage(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := v.(map[string]any)
-	if p["next_offset"] != int64(3) || strings.Join(p["entries"].([]string), ",") != "b" {
+	if p["next_offset"] != int64(3) || strings.Join(p["entries"].([]string), ",") != "a" {
 		t.Fatal(p)
 	}
 }

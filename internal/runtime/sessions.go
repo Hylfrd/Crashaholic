@@ -18,6 +18,7 @@ func (r *Runtime) StopTurn(id string, turnID, startedMS int64) error {
 		return errors.New("该轮已结束或已切换")
 	}
 	v.cancel(agent.AbortChatStoppedByUser)
+	r.stopIdleMCP("", id)
 	for _, j := range r.jobs {
 		if j.owner == id && j.turnID == turnID && j.running() {
 			j.cancel()
@@ -40,8 +41,21 @@ func (r *Runtime) Stop(id string) error {
 		return errors.New("missing session id")
 	}
 	r.stopJobs("", id)
-	_, err := r.P.DB.Exec("UPDATE turns SET status='cancelled',result='会话已停止，排队消息未执行。',finished_ms=? WHERE session_id=? AND status='queued'", time.Now().UnixMilli(), id)
-	return err
+	r.stopIdleMCP("", id)
+	now := time.Now().UnixMilli()
+	tx, err := r.P.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.Exec("UPDATE turns SET status='cancelled',result='会话已停止，排队消息未执行。',finished_ms=? WHERE session_id=? AND status='queued'", now, id); err != nil {
+		return err
+	}
+	if _, err = tx.Exec(`UPDATE helper_calls SET status='cancelled',charged=0,finished_ms=?,error='会话已停止，排队消息未执行。'
+ WHERE helper_session_id=? AND status IN ('reserved','paused')`, now, id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 func (r *Runtime) Refresh(id string) (project.Session, error) {
 	r.mu.Lock()

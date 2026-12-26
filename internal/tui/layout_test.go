@@ -13,6 +13,7 @@ func TestSettingsLayout(t *testing.T) {
 		t.Fatal(e)
 	}
 	c.Providers["sub2api"] = settings.Provider{Label: "Sub2API", Protocol: "openai", BaseURL: "https://example.invalid/v1"}
+	c.Providers["zsecond"] = settings.Provider{Label: "Second", Protocol: "openai", BaseURL: "https://example.invalid/v2"}
 	s := tcell.NewSimulationScreen("UTF-8")
 	if e = s.Init(); e != nil {
 		t.Fatal(e)
@@ -50,7 +51,7 @@ func TestSettingsLayout(t *testing.T) {
 		}
 		a.configKey(tcell.NewEventKey(tcell.KeyEscape, 0, 0))
 		a.prefs = preferences{page: providerPage, row: 1}
-		if got := screen(); strings.Contains(got, "密钥变量") || strings.Contains(got, "删除提供商") || !strings.Contains(got, "添加提供商") {
+		if got := screen(); strings.Contains(got, "密钥变量") || strings.Contains(got, "切换提供商") || strings.Contains(got, "添加提供商") || !strings.Contains(got, "[ ] 切换 提供商") || !strings.Contains(got, "N 新增") || !strings.Contains(got, "Del 删除") {
 			t.Fatal(got)
 		}
 		a.configKey(tcell.NewEventKey(tcell.KeyEnter, 0, 0))
@@ -71,7 +72,7 @@ func TestSettingsLayout(t *testing.T) {
 		for range 19 {
 			a.configKey(tcell.NewEventKey(tcell.KeyDown, 0, 0))
 		}
-		if got = screen(); !strings.Contains(got, "Writeup") || strings.Contains(got, "Max Turns") || strings.Contains(got, "Tab 切换") {
+		if got = screen(); !strings.Contains(got, "GPT Helper") || !strings.Contains(got, "Gemini Helper") || strings.Contains(got, "Max Turns") || strings.Contains(got, "Tab 切换") {
 			t.Fatal(got)
 		}
 	}

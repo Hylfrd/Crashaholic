@@ -24,10 +24,16 @@ type Limits struct {
 const DefaultWindowK = agent.DefaultWindowK
 
 type Role struct {
-	Window int    `toml:"context_window_k,omitempty"`
-	Effort string `toml:"reasoning_effort,omitempty"`
-	Model  string `toml:"model"`
+	Enabled *bool  `toml:"enabled,omitempty"`
+	Window  int    `toml:"context_window_k,omitempty"`
+	Effort  string `toml:"reasoning_effort,omitempty"`
+	Model   string `toml:"model"`
 }
+
+func (r Role) IsEnabled() bool {
+	return r.Enabled == nil || *r.Enabled
+}
+
 type Model struct {
 	Protocol   string `toml:"protocol,omitempty"`
 	ProviderID string `toml:"provider_id,omitempty"`
@@ -100,6 +106,10 @@ func Load(root string) (Config, error) {
 	for _, role := range []string{"main", "triage", "command", "solver", "writeup"} {
 		c.Agents[role] = Role{Model: "default", Effort: "max"}
 	}
+	for _, role := range []string{"gpt_helper", "gemini_helper"} {
+		enabled := true
+		c.Agents[role] = Role{Model: "default", Effort: "max", Enabled: &enabled}
+	}
 	c.Servers = map[string]contest.Config{}
 	c.Search = DefaultSearchConfig()
 	files := []struct {
@@ -117,6 +127,9 @@ func Load(root string) (Config, error) {
 	if err := c.Search.Validate(); err != nil {
 		return c, fmt.Errorf("search.toml: %w", err)
 	}
+	// Brave image search was removed. Drop its orphaned credential if an older
+	// installation left one behind; no active code reads or writes this ID.
+	_ = DeleteCredential(dir, "brave-image-search")
 	for id, p := range c.Providers {
 		if err := p.Validate(id); err != nil {
 			return c, fmt.Errorf("提供商 %s 校验失败，%w", id, err)
@@ -134,6 +147,16 @@ func Load(root string) (Config, error) {
 	for key, role := range c.Agents {
 		if role.Window != 0 && (role.Window < 32 || role.Window > 1000) {
 			return c, fmt.Errorf("%s 上下文须为 32 至 1000 K", key)
+		}
+	}
+	// Existing role files predate the helper switch. Omission means enabled so
+	// adding the field does not silently turn either helper off after upgrade.
+	for _, role := range []string{"gpt_helper", "gemini_helper"} {
+		r := c.Agents[role]
+		if r.Enabled == nil {
+			enabled := true
+			r.Enabled = &enabled
+			c.Agents[role] = r
 		}
 	}
 	return c, nil

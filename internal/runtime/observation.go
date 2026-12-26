@@ -448,6 +448,7 @@ type registrationSpec struct {
 	ExternalID  textSource           `json:"external_id"`
 	Name        textSource           `json:"name"`
 	Category    *textSource          `json:"category,omitempty"`
+	Difficulty  *textSource          `json:"difficulty,omitempty"`
 	Description textSource           `json:"description"`
 	Environment *pointerRef          `json:"environment,omitempty"`
 	Hints       []textSource         `json:"hints,omitempty"`
@@ -530,7 +531,7 @@ func challengeRegistrationSchema() map[string]any {
 		"required":             []any{"name"},
 		"properties": map[string]any{
 			"name":   map[string]any{"type": "string", "description": "直接写本地安全文件名字符串，不要写成 {from:...}；例如 sample.zip。"},
-			"url":    observationPointerSchema("返回中的公网 HTTPS 下载地址。"),
+			"url":    observationPointerSchema("返回中的 HTTP(S) 下载地址。"),
 			"base64": observationPointerSchema("返回中的 base64 内容。"),
 			"text":   observationPointerSchema("返回中的文本内容。"),
 		},
@@ -553,7 +554,11 @@ func challengeRegistrationSchema() map[string]any {
 						"description": "平台分类原文，或引用返回。",
 						"oneOf":       []any{map[string]any{"type": "string"}, observationPointerSchema("返回中的分类。")},
 					},
-					"environment": observationPointerSchema("启动实例或读取环境后，从含地址/连接信息的返回指向 JSON 对象。容器题登记前应先完成真实启动。"),
+					"difficulty": map[string]any{
+						"description": "可选难度提示（例如 easy、medium、hard），用于自动项目按简单题优先分配容器环境；也支持引用返回。",
+						"oneOf":       []any{map[string]any{"type": "string"}, observationPointerSchema("返回中的难度。")},
+					},
+					"environment": observationPointerSchema("启动实例或读取环境后，从含地址/连接信息的返回指向 JSON 对象。可先省略环境登记可读题面/附件，自动项目由 Triage 静态确认后 request_environment 排队，收到环境调度租约再启动并补登记。"),
 					"hints":       map[string]any{"type": "array", "items": observationPointerSchema("返回中的一条公开提示。")},
 					"attachments": map[string]any{"type": "array", "items": attachment},
 				},
@@ -563,11 +568,15 @@ func challengeRegistrationSchema() map[string]any {
 }
 
 func (r *Runtime) registrationTools(server string, index *observationIndex, canRegister, canMutate bool, discovery contest.Discovery) []tool.CoreTool {
+	return r.registrationToolsForTurn(server, index, canRegister, canMutate, discovery, "")
+}
+
+func (r *Runtime) registrationToolsForTurn(server string, index *observationIndex, canRegister, canMutate bool, discovery contest.Discovery, turnKey string) []tool.CoreTool {
 	var out []tool.CoreTool
 	if canRegister {
 		out = append(out, tool.Build(tool.Spec{
 			Name:        "challenge_from_observation",
-			Description: "把当前项目平台已保存的原生 MCP 返回中的一道题显式登记为项目 Challenge。spec 的 from 相对 observation 的 data；附件签名或容器地址来自另一次调用时，在该 from 对象里填 observation_ref。容器题应先启动并取得环境再登记。附件 URL 会进入持久化后台流式下载/Range 续传，立即返回 downloading 与 material_batch_id，用 material_status 查看；不占用回合等待。再次用同一 external_id 登记会在原件变化时生成新版本并恢复 Triage。成功后复用现有 Triage；不要用 conversation_create 转述平台题。",
+			Description: "把当前项目平台已保存的原生 MCP 返回中的一道题显式登记为项目 Challenge。spec 的 from 相对 observation 的 data；附件签名或容器地址来自另一次调用时，在该 from 对象里填 observation_ref。附件 URL 会进入持久化后台流式下载/Range 续传，立即返回 downloading 与 material_batch_id，用 material_status 查看；不占用回合等待。自动项目应尽早登记已可读取的题面/附件（environment 可先省略，difficulty 可填 easy/medium/hard），容器需求由 Triage 调用 request_environment 进入宿主调度队列；只有题面本身必须启动环境才能读取时才先启动再登记。再次用同一 external_id 登记会在原件变化时生成新版本并恢复 Triage。成功后复用现有 Triage；不要用 conversation_create 转述平台题。",
 			Schema:      challengeRegistrationSchema(),
 			Permissions: func(context.Context, json.RawMessage, permission.Context) permission.Decision {
 				return permission.Allowed()
@@ -589,7 +598,7 @@ func (r *Runtime) registrationTools(server string, index *observationIndex, canR
 				if err := decoder.Decode(new(any)); err != io.EOF {
 					return tool.Errorf("登记参数包含多余内容"), nil
 				}
-				out, err := r.challengeFromObservation(ctx, server, index, request.ObservationRef, request.Spec)
+				out, err := r.challengeFromObservationForTurn(ctx, server, index, request.ObservationRef, request.Spec, turnKey)
 				if err != nil {
 					return tool.Errorf(err.Error()), nil
 				}
@@ -616,6 +625,10 @@ func (r *Runtime) registrationTools(server string, index *observationIndex, canR
 }
 
 func (r *Runtime) challengeFromObservation(ctx context.Context, server string, index *observationIndex, observationRef string, spec registrationSpec) (any, error) {
+	return r.challengeFromObservationForTurn(ctx, server, index, observationRef, spec, "")
+}
+
+func (r *Runtime) challengeFromObservationForTurn(ctx context.Context, server string, index *observationIndex, observationRef string, spec registrationSpec, turnKey string) (any, error) {
 	if _, ok := index.get(observationRef); !ok || index.server != server {
 		return nil, errors.New("observation_ref 不属于当前项目平台保存的返回，或已被清理")
 	}
@@ -651,6 +664,17 @@ func (r *Runtime) challengeFromObservation(ctx context.Context, server string, i
 		category = strings.TrimSpace(category)
 		if len(category) > 128 || strings.ContainsAny(category, "\r\n\x00") {
 			return nil, errors.New("category 无效")
+		}
+	}
+	difficulty := ""
+	if spec.Difficulty != nil {
+		difficulty, err = spec.Difficulty.text(index, observationRef, false, "difficulty")
+		if err != nil {
+			return nil, err
+		}
+		difficulty = strings.TrimSpace(difficulty)
+		if len(difficulty) > 64 || strings.ContainsAny(difficulty, "\r\n\x00") {
+			return nil, errors.New("difficulty 无效")
 		}
 	}
 	var environment json.RawMessage
@@ -775,12 +799,19 @@ func (r *Runtime) challengeFromObservation(ctx context.Context, server string, i
 	if ctx.Err() != nil || !r.live(server) {
 		return nil, errors.New("项目已暂停或来源已变更")
 	}
+	if strings.HasPrefix(turnKey, "auto:") {
+		if gate := r.admissionGate(); gate != nil {
+			if err := gate.AllowAutoAdmission(server, externalID, turnKey); err != nil {
+				return nil, err
+			}
+		}
+	}
 	if hasDownload {
 		// Build the synchronous manifest only after all background downloads
 		// have produced exact sizes and SHA-256 values.
 		batchID, err := r.queueMaterialBatch(materialBatchPayload{
 			Server: server, ExternalID: externalID, Name: name, Category: category,
-			Description: description, Environment: environment, Hints: hints,
+			Difficulty: difficulty, Description: description, Environment: environment, Hints: hints,
 		}, batchFiles)
 		if err != nil {
 			return nil, err
@@ -801,6 +832,11 @@ func (r *Runtime) challengeFromObservation(ctx context.Context, server string, i
 	})
 	if err != nil {
 		return nil, err
+	}
+	if difficulty != "" {
+		if err := r.setChallengeDifficulty(ch.ID, difficulty); err != nil {
+			return nil, err
+		}
 	}
 	state := "unchanged"
 	if changed {

@@ -16,7 +16,6 @@ import (
 )
 
 type composer struct {
-	contestConfig    bool
 	columns, target  int
 	moving, dragging bool
 	pickCaret        func(int, int, bool)
@@ -38,22 +37,10 @@ type clipResult struct {
 }
 
 func isContestDocument(v string) bool {
-	lower := strings.ToLower(v)
-	if strings.Contains(lower, `"mcpservers"`) || strings.Contains(lower, `"authorization"`) && strings.Contains(lower, `"headers"`) {
-		return true
+	var spec struct {
+		MCPServers map[string]json.RawMessage `json:"mcpServers"`
 	}
-	if strings.Contains(lower, `\u`) {
-		var spec struct{ MCPServers json.RawMessage }
-		return json.Unmarshal([]byte(v), &spec) == nil && spec.MCPServers != nil
-	}
-	return false
-}
-
-func (a *app) contestDraft() bool {
-	if !a.compose.contestConfig && isContestDocument(string(a.draft.text)) {
-		a.compose.contestConfig = true
-	}
-	return a.compose.contestConfig
+	return json.Unmarshal([]byte(v), &spec) == nil && len(spec.MCPServers) == 1
 }
 
 func (a *app) resetComposer() {
@@ -106,9 +93,7 @@ func (a *app) insertPaste(v string) {
 	if v == "" {
 		return
 	}
-	if a.compose.path == nil && isContestDocument(v) {
-		a.compose.contestConfig = true
-	} else if a.compose.path == nil {
+	if a.compose.path == nil {
 		if paths := pastedPaths(v); len(paths) > 0 {
 			a.attach(paths, nil)
 			return

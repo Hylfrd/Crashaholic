@@ -1,4 +1,4 @@
-// Package reference implements DeepSeek's standalone Search API.
+// Package reference retrieves search results and web documents.
 package reference
 
 import (
@@ -160,11 +160,15 @@ func deepSeekStatusError(code int) error {
 		return errors.New("DeepSeek 搜索 API Key 无效，请在 设置 → 搜索 中重新填写")
 	case http.StatusPaymentRequired:
 		return errors.New("DeepSeek 账户余额不足，搜索请求未执行")
+	case http.StatusRequestTimeout:
+		return errors.New("DeepSeek 搜索读取请求超时，请重试")
+	case http.StatusRequestEntityTooLarge:
+		return errors.New("DeepSeek 搜索请求体过大")
 	case http.StatusTooManyRequests:
 		return errors.New("DeepSeek 搜索 QPS 超限，请稍后重试")
 	case http.StatusBadRequest:
 		return errors.New("DeepSeek 搜索请求参数无效")
-	case http.StatusInternalServerError, http.StatusGatewayTimeout:
+	case http.StatusInternalServerError, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
 		return fmt.Errorf("DeepSeek 搜索服务暂时不可用（HTTP %d）", code)
 	default:
 		return fmt.Errorf("DeepSeek 搜索返回 HTTP %d", code)

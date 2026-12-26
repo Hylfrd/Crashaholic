@@ -130,7 +130,7 @@ func (m *mdRenderer) toolField(label, value string) {
 			value = buf.String()
 		}
 	}
-	m.write(prefix, mdRow{{strings.ReplaceAll(value, "\t", "    "), mdBody.Foreground(text)}})
+	m.write(prefix, mdRow{{strings.ReplaceAll(value, "\t", "    "), mdBody.Foreground(text), historyAction{}}})
 }
 
 // A receipt or a user message separates consecutive calls, so folding
@@ -161,7 +161,7 @@ func (c *markdownCache) toolRows(group []line, width int, expanded bool, fold ma
 			color = mdBody.Foreground(gold)
 		}
 	}
-	c.rows = append(c.rows, mdRow{{rw.Truncate(title, width, "…"), color}})
+	c.rows = append(c.rows, mdRow{{rw.Truncate(title, width, "…"), color, historyAction{}}})
 	if !open {
 		return
 	}
@@ -180,7 +180,7 @@ func (c *markdownCache) toolRows(group []line, width int, expanded bool, fold ma
 		suffix := "  " + status + "  " + l.tool.elapsed
 		label := strings.Join(strings.Fields(l.Label), " ")
 		name := rw.Truncate(toolLabel(label), width-6-rw.StringWidth(suffix), "…")
-		c.rows = append(c.rows, mdRow{{"  │ " + icon + " ", mdMuted}, {name, mdBody}, {suffix, mdBody.Foreground(color)}})
+		c.rows = append(c.rows, mdRow{{"  │ " + icon + " ", mdMuted, historyAction{}}, {name, mdBody, historyAction{}}, {suffix, mdBody.Foreground(color), historyAction{}}})
 		if !fold[id] {
 			continue
 		}

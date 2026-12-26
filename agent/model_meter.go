@@ -37,19 +37,8 @@ func meterProvider(ctx context.Context, provider llm.Provider, mail *liveMail) l
 	if observer == nil {
 		observer = &ModelObserver{}
 	}
-	meter := &modelMeterProvider{Provider: provider, observer: observer, mail: mail}
-	if source, ok := provider.(interface{ ResearchModel() string }); ok {
-		return &modelMeterResearchProvider{modelMeterProvider: meter, source: source}
-	}
-	return meter
+	return &modelMeterProvider{Provider: provider, observer: observer, mail: mail}
 }
-
-type modelMeterResearchProvider struct {
-	*modelMeterProvider
-	source interface{ ResearchModel() string }
-}
-
-func (p *modelMeterResearchProvider) ResearchModel() string { return p.source.ResearchModel() }
 
 type modelMeterProvider struct {
 	llm.Provider

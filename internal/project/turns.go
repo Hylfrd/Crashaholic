@@ -8,16 +8,32 @@ import (
 // A queued turn with a start time is a continuation. Keep its original ID,
 // request key, input and uploads; never synthesize a second user request.
 func (p *Project) SetPaused(paused, user bool) error {
+	return p.setPaused(paused, false, user, false)
+}
+
+// SetAutoSchedule persists the automatic project's manual override. Closing
+// the schedule parks background work but keeps an in-flight Main reply alive.
+func (p *Project) SetAutoSchedule(paused, manualStart, user bool) error {
+	return p.setPaused(paused, manualStart, user, true)
+}
+
+func (p *Project) setPaused(paused, manualStart, user, keepMain bool) error {
 	tx, err := p.DB.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err = tx.Exec("UPDATE options SET paused=?", paused); err != nil {
+	if _, err = tx.Exec("UPDATE options SET paused=?,manual_start=?", paused, manualStart); err != nil {
 		return err
 	}
 	if paused {
-		if _, err = tx.Exec("UPDATE turns SET status='queued' WHERE status='running'"); err != nil {
+		query := "UPDATE turns SET status='queued' WHERE status='running'"
+		if keepMain {
+			query += " AND session_id<>?"
+			if _, err = tx.Exec(query, p.Info.MainID); err != nil {
+				return err
+			}
+		} else if _, err = tx.Exec(query); err != nil {
 			return err
 		}
 	} else if user {

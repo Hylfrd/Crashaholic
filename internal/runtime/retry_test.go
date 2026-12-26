@@ -144,7 +144,7 @@ func TestRetryAfterSuccessfulModelRequest(t *testing.T) {
 }
 
 func TestRetryPolicy(t *testing.T) {
-	for _, err := range []error{errors.New("unknown provider failure"), context.DeadlineExceeded, &agent.ResearchIncompleteError{Status: "interrupted"}} {
+	for _, err := range []error{errors.New("unknown provider failure"), context.DeadlineExceeded, &agent.TurnIncompleteError{Status: "interrupted"}} {
 		if !shouldRetryRun(err) {
 			t.Errorf("not retried: %v", err)
 		}
@@ -153,7 +153,7 @@ func TestRetryPolicy(t *testing.T) {
 		t.Error("canceled execution was retried")
 	}
 	for _, status := range []string{"blocked", "waiting", "cancelled", "paused", "stalled", "timed_out", "budget_exhausted"} {
-		if shouldRetryRun(&agent.ResearchIncompleteError{Status: status}) {
+		if shouldRetryRun(&agent.TurnIncompleteError{Status: status}) {
 			t.Errorf("replayed %s", status)
 		}
 	}
@@ -172,7 +172,7 @@ func TestProtocolFailureRetriesInSameTurnAndSucceeds(t *testing.T) {
 		mu.Unlock()
 		if attempts.Add(1) == 1 {
 			cause := &agent.FlashProtocolError{Code: "invalid_arguments", Detail: "工具参数必须是完整 JSON 对象，拒绝替换为默认空参数"}
-			return "", &agent.ResearchIncompleteError{Status: "failed", Detail: cause.Error(), Cause: cause}
+			return "", &agent.TurnIncompleteError{Status: "failed", Detail: cause.Error(), Cause: cause}
 		}
 		return "recovered", nil
 	})

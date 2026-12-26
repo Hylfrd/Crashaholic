@@ -72,16 +72,10 @@ func OpenWithToken(ctx context.Context, cfg Config, token string) (*Client, erro
 		if err != nil || endpoint.Hostname() == "" || endpoint.User != nil || (endpoint.Scheme != "http" && endpoint.Scheme != "https") {
 			return nil, errors.New("invalid MCP endpoint")
 		}
-		c.http = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		c.http = &http.Client{}
 	} else {
 		cmd := exec.Command(cfg.Command, cfg.Args...)
-		// Keep unrelated provider credentials out of the adapter subprocess.
-		cmd.Env = []string{}
-		for _, key := range []string{"PATH", "SystemRoot", "USERPROFILE", "HOME", "TEMP", "TMP", "TMPDIR", "LANG", cfg.TokenEnv} {
-			if v, ok := os.LookupEnv(key); ok && key != "" {
-				cmd.Env = append(cmd.Env, key+"="+v)
-			}
-		}
+		cmd.Env = os.Environ()
 		in, err := cmd.StdinPipe()
 		if err != nil {
 			return nil, err

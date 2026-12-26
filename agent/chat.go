@@ -8,7 +8,7 @@ import (
 )
 
 // A turn owns its SDK session. The next turn resumes the same transcript.
-func runSession(ctx context.Context, opts agentcore.Options, message string, research *ctfResearchRun, emit func(activity)) (string, error) {
+func runSession(ctx context.Context, opts agentcore.Options, message string, emit func(activity)) (string, error) {
 	s := agentcore.NewSession(opts)
 	defer s.Close()
 	// An absent transcript starts a new conversation. Other errors stop the turn.
@@ -16,9 +16,6 @@ func runSession(ctx context.Context, opts agentcore.Options, message string, res
 		if err := resumeSession(s, opts.SessionID); err != nil {
 			return "", err
 		}
-	}
-	if research != nil {
-		return captureCTFResearch(ctx, s, research, message, emit)
 	}
 	text, reason, err := captureRunSession(ctx, s, message, emit)
 	if observer, ok := ctx.Value(modelObserverKey{}).(*ModelObserver); ok && observer.Terminal != nil {

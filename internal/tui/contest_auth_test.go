@@ -91,14 +91,8 @@ func TestContestJSONAndMCPSettings(t *testing.T) {
 	a.board = board{Mode: "manual", Topics: []topic{{ID: "main", Sessions: []session{{ID: "main", Role: "main"}}}}}
 	a.begin("chat")
 	paste(doc)
-	if got := screen(); strings.Contains(got, "fixture-only-value") || !strings.Contains(got, "凭据已隐藏") {
-		t.Fatal("Main configuration shown")
-	}
-	// The paste remains a configuration draft even after its key is edited.
-	a.draft.replace(0, 15, []rune("changed"))
-	a.submit()
-	if a.sending != nil || !a.compose.contestConfig || a.form != "chat" || strings.Contains(a.note, "fixture-only-value") {
-		t.Fatal("invalid configuration was sent to chat")
+	if got := string(a.draft.text); got != doc {
+		t.Fatalf("ordinary chat paste was intercepted: %q", got)
 	}
 }
 

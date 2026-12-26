@@ -6,6 +6,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/Autumn-27/artex/internal/project"
 	"github.com/gdamore/tcell/v2"
 	rw "github.com/mattn/go-runewidth"
 	"github.com/yuin/goldmark"
@@ -28,8 +29,9 @@ type markdownCache struct {
 }
 
 type mdSpan struct {
-	value string
-	style tcell.Style
+	value  string
+	style  tcell.Style
+	action historyAction
 }
 
 type mdRow []mdSpan
@@ -69,30 +71,37 @@ func (c *markdownCache) render(lines []line, w int, expanded bool, fold map[int6
 		} else if l.messageKey != 0 {
 			c.nodes = append(c.nodes, foldNode{key: l.messageKey, row: len(c.rows), message: true})
 			if !l.messageOpen {
-				c.rows = append(c.rows, mdRow{{rw.Truncate("  › "+l.Text, w, "…"), mdMuted}})
+				c.rows = append(c.rows, mdRow{{rw.Truncate("  › "+l.Text, w, "…"), mdMuted, historyAction{}}})
 				continue
 			}
-			c.rows = append(c.rows, mdRow{{"  ⌄ ", mdMuted}, {l.Label, mdBody.Foreground(gold).Bold(true)}})
+			c.rows = append(c.rows, mdRow{{"  ⌄ ", mdMuted, historyAction{}}, {l.Label, mdBody.Foreground(gold).Bold(true), historyAction{}}})
 			m := mdRenderer{source: []byte(l.Text), width: w}
-			m.write("    ", mdRow{{l.Text, mdBody}})
+			if strings.Contains(l.Text, "](artifact:") {
+				// Only structured artifact links in member notices need
+				// Markdown parsing; ordinary notice text stays literal.
+				doc := mdParser.Parse(gmtext.NewReader(m.source))
+				m.blocks(doc, "    ")
+			} else {
+				m.write("    ", mdRow{{l.Text, mdBody, historyAction{}}})
+			}
 			c.rows = append(c.rows, m.rows...)
 			c.rows = append(c.rows, nil)
 			continue
 		}
 		if l.Label == "重试" {
 			m := mdRenderer{width: w}
-			m.write("  ", mdRow{{l.Text, mdBody.Foreground(gold)}})
+			m.write("  ", mdRow{{l.Text, mdBody.Foreground(gold), historyAction{}}})
 			c.rows = append(c.rows, m.rows...)
 			continue
 		}
 		if l.Label == "项目进度" {
 			m := mdRenderer{width: w}
-			m.write("  ", mdRow{{"进度  ", mdBody.Foreground(mint)}, {l.Text, mdBody}})
+			m.write("  ", mdRow{{"进度  ", mdBody.Foreground(mint), historyAction{}}, {l.Text, mdBody, historyAction{}}})
 			c.rows = append(c.rows, m.rows...)
 			continue
 		}
 		if l.Label == "简讯" {
-			c.rows = append(c.rows, mdRow{{rw.Truncate("  ↳ "+l.Text, w, "…"), mdMuted}})
+			c.rows = append(c.rows, mdRow{{rw.Truncate("  ↳ "+l.Text, w, "…"), mdMuted, historyAction{}}})
 			continue
 		}
 		color := mint
@@ -104,20 +113,57 @@ func (c *markdownCache) render(lines []line, w int, expanded bool, fold map[int6
 		case "Flag", "Writeup", "Writeup · 已发布", "平台检查恢复":
 			color = green
 		}
-		c.rows = append(c.rows, mdRow{{l.Label, mdBody.Foreground(color).Bold(true)}})
+		header := mdRow{{l.Label, mdBody.Foreground(color).Bold(true), historyAction{}}}
+		if l.action.Kind != "" {
+			badge := "  ⧉ 复制"
+			if l.action.Kind == project.ActionDownloadArtifact {
+				badge = "  ⬇ 下载 ZIP"
+			}
+			header = append(header, mdSpan{badge, mdBody.Foreground(blue).Underline(true), l.action})
+		}
+		c.rows = append(c.rows, header)
 		m := mdRenderer{source: []byte(l.Text), width: w}
 		// Local events, file names and flag values are literal data.
-		switch l.Label {
-		case "Main", "Command", "Triage", "Solver", "Writeup", "Writeup · 已发布":
+		switch {
+		case l.action.Kind == project.ActionCopyFlag:
+			m.write("  ", mdRow{{l.Text, mdBody, historyAction{}}})
+			annotateAction(m.rows, l.action)
+		case l.Label == "Main" || l.Label == "Command" || l.Label == "Triage" || l.Label == "Solver" || l.Label == "Writeup" || l.Label == "Writeup · 已发布":
 			doc := mdParser.Parse(gmtext.NewReader(m.source))
 			m.blocks(doc, "  ")
 		default:
-			m.write("  ", mdRow{{l.Text, mdBody}})
+			m.write("  ", mdRow{{l.Text, mdBody, historyAction{}}})
 		}
 		c.rows = append(c.rows, m.rows...)
 		c.rows = append(c.rows, nil)
 	}
 	return c.rows
+}
+
+func annotateAction(rows []mdRow, action historyAction) {
+	for i := range rows {
+		for j := range rows[i] {
+			if strings.TrimSpace(rows[i][j].value) == "" {
+				continue
+			}
+			rows[i][j].action = action
+		}
+	}
+}
+
+func artifactAction(dest string) historyAction {
+	if strings.HasPrefix(dest, "artifact://") {
+		dest = strings.TrimPrefix(dest, "artifact://")
+	} else if strings.HasPrefix(dest, "artifact:") {
+		dest = strings.TrimPrefix(dest, "artifact:")
+	} else {
+		return historyAction{}
+	}
+	id := strings.Trim(strings.TrimSpace(dest), "/")
+	if id == "" || strings.ContainsAny(id, " \t\r\n") {
+		return historyAction{}
+	}
+	return historyAction{Kind: project.ActionDownloadArtifact, TargetID: id}
 }
 
 func (row mdRow) draw(screen tcell.Screen, x, y int) {
@@ -151,7 +197,7 @@ func (m *mdRenderer) write(prefix string, spans mdRow) {
 		continued = strings.Repeat(" ", rw.StringWidth(prefix))
 	}
 	for _, r := range rows {
-		m.rows = append(m.rows, append(mdRow{{prefix, mdMuted}}, r...))
+		m.rows = append(m.rows, append(mdRow{{prefix, mdMuted, historyAction{}}}, r...))
 		prefix = continued
 	}
 }
@@ -175,7 +221,7 @@ func wrapSpans(parts mdRow, width int) []mdRow {
 			n := rw.RuneWidth(r)
 			if r == '\n' || col+n > width {
 				if i > start {
-					row = append(row, mdSpan{s[start:i], span.style})
+					row = append(row, mdSpan{s[start:i], span.style, span.action})
 				}
 				rows = append(rows, row)
 				row = nil
@@ -189,7 +235,7 @@ func wrapSpans(parts mdRow, width int) []mdRow {
 			col += n
 		}
 		if start < len(s) {
-			row = append(row, mdSpan{s[start:], span.style})
+			row = append(row, mdSpan{s[start:], span.style, span.action})
 		}
 	}
 	return append(rows, row)
@@ -204,12 +250,12 @@ func (m *mdRenderer) inline(node ast.Node, style tcell.Style) mdRow {
 			if !v.IsRaw() {
 				val = util.ResolveEntityNames(util.ResolveNumericReferences(util.UnescapePunctuations(val)))
 			}
-			out = append(out, mdSpan{string(val), style})
+			out = append(out, mdSpan{string(val), style, historyAction{}})
 			if v.SoftLineBreak() || v.HardLineBreak() {
-				out = append(out, mdSpan{"\n", style})
+				out = append(out, mdSpan{"\n", style, historyAction{}})
 			}
 		case *ast.String:
-			out = append(out, mdSpan{string(v.Value), style})
+			out = append(out, mdSpan{string(v.Value), style, historyAction{}})
 		case *ast.Emphasis:
 			emph := style.Italic(true)
 			if v.Level == 2 {
@@ -219,9 +265,9 @@ func (m *mdRenderer) inline(node ast.Node, style tcell.Style) mdRow {
 		case *ext.Strikethrough:
 			out = append(out, m.inline(v, style.StrikeThrough(true))...)
 		case *ast.CodeSpan:
-			out = append(out, mdSpan{strings.ReplaceAll(string(v.Text(m.source)), "\n", " "), mdCode})
+			out = append(out, mdSpan{strings.ReplaceAll(string(v.Text(m.source)), "\n", " "), mdCode, historyAction{}})
 		case *ast.AutoLink:
-			out = append(out, mdSpan{string(v.Label(m.source)), style.Foreground(blue).Underline(true)})
+			out = append(out, mdSpan{string(v.Label(m.source)), style.Foreground(blue).Underline(true), historyAction{}})
 		case *ast.Link, *ast.Image:
 			var dest string
 			switch link := n.(type) {
@@ -229,20 +275,28 @@ func (m *mdRenderer) inline(node ast.Node, style tcell.Style) mdRow {
 				dest = string(link.Destination)
 			case *ast.Image:
 				dest = string(link.Destination)
-				out = append(out, mdSpan{"图片 ", mdMuted})
+				out = append(out, mdSpan{"图片 ", mdMuted, historyAction{}})
 			}
-			out = append(out, m.inline(n, style.Foreground(blue).Underline(true))...)
-			if dest != "" && dest != string(n.Text(m.source)) && !strings.HasPrefix(strings.ToLower(dest), "data:") {
-				out = append(out, mdSpan{" (" + dest + ")", mdMuted})
+			linkStyle := style.Foreground(blue).Underline(true)
+			if action := artifactAction(dest); action.Kind != "" {
+				for _, span := range m.inline(n, linkStyle) {
+					span.action = action
+					out = append(out, span)
+				}
+			} else {
+				out = append(out, m.inline(n, linkStyle)...)
+				if dest != "" && dest != string(n.Text(m.source)) && !strings.HasPrefix(strings.ToLower(dest), "data:") {
+					out = append(out, mdSpan{" (" + dest + ")", mdMuted, historyAction{}})
+				}
 			}
 		case *ext.TaskCheckBox:
 			mark := "[ ] "
 			if v.IsChecked {
 				mark = "[x] "
 			}
-			out = append(out, mdSpan{mark, style.Foreground(mint)})
+			out = append(out, mdSpan{mark, style.Foreground(mint), historyAction{}})
 		default:
-			out = append(out, mdSpan{string(n.Text(m.source)), style})
+			out = append(out, mdSpan{string(n.Text(m.source)), style, historyAction{}})
 		}
 	}
 	return out
@@ -257,7 +311,7 @@ func (m *mdRenderer) blocks(parent ast.Node, prefix string) {
 		case *ast.Heading:
 			m.write(prefix, m.inline(n, mdBody.Foreground(mint).Bold(true)))
 		case *ast.ThematicBreak:
-			m.write(prefix, mdRow{{strings.Repeat("─", max(1, m.width-rw.StringWidth(prefix))), mdMuted}})
+			m.write(prefix, mdRow{{strings.Repeat("─", max(1, m.width-rw.StringWidth(prefix))), mdMuted, historyAction{}}})
 		case *ast.Blockquote:
 			m.blocks(n, prefix+"│ ")
 		case *ast.List:
@@ -272,10 +326,10 @@ func (m *mdRenderer) blocks(parent ast.Node, prefix string) {
 			}
 		case *ast.CodeBlock, *ast.FencedCodeBlock, *ast.HTMLBlock:
 			if f, ok := n.(*ast.FencedCodeBlock); ok && len(f.Language(m.source)) > 0 {
-				m.write(prefix, mdRow{{string(f.Language(m.source)), mdMuted}})
+				m.write(prefix, mdRow{{string(f.Language(m.source)), mdMuted, historyAction{}}})
 			}
 			source := strings.TrimSuffix(string(n.Text(m.source)), "\n")
-			m.write(prefix+"│ ", mdRow{{strings.ReplaceAll(source, "\t", "    "), mdCode}})
+			m.write(prefix+"│ ", mdRow{{strings.ReplaceAll(source, "\t", "    "), mdCode, historyAction{}}})
 		case *ext.Table:
 			m.table(n, prefix)
 		default:
@@ -330,7 +384,7 @@ func (m *mdRenderer) table(table ast.Node, prefix string) {
 			for j, cell := range row {
 				parts := slices.Clone(rows[0][j])
 				if i > 0 {
-					parts = append(parts, mdSpan{"  ", mdMuted})
+					parts = append(parts, mdSpan{"  ", mdMuted, historyAction{}})
 					parts = append(parts, cell...)
 				}
 				m.write(prefix, parts)
@@ -363,17 +417,17 @@ func (m *mdRenderer) table(table ast.Node, prefix string) {
 			lines = max(lines, len(columns[j]))
 		}
 		for k := range lines {
-			out := mdRow{{prefix, mdMuted}}
+			out := mdRow{{prefix, mdMuted, historyAction{}}}
 			for j, col := range columns {
 				if j != 0 {
-					out = append(out, mdSpan{" │ ", mdMuted})
+					out = append(out, mdSpan{" │ ", mdMuted, historyAction{}})
 				}
 				var cell mdRow
 				if k < len(col) {
 					cell = col[k]
 				}
 				out = append(out, cell...)
-				out = append(out, mdSpan{strings.Repeat(" ", max(0, widths[j]-cell.width())), mdMuted})
+				out = append(out, mdSpan{strings.Repeat(" ", max(0, widths[j]-cell.width())), mdMuted, historyAction{}})
 			}
 			m.rows = append(m.rows, out)
 		}
@@ -382,7 +436,7 @@ func (m *mdRenderer) table(table ast.Node, prefix string) {
 			for j, w := range widths {
 				bars[j] = strings.Repeat("─", w)
 			}
-			m.write(prefix, mdRow{{strings.Join(bars, "─┼─"), mdMuted}})
+			m.write(prefix, mdRow{{strings.Join(bars, "─┼─"), mdMuted, historyAction{}}})
 		}
 	}
 }

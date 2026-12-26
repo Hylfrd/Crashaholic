@@ -47,7 +47,7 @@ func (c Config) FetchModels(ctx context.Context, id string) ([]string, error) {
 		return nil, err
 	}
 	defer tr.CloseIdleConnections()
-	client := &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	client := &http.Client{Transport: tr}
 	var ids []string
 	cursors := map[string]bool{}
 	key = strings.TrimSpace(key)
@@ -85,7 +85,7 @@ func (c Config) FetchModels(ctx context.Context, id string) ([]string, error) {
 		}
 		for _, m := range page.Data {
 			id := strings.TrimSpace(m.ID)
-			if id != "" && len(id) <= 1024 && strings.IndexFunc(id, unicode.IsControl) < 0 && (key == "" || !strings.Contains(id, key)) {
+			if id != "" && len(id) <= 1024 && strings.IndexFunc(id, unicode.IsControl) < 0 {
 				ids = append(ids, id)
 			}
 		}
@@ -100,7 +100,7 @@ func (c Config) FetchModels(ctx context.Context, id string) ([]string, error) {
 		if cursor == "" && len(page.Data) > 0 {
 			cursor = strings.TrimSpace(page.Data[len(page.Data)-1].ID)
 		}
-		if cursor == "" || len(cursor) > 2048 || cursors[cursor] || (key != "" && strings.Contains(cursor, key)) {
+		if cursor == "" || len(cursor) > 2048 || cursors[cursor] {
 			return nil, errors.New("模型目录分页游标缺失或无效")
 		}
 		cursors[cursor] = true

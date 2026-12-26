@@ -1,6 +1,7 @@
 package contest
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/tls"
@@ -17,81 +18,40 @@ import (
 	"time"
 )
 
-// IsGlobalUnicast also accepts private, documentation and benchmark
-// networks. Exclude special-use ranges even for IPv4-mapped IPv6 answers.
-var specialFileNetworks = []netip.Prefix{
-	netip.MustParsePrefix("0.0.0.0/8"),
-	netip.MustParsePrefix("100.64.0.0/10"),
-	netip.MustParsePrefix("168.63.129.16/32"), // Azure host services
-	netip.MustParsePrefix("192.0.0.0/24"),
-	netip.MustParsePrefix("192.0.2.0/24"),
-	netip.MustParsePrefix("192.88.99.0/24"),
-	netip.MustParsePrefix("198.18.0.0/15"),
-	netip.MustParsePrefix("198.51.100.0/24"),
-	netip.MustParsePrefix("203.0.113.0/24"),
-	netip.MustParsePrefix("240.0.0.0/4"),
-	netip.MustParsePrefix("2001::/23"),
-	netip.MustParsePrefix("2001:db8::/32"),
-	netip.MustParsePrefix("2002::/16"),
-	netip.MustParsePrefix("3fff::/20"),
-}
-var publicIPv6 = netip.MustParsePrefix("2000::/3")
-
-func publicFileAddress(ip netip.Addr) bool {
-	if ip.Zone() != "" {
-		return false
-	}
-	ip = ip.Unmap()
-	if !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.Is6() && !publicIPv6.Contains(ip) {
-		return false
-	}
-	for _, block := range specialFileNetworks {
-		if block.Contains(ip) {
-			return false
-		}
-	}
-	return true
-}
-
 type fileNetwork struct {
+	web    bool
 	proxy  func(*http.Request) (*url.URL, error)
 	lookup func(context.Context, string, string) ([]netip.Addr, error)
 	dial   func(context.Context, string, string) (net.Conn, error)
 }
 
-var errFileAddress = errors.New("附件地址不可用或非公网地址")
-var errFileDNS = errors.New("附件域名解析失败")
+var errInvalidAddress = errors.New("地址无效")
+var errDNS = errors.New("域名解析失败")
 
-func (n fileNetwork) resolvePublic(ctx context.Context, host string) ([]netip.Addr, error) {
+func (n fileNetwork) resolveHost(ctx context.Context, host string) ([]netip.Addr, error) {
 	var err error
 	var ips []netip.Addr
 	if literal, e := netip.ParseAddr(host); e == nil {
 		ips = []netip.Addr{literal}
 	} else {
-		name := strings.TrimSuffix(strings.ToLower(host), ".")
-		if !strings.Contains(name, ".") || strings.HasSuffix(name, ".invalid") || strings.HasSuffix(name, ".localhost") || strings.HasSuffix(name, ".local") {
-			return nil, errFileAddress
+		if strings.TrimSpace(host) == "" {
+			return nil, errInvalidAddress
 		}
 		ips, err = n.lookup(ctx, "ip", host)
 		if err != nil || len(ips) == 0 {
-			return nil, errFileDNS
-		}
-	}
-	for _, ip := range ips {
-		if !publicFileAddress(ip) {
-			return nil, errFileAddress
+			return nil, errDNS
 		}
 	}
 	return ips, nil
 }
 
 // Pass only previously checked numeric addresses to the socket dialer.
-func (n fileNetwork) dialPublic(ctx context.Context, network, address string) (net.Conn, error) {
+func (n fileNetwork) dialResolved(ctx context.Context, network, address string) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(address)
 	if err != nil {
-		return nil, errFileAddress
+		return nil, errInvalidAddress
 	}
-	ips, err := n.resolvePublic(ctx, host)
+	ips, err := n.resolveHost(ctx, host)
 	if err != nil {
 		return nil, err
 	}
@@ -109,24 +69,6 @@ func (n fileNetwork) dialPublic(ctx context.Context, network, address string) (n
 
 func systemNetwork() fileNetwork {
 	return fileNetwork{proxy: http.ProxyFromEnvironment, lookup: net.DefaultResolver.LookupNetIP, dial: (&net.Dialer{Timeout: 10 * time.Second}).DialContext}
-}
-
-// FetchPublicFile downloads an explicitly registered public HTTPS file without
-// forwarding MCP credentials or session headers.
-func (c *Client) FetchPublicFile(ctx context.Context, raw string, limit int) ([]byte, error) {
-	meta := map[string]any{"download_url": raw, "requires_auth": false}
-	var last error
-	for attempt := 0; attempt < 2; attempt++ {
-		data, err := c.fetchFile(ctx, meta, limit, systemNetwork())
-		if err == nil {
-			return data, nil
-		}
-		last = err
-		if ctx.Err() != nil || !strings.Contains(err.Error(), "超时") && !strings.Contains(err.Error(), "连接失败") {
-			return nil, err
-		}
-	}
-	return nil, last
 }
 
 type PublicDownloadResult struct {
@@ -192,7 +134,7 @@ func (c *Client) DownloadPublicFile(ctx context.Context, rawURL, target string, 
 }
 
 func (c *Client) downloadPublicFile(ctx context.Context, rawURL, target string, network fileNetwork, progress func(offset, total int64)) (PublicDownloadResult, error) {
-	_, raw, err := c.validatePublicFile(map[string]any{"download_url": rawURL, "requires_auth": false})
+	_, raw, err := c.validateFileURL(map[string]any{"download_url": rawURL, "requires_auth": false})
 	if err != nil {
 		return PublicDownloadResult{}, err
 	}
@@ -364,14 +306,25 @@ func (c *Client) downloadPublicFile(ctx context.Context, rawURL, target string, 
 	return PublicDownloadResult{Offset: offset, Total: offset, Complete: true}, nil
 }
 
-// PublicTransport enforces the same public HTTPS destination and proxy
-// policy for OAuth. Do not mutate a caller's URL while pinning the address.
-func PublicTransport() http.RoundTripper { return publicTransport{systemNetwork()} }
+// PublicTransport provides a dedicated HTTP transport for OAuth.
+func PublicTransport() http.RoundTripper { return networkTransport{systemNetwork()} }
 
-type publicTransport struct{ network fileNetwork }
+// PublicWebTransport provides the GET-only transport used by web_fetch. A nil
+// proxy means direct access, independently of the process environment.
+func PublicWebTransport(proxy func(*http.Request) (*url.URL, error)) http.RoundTripper {
+	network := systemNetwork()
+	network.web, network.proxy = true, proxy
+	return networkTransport{network}
+}
 
-func (t publicTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+type networkTransport struct{ network fileNetwork }
+
+func (t networkTransport) RoundTrip(request *http.Request) (*http.Response, error) {
 	req := request.Clone(request.Context())
+	if t.network.web {
+		req.Host = req.URL.Host
+		req.URL.Fragment, req.URL.RawFragment = "", ""
+	}
 	transport, _, err := t.network.transport(req, nil)
 	if err != nil {
 		if request.Body != nil {
@@ -379,86 +332,21 @@ func (t publicTransport) RoundTrip(request *http.Request) (*http.Response, error
 		}
 		return nil, err
 	}
-	return transport.RoundTrip(req)
-}
-
-func (c *Client) fetchFile(ctx context.Context, meta map[string]any, limit int, network fileNetwork) ([]byte, error) {
-	if limit <= 0 {
-		return nil, errors.New("附件大小超过限制")
-	}
-	_, raw, err := c.validatePublicFile(meta)
-	if err != nil {
-		return nil, err
-	}
-	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
-	if err != nil {
-		return nil, errors.New("附件地址无效")
-	}
-	transport, route, err := network.transport(req, c.http)
-	if err != nil {
-		return nil, err
-	}
 	res, err := transport.RoundTrip(req)
-	if err != nil {
-		if errors.Is(err, errFileAddress) || errors.Is(err, errFileDNS) {
-			return nil, err
-		}
-		if errors.Is(ctx.Err(), context.Canceled) {
-			return nil, ctx.Err()
-		}
-		var timeout net.Error
-		if ctx.Err() != nil || errors.As(err, &timeout) && timeout.Timeout() {
-			return nil, fmt.Errorf("附件连接或响应超时（%s）", route)
-		}
-		return nil, fmt.Errorf("附件连接失败（%s）", route)
+	if res != nil && t.network.web {
+		res.Request = request // Expose the actual page URL, not a proxy-pinned IP.
 	}
-	defer res.Body.Close()
-	if res.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("附件下载失败（HTTP %d）", res.StatusCode)
-	}
-	if res.Header.Get("Content-Range") != "" {
-		return nil, errors.New("附件服务未返回完整文件")
-	}
-	if ce := res.Header.Get("Content-Encoding"); ce != "" && !strings.EqualFold(ce, "identity") {
-		return nil, errors.New("不支持的附件内容编码")
-	}
-	limit = min(limit, 128<<20)
-	if res.ContentLength > int64(limit) {
-		return nil, errors.New("附件大小超过限制")
-	}
-	data, err := io.ReadAll(io.LimitReader(res.Body, int64(limit)+1))
-	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return nil, fmt.Errorf("附件传输超时（%s）", route)
-	}
-	switch {
-	case len(data) > limit:
-		return nil, fmt.Errorf("附件超过本题剩余 %d 字节", limit)
-	case res.ContentLength >= 0 && int64(len(data)) != res.ContentLength:
-		return nil, fmt.Errorf("附件传输中断：收到 %d / %d 字节（%s）", len(data), res.ContentLength, route)
-	case err != nil:
-		return nil, fmt.Errorf("附件传输中断：收到 %d 字节（%s）", len(data), route)
-	case len(data) == 0:
-		return nil, errors.New("附件服务返回了空文件")
-	}
-	media, _, _ := strings.Cut(res.Header.Get("Content-Type"), ";")
-	prefix := bytes.TrimSpace(bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf}))
-	if strings.EqualFold(strings.TrimSpace(media), "text/html") || strings.EqualFold(strings.TrimSpace(media), "application/xhtml+xml") || strings.HasPrefix(http.DetectContentType(prefix), "text/html") {
-		return nil, errors.New("附件响应为 HTML 页面")
-	}
-	return data, nil
+	return res, err
 }
 
-func (c *Client) validatePublicFile(meta map[string]any) (*url.URL, string, error) {
-	denied := errors.New("附件须为公开 HTTPS 文件")
+func (c *Client) validateFileURL(meta map[string]any) (*url.URL, string, error) {
+	denied := errors.New("附件地址无效")
 	raw, _ := meta["download_url"].(string)
-	if meta["requires_auth"] != false || raw == "" || strings.Contains(raw, "#") {
+	if raw == "" {
 		return nil, "", denied
 	}
 	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Opaque != "" || u.Path == "" ||
-		strings.ContainsAny(u.Path, "\\;\r\n\x00") || strings.ContainsAny(u.Host, "*%") || strings.HasSuffix(u.Host, ":") {
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" || u.Opaque != "" {
 		return nil, "", denied
 	}
 	if p := u.Port(); p != "" {
@@ -468,40 +356,33 @@ func (c *Client) validatePublicFile(meta map[string]any) (*url.URL, string, erro
 		}
 	}
 	c.mu.Lock()
-	closed, sid := c.closed, c.sid
+	closed := c.closed
 	c.mu.Unlock()
 	if closed {
 		return nil, "", errors.New("MCP client closed")
-	}
-	// Inspect the raw and decoded query without re-encoding the signed URL.
-	decoded, err := url.QueryUnescape(u.RawQuery)
-	if err != nil {
-		return nil, "", denied
-	}
-	for _, secret := range []string{c.token, sid} {
-		if secret != "" && (strings.Contains(raw, secret) || strings.Contains(u.Path, secret) || strings.Contains(decoded, secret)) {
-			return nil, "", denied
-		}
 	}
 	return u, raw, nil
 }
 
 func (network fileNetwork) transport(req *http.Request, client *http.Client) (*http.Transport, string, error) {
 	u := *req.URL
-	if u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
-		return nil, "", errFileAddress
+	if network.web && (req.Method != http.MethodGet || req.Body != nil && req.Body != http.NoBody || u.Opaque != "") {
+		return nil, "", errors.New("网页工具仅支持 HTTP(S) GET")
+	}
+	if (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" {
+		return nil, "", errInvalidAddress
 	}
 	ctx := req.Context()
 	// Use a dedicated transport without a cookie jar,
 	// client certificates or the MCP transport's session headers.
-	transport := &http.Transport{DialContext: network.dialPublic, DisableKeepAlives: true, DisableCompression: true, TLSHandshakeTimeout: 10 * time.Second, ResponseHeaderTimeout: 20 * time.Second}
+	transport := &http.Transport{DialContext: network.dialResolved, DisableKeepAlives: true, TLSHandshakeTimeout: 10 * time.Second, ResponseHeaderTimeout: 20 * time.Second}
 	if client != nil {
 		if base, ok := client.Transport.(*http.Transport); ok && base.TLSClientConfig != nil {
 			transport.TLSClientConfig = &tls.Config{RootCAs: base.TLSClientConfig.RootCAs}
 		}
 	}
 	// Use the same system proxy policy as the MCP client (including NO_PROXY).
-	// CONNECT must target a vetted IP, while Host and TLS keep the CDN name.
+	// Resolve once and pin the numeric target while Host and TLS keep the name.
 	route := "直连"
 	if network.proxy != nil {
 		proxy, e := network.proxy(req)
@@ -510,13 +391,23 @@ func (network fileNetwork) transport(req *http.Request, client *http.Client) (*h
 		}
 		if proxy != nil {
 			route = "系统代理"
-			ips, e := network.resolvePublic(ctx, u.Hostname())
+			// Plain HTTP through an HTTP proxy normally sends an absolute URL.
+			// Tunnel to the resolved IP so the origin still sees its real Host.
+			if u.Scheme == "http" && (proxy.Scheme == "http" || proxy.Scheme == "https") {
+				network.dial = network.tunnelDialer(proxy)
+				transport.DialContext = network.dialResolved
+				return transport, route, nil
+			}
+			ips, e := network.resolveHost(ctx, u.Hostname())
 			if e != nil {
 				return nil, route, e
 			}
 			port := u.Port()
 			if port == "" {
 				port = "443"
+				if u.Scheme == "http" {
+					port = "80"
+				}
 			}
 			target := ips[0]
 			for _, ip := range ips {
@@ -541,4 +432,38 @@ func (network fileNetwork) transport(req *http.Request, client *http.Client) (*h
 		}
 	}
 	return transport, route, nil
+}
+
+func (network fileNetwork) tunnelDialer(proxy *url.URL) func(context.Context, string, string) (net.Conn, error) {
+	address := proxy.Host
+	if proxy.Port() == "" {
+		port := "80"
+		if proxy.Scheme == "https" {
+			port = "443"
+		}
+		address = net.JoinHostPort(proxy.Hostname(), port)
+	}
+	return func(ctx context.Context, protocol, target string) (net.Conn, error) {
+		conn, err := network.dial(ctx, protocol, address)
+		if err != nil {
+			return nil, err
+		}
+		if proxy.Scheme == "https" {
+			conn = tls.Client(conn, &tls.Config{ServerName: proxy.Hostname()})
+		}
+		stop := context.AfterFunc(ctx, func() { conn.Close() })
+		defer stop()
+		conn.SetDeadline(time.Now().Add(10 * time.Second))
+		connect := &http.Request{Method: http.MethodConnect, URL: &url.URL{Opaque: target}, Host: target}
+		if err = connect.Write(conn); err == nil {
+			var res *http.Response
+			res, err = http.ReadResponse(bufio.NewReader(io.LimitReader(conn, 64<<10)), connect)
+			if err == nil && res.StatusCode == http.StatusOK {
+				conn.SetDeadline(time.Time{})
+				return conn, nil
+			}
+		}
+		conn.Close()
+		return nil, errors.New("网页代理 CONNECT 失败")
+	}
 }

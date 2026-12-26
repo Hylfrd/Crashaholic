@@ -101,7 +101,7 @@ func cachedWebSearch(ctx context.Context, key string, fetch func() (reference.Re
 // Search is granted per project and per turn. Recheck at call time too, so
 // revoking the permission also applies to old tool handles.
 func (r *Runtime) webSearch() tool.CoreTool {
-	return ctxSpec("web_search", "调用 DeepSeek Search API 搜索互联网。默认遵循全局“默认返回页面正文”设置（默认摘要优先）：摘要模式只返回标题、来源、URL、日期和 160 字预览，完整结构与原文保存在 search_ref；单次传 detail=page 才强制请求正文预览，detail=snippet 强制只看精简摘要。可用 read_web_result 分页读取完整响应，不重复搜索。完全相同的查询在 5 分钟内会复用短期缓存（cache_hit=true），不会再次计费。支持自然语言及 site:、引号、排除词等查询运算符。", []field{
+	return ctxSpec("web_search", "调用 DeepSeek 搜索互联网。默认遵循全局正文设置。detail=snippet 返回每条 160 字摘要，detail=page 请求正文预览。read_web_result 只回读已保存的搜索结果；读取指定 URL 或保留代码排版请用 web_fetch。相同查询在 5 分钟内可复用缓存。支持自然语言及 site:、引号、排除词等查询运算符。", []field{
 		{name: "query", description: "搜索词或检索表达式，例如 site:example.com osint username"},
 		{name: "ori_question", optional: true, description: "触发搜索的原始问题，可选，用于改善搜索理解"},
 		{name: "detail", choices: []string{"snippet", "page"}, optional: true, description: "省略时遵循全局默认；snippet 只回精简摘要，page 请求正文预览（结果数最多 2）。"},
@@ -209,7 +209,7 @@ func (r *Runtime) webSearch() tool.CoreTool {
 				"search_ref": ref, "count": len(items), "items": items,
 				"content_returned": false, "preview_only": true,
 				"read_tool": "read_web_result", "cache_hit": cacheHit,
-				"hint": "每条结果仅显示 160 字预览；完整字段和原文用 read_web_result(search_ref, byte_offset) 分页读取，或对同一查询传 detail=page 获取正文预览。",
+				"hint": "每条结果仅显示 160 字预览；用 read_web_result 回读已保存的字段，或用 web_fetch(url) 直接读取选中的网页。",
 			}, nil
 		}
 
@@ -240,7 +240,7 @@ func (r *Runtime) webSearch() tool.CoreTool {
 			out["search_ref"] = ref
 		}
 		if includeContent {
-			out["hint"] = "content 只含每条前 5KB 预览；完整原文用 read_web_result(search_ref, byte_offset) 分页读取。"
+			out["hint"] = "content 只含每条前 5KB 预览；搜索正文已清洗且最多保留 8000 字符。读取指定网页请用 web_fetch(url)。"
 		} else {
 			out["hint"] = "当前未返回页面正文。需要正文时对同一查询传 detail=page；完整已保存响应可用 read_web_result 分页读取。"
 		}
@@ -259,34 +259,5 @@ func searchPreview(s string, maxRunes int) string {
 func (r *Runtime) readWebResultTool() tool.CoreTool {
 	return storedObservationReadTool("read_web_result", "search_ref", "web", newObservationIndex(r.P, "web"),
 		"web_search 返回的 search_ref；同一项目跨轮可用。",
-		"分页读取 web_search 保存的完整原始响应，不重新请求搜索服务。第一个文本块是 JSON 元数据（含 search_ref、byte_offset、total_bytes、truncated、next_byte_offset），第二个文本块是原始 JSON 片段；按 next_byte_offset 续读。")
-}
-
-func (r *Runtime) imageSearch() tool.CoreTool {
-	return ctxSpec("image_search", "通过 Brave Image Search 搜索全球网页图片，返回标题、来源页面、原图 URL、缩略图、尺寸、抓取时间和置信度。支持自然语言及常见检索表达式。", []field{{name: "query", description: "图片搜索词，例如 site:example.com logo"}}, func(ctx context.Context, a args) (any, error) {
-		o, err := r.Options()
-		if err != nil {
-			return nil, err
-		}
-		if !o.WebSearch {
-			return nil, errors.New("此项目已关闭网络搜索")
-		}
-		cfg, err := settings.Load(r.Config.Root)
-		if err != nil {
-			return nil, err
-		}
-		if !cfg.Search.ImageEnabled {
-			return nil, errors.New("Brave 图片搜索已在全局设置中关闭")
-		}
-		key, err := settings.ReadBraveImageSearchKey(cfg.Root)
-		if err != nil {
-			return nil, err
-		}
-		tr, err := cfg.Limits.Transport()
-		if err != nil {
-			return nil, err
-		}
-		defer tr.CloseIdleConnections()
-		return reference.ImageSearch(ctx, reference.ImageConfig{APIKey: key, Count: cfg.Search.ImageCount, Transport: tr}, a["query"])
-	})
+		"分页读取已保存的搜索结果 JSON，不重新联网。第一个文本块是元数据，第二个文本块是 JSON 片段；按 next_byte_offset 续读。需要网页原文用 web_fetch。")
 }

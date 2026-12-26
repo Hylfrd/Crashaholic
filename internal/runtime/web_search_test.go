@@ -57,7 +57,7 @@ func TestProjectSearchPermission(t *testing.T) {
 				t.Fatal("execution tool exposed to Main")
 			}
 		}
-		if (found != nil) != strings.Contains(current.Prompt, "web_search(query)") || (image != nil) != strings.Contains(current.Prompt, "image_search(query)") {
+		if (found != nil) != strings.Contains(current.Prompt, "web_search(query)") || (image != nil) != strings.Contains(current.Prompt, "image_search ") {
 			t.Fatal("prompt inconsistent with permissions")
 		}
 		return found, image

@@ -41,6 +41,9 @@ type app struct {
 	prefs                          preferences
 	compose                        composer
 	clip                           chan clipResult
+	action                         chan actionResult
+	copyText                       func(context.Context, string) error
+	saveDownload                   func(context.Context, project.ArtifactDownload) (string, error)
 	menu, selected, member, scroll int
 	form                           string
 	draft                          editor
@@ -65,7 +68,7 @@ func Run(ctx context.Context, cfg settings.Config) error {
 	defer s.Fini()
 	s.EnableMouse(tcell.MouseDragEvents)
 	s.EnablePaste()
-	a := &app{ctx: ctx, cfg: cfg, screen: s, clip: make(chan clipResult, 1)}
+	a := &app{ctx: ctx, cfg: cfg, screen: s, clip: make(chan clipResult, 1), action: make(chan actionResult, 1)}
 	defer a.close()
 	defer a.resetComposer()
 	defer func() { a.prefs.auth.close() }()
@@ -121,6 +124,12 @@ func Run(ctx context.Context, cfg settings.Config) error {
 			}
 		case result := <-a.clip:
 			a.applyClip(result)
+		case result := <-a.action:
+			if result.err != nil {
+				a.note = "操作失败：" + result.err.Error()
+			} else {
+				a.note = result.note
+			}
 		case result := <-a.prefs.pending:
 			a.modelResponse(result)
 		case update := <-a.prefs.auth.events:
@@ -356,27 +365,6 @@ func (a *app) submit() {
 	switch a.form {
 	case "chat":
 		_, s := a.current()
-		if a.contestDraft() {
-			if s.Role != "main" || len(a.compose.files) != 0 {
-				a.note = "请在项目的 Main 中单独粘贴 MCP 配置"
-				return
-			}
-			e := a.backend.call(service.Request{Action: "mcp", Command: service.Command{Message: value}}, nil)
-			if e != nil {
-				a.note = e.Error()
-				return
-			}
-			cfg, e := settings.Load(a.cfg.Root)
-			if e != nil {
-				a.note = e.Error()
-				return
-			}
-			a.cfg = cfg
-			a.backend.cfg = cfg
-			a.refresh()
-			a.note = contestSaved(cfg, a.board.Options.Server, true)
-			break
-		}
 		if _, e := a.cfg.WithSessionModel(s.Role, s.Override).Model(s.Role); e != nil {
 			a.note = "发送失败，草稿已保留。" + e.Error()
 			return

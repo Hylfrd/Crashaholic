@@ -18,7 +18,6 @@ type preferences struct {
 	page, row int
 	offset    int
 	profile   string
-	parent    string
 	edit      *preference
 	adding    bool
 	filter    string
@@ -33,9 +32,6 @@ var prefTabs = []string{"运行", "角色", "模型", "比赛 MCP", "提供商",
 var prefOrder = []int{0, providerPage, 1, 3, searchPage}
 
 func (p *preferences) tab() int {
-	if p.page == 2 {
-		return providerPage
-	}
 	return p.page
 }
 
@@ -44,13 +40,6 @@ func (p *preferences) profiles(c settings.Config) []string {
 	switch p.page {
 	case providerPage:
 		ids = slices.Sorted(maps.Keys(c.Providers))
-	case 2:
-		for k, m := range c.Models {
-			if m.ProviderID == p.parent {
-				ids = append(ids, k)
-			}
-		}
-		slices.Sort(ids)
 	case 3:
 		ids = slices.Sorted(maps.Keys(c.Servers))
 	case searchPage:
@@ -68,21 +57,7 @@ func (p *preferences) profiles(c settings.Config) []string {
 }
 
 func (p *preferences) pageFields(cfg settings.Config, ids []string) []preference {
-	fields := p.fields(cfg)
-	if p.page == providerPage && len(ids) > 1 {
-		fields = append(fields, preference{label: "切换" + prefTabs[p.page], options: ids, value: p.profile, submit: func(a *app, v string) error {
-			a.prefs.profile = v
-			a.prefs.row = 0
-			return nil
-		}})
-	}
-	switch {
-	case p.page == providerPage:
-		fields = append(fields, preference{label: "添加提供商", action: func(a *app) { a.addProvider() }})
-	case p.page == 2 && p.profile != "":
-		fields = append(fields, preference{label: "删除模型", display: p.profile, action: func(a *app) { a.deleteModel() }})
-	}
-	return fields
+	return p.fields(cfg)
 }
 
 func (a *app) configView() {
@@ -121,8 +96,10 @@ func (a *app) configView() {
 				}
 			case providerPage:
 				title = providerTitle(a.cfg, p.profile)
-			case 2:
-				title = providerTitle(a.cfg, p.parent) + "  /  " + a.cfg.Models[p.profile].Name
+				if len(ids) > 1 {
+					titleWidth -= 18
+					a.put(x+w-18, y, 18, "[ ] 切换 提供商", mint, ground, false)
+				}
 			case searchPage:
 				title = "网络搜索"
 			}
@@ -142,13 +119,17 @@ func (a *app) configView() {
 		a.configDialog(x, w)
 		return
 	}
-	a.footer(settingsFooter(p.page == providerPage || p.page == 3), text)
+	canDelete := (p.page == providerPage || p.page == 3) && p.profile != ""
+	a.footer(settingsFooter(p.page == providerPage || p.page == 3, canDelete), text)
 }
 
-func settingsFooter(canAdd bool) string {
+func settingsFooter(canAdd, canDelete bool) string {
 	footer := "←→ 切页   Enter 编辑"
 	if canAdd {
 		footer += "   N 新增"
+	}
+	if canDelete {
+		footer += "   Del 删除"
 	}
 	return footer + "   Esc 返回"
 }
@@ -343,8 +324,6 @@ func (a *app) configKey(e *tcell.EventKey) {
 	fields := p.pageFields(a.cfg, ids)
 	p.row = settleRow(fields, p.row)
 	switch {
-	case (k == tcell.KeyEscape || r == 'q') && p.page == 2:
-		*p = preferences{page: providerPage, profile: p.parent}
 	case k == tcell.KeyEscape || r == 'q':
 		a.settings = false
 	case k == tcell.KeyRight:
@@ -355,7 +334,7 @@ func (a *app) configKey(e *tcell.EventKey) {
 		p.row = moveRow(fields, p.row, -1)
 	case k == tcell.KeyDown:
 		p.row = moveRow(fields, p.row, 1)
-	case p.page == 3 && len(ids) > 1 && (r == '[' || r == ']'):
+	case (p.page == 3 || p.page == providerPage) && len(ids) > 1 && (r == '[' || r == ']'):
 		step := 1
 		if r == '[' {
 			step = -1
@@ -374,6 +353,12 @@ func (a *app) configKey(e *tcell.EventKey) {
 		f := p.newEntry()
 		p.edit = &f
 		p.adding = true
+	case k == tcell.KeyDelete && p.page == providerPage && p.profile != "":
+		a.deleteProvider(p.profile)
+		return
+	case k == tcell.KeyDelete && p.page == 3 && p.profile != "":
+		a.deleteContest(p.profile)
+		return
 	}
 	if p.edit != nil {
 		a.draft.text = []rune(p.edit.value)

@@ -60,6 +60,9 @@ func TestPublishedWriteupHistory(t *testing.T) {
 	check(os.Remove(path))
 	const report = "# 清单\n\n**已核对** 24 项"
 	check(p.PublishWriteup(w.ID, report))
+	if h := rows(w.ID); len(h) == 0 || h[0].ActionKind != project.ActionDownloadArtifact || h[0].ActionTargetID == "" {
+		t.Fatalf("published writeup missing structured ZIP action: %+v", h)
+	}
 	_, err = p.DB.Exec("INSERT INTO turns(session_id,message,status,result,queued_ms,finished_ms) VALUES(?,?,'completed',?,1,2),(?,?,'failed',?,3,4)", w.ID, "prepare", "报告已发布。", w.ID, "revise", "修订失败")
 	check(err)
 	count("main", report, 0)

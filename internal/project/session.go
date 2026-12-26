@@ -92,6 +92,40 @@ func (p *Project) NewSession(challengeID, parentID, role string) (Session, error
 	return s, tx.Commit()
 }
 
+// EnsureHelperSession returns the one shared advisory session for a challenge
+// and helper role. Its requester is recorded per invocation, not in ParentID.
+func (p *Project) EnsureHelperSession(challengeID, role string) (Session, error) {
+	if role != "gpt_helper" && role != "gemini_helper" {
+		return Session{}, fmt.Errorf("invalid helper role %q", role)
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var id string
+	err := p.DB.QueryRow("SELECT id FROM sessions WHERE challenge_id=? AND role=?", challengeID, role).Scan(&id)
+	if err == nil {
+		return p.Session(id)
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return Session{}, err
+	}
+	c, err := p.Challenge(challengeID)
+	if err != nil {
+		return Session{}, err
+	}
+	tx, err := p.DB.Begin()
+	if err != nil {
+		return Session{}, err
+	}
+	defer tx.Rollback()
+	s, err := p.insertSession(tx, Session{
+		ID: role + "-" + uuid.NewString(), ChallengeID: challengeID, Role: role, Version: c.Version,
+	}, filepath.Base(c.Dir))
+	if err != nil {
+		return Session{}, err
+	}
+	return s, tx.Commit()
+}
+
 const sessionSelect = `SELECT s.id,s.role,COALESCE(s.parent_id,''),COALESCE(s.challenge_id,''),s.version,COALESCE(c.folder,'')
 FROM sessions s LEFT JOIN challenges c ON c.id=s.challenge_id`
 
@@ -139,6 +173,29 @@ func (p *Project) Sessions(challengeID string) ([]Session, error) {
 	}
 	return out, rows.Err()
 }
+
+// SessionAtVersion keeps the shared session identity and transcript while
+// returning the immutable source snapshot requested by one helper call.
+func (p *Project) SessionAtVersion(s Session, version int) (Session, error) {
+	if s.ChallengeID == "" || version < 1 {
+		return s, errors.New("helper session version requires a challenge snapshot")
+	}
+	c, err := p.Challenge(s.ChallengeID)
+	if err != nil {
+		return s, err
+	}
+	base := filepath.Join(p.Dir, "conversation", filepath.Base(c.Dir))
+	s.Version = version
+	s.SourceDir = sourceDir(base, version)
+	if info, err := os.Stat(s.SourceDir); err != nil || !info.IsDir() {
+		if err == nil {
+			err = errors.New("source snapshot is not a directory")
+		}
+		return s, err
+	}
+	return s, nil
+}
+
 func (p *Project) RefreshSource(sessionID string) (Session, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()

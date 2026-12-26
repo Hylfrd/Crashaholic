@@ -22,11 +22,7 @@ type LocalTurn struct {
 	WorkDir, TranscriptDir string
 	Prompt, Message        string
 	Tools                  []actool.CoreTool
-	EvidenceStart          *uint64 // shared by serial attempts of one logical turn
 	Inbox                  *TurnInbox
-	CanWait                func() bool
-	PreserveObjective      bool
-	OnHandoff              func(string)
 	OnTool                 func(ToolActivity)
 	Emit                   func(kind, detail string)
 }
@@ -46,11 +42,15 @@ func RunLocal(ctx context.Context, cfg Config, req LocalTurn) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
+	if cfg.Vision {
+		cfg.toolImages = &turnImages{}
+		ctx = context.WithValue(ctx, turnImagesKey{}, cfg.toolImages)
+	}
 	provider, err := cfg.NewProvider()
 	if err != nil {
 		return "", err
 	}
-	if req.Role != "main" && req.Role != "writeup" && !RequiresResearchMemory(req.Role) {
+	if !ValidProjectRole(req.Role) {
 		return "", errors.New("unknown project session role")
 	}
 	if !strings.HasPrefix(req.ID, req.Role+"-") || len(req.ID) == len(req.Role)+1 ||
@@ -84,7 +84,7 @@ func RunLocal(ctx context.Context, cfg Config, req LocalTurn) (string, error) {
 		Provider:     meterProvider(ctx, provider, mail),
 		SystemPrompt: []string{req.Prompt},
 		// A nil list makes norma inject its built-in tools (including shell).
-		// Only project-supplied callbacks and local research helpers may run.
+		// Only project-supplied tools may run.
 		Tools:                  append([]actool.CoreTool{}, req.Tools...),
 		DisableBackgroundTasks: true,
 		PermissionMode:         permission.ModeBypass,
@@ -98,47 +98,13 @@ func RunLocal(ctx context.Context, cfg Config, req LocalTurn) (string, error) {
 		MaxTokens:      cfg.MaxTokens,
 		NonStreaming:   !cfg.Stream,
 	}
-	if req.Role != "main" {
-		ctx = withoutResearchGuide(WithResearchOptimization(ctx, true))
-		if err := AttachResearchRuntime(ctx, &opts, cfg.Model, req.WorkDir, req.Message); err != nil {
-			return "", err
-		}
-	}
-	seed := req.Message
-	if req.PreserveObjective {
-		seed = ""
-	}
-	research, err := attachCTFResearch(ctx, &opts, req.Role, seed)
-	if err != nil {
-		return "", err
-	}
 	enableToolCompaction(&opts)
-	if research != nil {
-		if start := req.EvidenceStart; start != nil {
-			if *start == 0 {
-				*start = research.startEvidence
-			} else {
-				research.startEvidence = *start
-			}
-		}
-		research.canWait = req.CanWait
-		research.preserveObjective = req.PreserveObjective
-	}
 	if mail != nil {
 		for i, t := range opts.Tools {
 			opts.Tools[i] = &mailTool{CoreTool: t, mail: mail}
 		}
 	}
-	text, err := runSession(ctx, opts, req.Message, research, req.progress)
-	if research != nil && req.OnHandoff != nil {
-		research.mu.Lock()
-		status, detail := research.state.Status, research.handoff
-		research.mu.Unlock()
-		if detail != "" && (status == "completed" || status == "blocked") {
-			req.OnHandoff(detail)
-		}
-	}
-	return text, err
+	return runSession(ctx, opts, req.Message, req.progress)
 }
 
 func (r LocalTurn) progress(a activity) {

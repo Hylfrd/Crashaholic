@@ -96,7 +96,7 @@ func (a *app) toolView(x, y, w int) {
 		a.put(x+37, top, w-38, summary, fg, bg, false)
 		a.hits = append(a.hits, hit{x, top, w, 1, func() { p.row = i }})
 	}
-	a.footer(settingsFooter(true), text)
+	a.footer(settingsFooter(true, false), text)
 }
 
 func (a *app) saveTools(edit func(*settings.Tools)) error {

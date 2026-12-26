@@ -83,6 +83,7 @@ func (c Config) Profile(id string) (agent.Config, error) {
 		key = "local-no-auth"
 	}
 	cfg := agent.ConfigFrom(p.Protocol, m.Name, p.base(), key, c.Limits.Proxy)
+	cfg.Vision = m.Vision
 	cfg.ThinkingType = "enabled"
 	cfg.Stream = m.Stream
 	cfg.ContextWindowK = m.Window

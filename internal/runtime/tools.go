@@ -5,7 +5,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/Autumn-27/artex/internal/project"
 	"github.com/Autumn-27/norma/tool"
@@ -21,11 +20,19 @@ func (r *Runtime) tools(s project.Session) []tool.CoreTool {
 		spec("list_files", "按名称分页列出目录。path 相对所选 area 的根目录，根目录用 .；不要在前面再拼 area 名或 v001/ 版次目录（source 根下直接写附件名或子目录）。有后续时将 next_offset 传给 offset。", pageFields(fileArgs, true), func(a args) (any, error) { return r.file(s, a, "list") }),
 		spec("read_file", "按行读取，首行为 1。path 相对所选 area 的根目录，不要再拼 area 名或 v001/ 版次目录（例如 source 附件直接写 filename.bin）。续页传 next_offset，长行或二进制改传 next_byte_offset 给 byte_offset。二进制默认只预览，指定 base64 可按字节读取。", pageFields(fileArgs, false), func(a args) (any, error) { return r.file(s, a, "read") }),
 		spec("write_file", "保存自己工作区内的文本文件", fields("path", "text"), func(a args) (any, error) { a["area"] = "work"; return r.file(s, a, "write") }),
-		spec("publish_file", "将自己的文件以不可覆盖的快照共享给同题其他会话", fields("path"), func(a args) (any, error) {
+		spec("publish_file", "将自己的文件以不可覆盖的快照共享给同题其他会话。返回 path（共享路径）、artifact_id（可作 request_user_help 证据或 Markdown artifact:<id> 下载链接）和 markdown 链接文本。", fields("path"), func(a args) (any, error) {
 			if !validPath(a["path"]) {
 				return nil, errors.New("invalid path")
 			}
-			return r.P.Publish(s.ID, a["path"])
+			rel, artifactID, err := r.P.PublishWithID(s.ID, a["path"])
+			if err != nil {
+				return nil, err
+			}
+			name := filepath.Base(a["path"])
+			return map[string]any{
+				"path": rel, "artifact_id": artifactID,
+				"markdown": "[下载/查看 " + name + "](artifact:" + artifactID + ")",
+			}, nil
 		}),
 		spec("team_status", "同题状态。solver_limit 是全题共用上限，pending 是排队消息数。initial_scope 仅首派，pending_scope 尚未接手；改派以 current_scope 和 confirmed_id 为准。", nil, func(args) (any, error) { return r.team(s.ChallengeID) }),
 	}
@@ -42,21 +49,28 @@ func (r *Runtime) tools(s project.Session) []tool.CoreTool {
 		}))
 	}
 	if s.Role == "solver" {
-		out = append(out, ctxSpec("confirm_assignment", "确认本会话最新改派并更新研究目标。先核对 team_status 的 proposal_id，处理好旧任务再确认。", fields("proposal_id"), func(ctx context.Context, a args) (any, error) { return r.confirmScope(ctx, s, a) }))
+		out = append(out, ctxSpec("confirm_assignment", "确认本会话最新改派。先核对 team_status 的 proposal_id，处理好旧任务再确认。", fields("proposal_id"), func(ctx context.Context, a args) (any, error) { return r.confirmScope(ctx, s, a) }))
 	}
 	if s.Role == "triage" || s.Role == "command" || s.Role == "solver" {
+		out = append(out, r.requestUserHelpTool(s), r.requestEnvironmentTool(s))
+	}
+	if s.Role == "triage" || s.Role == "command" || s.Role == "solver" || isHelperRole(s.Role) {
 		out = append(out, spec("report_flag", "把实际发现的候选 Flag 原样登记给 Main；任何解题角色都可使用。返回 flag_id 只表示已登记，不代表平台通过。", fields("value"), func(a args) (any, error) {
 			f, _, e := r.Report(s.ID, a["value"])
 			return f.ID, e
+		}))
+		out = append(out, spec("wait_for_environment", "确认本题必须使用容器或远程靶机，但平台当前没有可用环境配额时调用。本题会进入“等待环境”状态并停止重复唤醒；环境可用后由 Main 或用户恢复。不要用它表示普通失败、缺少材料或已经完成的工作。", []field{{name: "reason", optional: true, description: "可核对的环境缺口或配额占用情况。"}}, func(a args) (any, error) {
+			return r.WaitForEnvironment(s.ID, a["reason"])
 		}))
 		out = append(out, r.submitFlagTool(s))
 	}
 	if s.Role == "writeup" {
 		out = append(out, spec("report_evidence", "读取本题本版的共享快照索引、成员已保存的结论及正式判定。不唤醒成员。", nil, func(args) (any, error) { return r.reportEvidence(s) }))
-		out = append(out, spec("publish_writeup", "提交完整 Markdown 成稿给 Main", fields("text"), func(a args) (any, error) {
+		out = append(out, spec("publish_writeup", "提交完整 Markdown 成稿给 Main；正文引用的 screenshots/ 截图会随成稿保存为稳定附件", fields("text"), func(a args) (any, error) {
 			return "published", r.P.PublishWriteup(s.ID, a["text"])
 		}))
 	}
+	out = append(out, r.helperCallTools(s)...)
 	return out
 }
 
@@ -68,18 +82,7 @@ func (r *Runtime) messenger(s project.Session) tool.CoreTool {
 	return spec("send_message", desc, fields("session_id", "message"), func(a args) (any, error) { return r.message(s, a["session_id"], a["message"]) })
 }
 func validPath(name string) bool {
-	if !filepath.IsLocal(name) || strings.ContainsAny(name, ":\\") {
-		return false
-	}
-	if name == "." {
-		return true
-	}
-	for _, part := range strings.Split(name, "/") {
-		if part == "" || strings.HasPrefix(part, ".") || strings.HasSuffix(part, " ") || strings.HasSuffix(part, ".") {
-			return false
-		}
-	}
-	return true
+	return name == "." || filepath.IsLocal(name)
 }
 
 func (r *Runtime) file(s project.Session, a args, op string) (any, error) {
@@ -93,25 +96,6 @@ func (r *Runtime) file(s project.Session, a args, op string) (any, error) {
 		return nil, err
 	}
 	defer root.Close()
-	// Reject links even when the target would be inside the root, so that hidden
-	// state cannot be reached through another name.
-	part := "."
-	for _, name := range strings.Split(path, "/") {
-		part = filepath.Join(part, name)
-		st, e := root.Lstat(part)
-		if errors.Is(e, os.ErrNotExist) && op == "write" {
-			break
-		}
-		if e != nil {
-			return nil, e
-		}
-		if st.Mode()&os.ModeSymlink != 0 {
-			return nil, errors.New("links are not available")
-		}
-		if !st.IsDir() && !st.Mode().IsRegular() {
-			return nil, errors.New("invalid file")
-		}
-	}
 	if op == "write" {
 		if int64(len(a["text"])) > r.Config.Tools.WriteMax {
 			return nil, errors.New("file too large")

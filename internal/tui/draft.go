@@ -1,8 +1,6 @@
 package tui
 
 import (
-	"fmt"
-
 	"github.com/gdamore/tcell/v2"
 	rw "github.com/mattn/go-runewidth"
 )
@@ -108,23 +106,11 @@ func (a *app) draftKey(e *tcell.EventKey) bool {
 // The chat input grows to half the screen, keeping recent messages visible.
 func (a *app) drawDraft(x, w int, recipient string) int {
 	extra := a.composeHeight()
-	if a.contestDraft() {
-		top := a.h - 6
-		a.fill(x, top, w, 4, panel)
-		a.put(x+2, top, w-4, "项目 MCP 配置", mint, panel, true)
-		a.put(x+2, top+2, w-4, "凭据已隐藏，Enter 本地导入，Esc 取消", white, panel, false)
-		a.compose.pickCaret = nil
-		return top - 1
-	}
 	a.compose.columns = w - 5
 	d := layoutDraft(a.draft, w-5, min(a.h/2, a.h-12-extra))
 	top := a.h - 4 - d.height
 	a.fill(x, top, w, d.height+2, panel)
 	a.put(x+2, top, w-19, "发送给 "+recipient, mint, panel, true)
-	if len(d.rows) > 1 {
-		counter := fmt.Sprintf("%d / %d", d.row+1, len(d.rows))
-		a.put(x+w-len(counter)-2, top, len(counter), counter, dim, panel, false)
-	}
 	for i, line := range d.rows[d.first:min(len(d.rows), d.first+d.height)] {
 		y := top + 1 + i
 		if i+d.first == d.row {

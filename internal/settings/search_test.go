@@ -10,7 +10,7 @@ func TestDeepSeekSearchSettingsAndCredential(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !cfg.Search.TextEnabled || cfg.Search.BaseURL != DefaultDeepSeekSearchURL || cfg.Search.Count != 6 || cfg.Search.NeedContent || cfg.Search.ImageEnabled || cfg.Search.ImageCount != 20 {
+	if !cfg.Search.TextEnabled || cfg.Search.BaseURL != DefaultDeepSeekSearchURL || cfg.Search.Count != 6 || cfg.Search.NeedContent || cfg.Search.ImageEnabled || cfg.Search.ImageCount != 10 {
 		t.Fatal(cfg.Search)
 	}
 	next, err := Update(cfg, "search", func(c *Config) error {
@@ -37,7 +37,7 @@ func TestDeepSeekSearchSettingsAndCredential(t *testing.T) {
 	if _, err := Update(loaded, "search", func(c *Config) error { c.Search.Count = 51; return nil }); err == nil {
 		t.Fatal("invalid result count accepted")
 	}
-	if _, err := Update(loaded, "search", func(c *Config) error { c.Search.ImageCount = 201; return nil }); err == nil {
+	if _, err := Update(loaded, "search", func(c *Config) error { c.Search.ImageCount = 51; return nil }); err == nil {
 		t.Fatal("invalid image result count accepted")
 	}
 	if err := SetDeepSeekSearchKey(root, loaded.Search.BaseURL, "ds-secret"); err != nil {
@@ -56,10 +56,20 @@ func TestDeepSeekSearchSettingsAndCredential(t *testing.T) {
 	if key, err := ReadDeepSeekSearchKey(root, loaded.Search.BaseURL); err != nil || key != "" {
 		t.Fatal(key, err)
 	}
-	if err := SetBraveImageSearchKey(root, "brave-secret"); err != nil {
+}
+
+func TestLegacyBraveCredentialIsRemoved(t *testing.T) {
+	root := t.TempDir()
+	if err := SaveCredential(root, "brave-image-search", "images|https://api.search.brave.com", "brave-secret"); err != nil {
 		t.Fatal(err)
 	}
-	if key, err := ReadBraveImageSearchKey(root); err != nil || key != "brave-secret" {
-		t.Fatal(key, err)
+	if key, err := ReadCredential(root, "brave-image-search", "images|https://api.search.brave.com"); err != nil || key == "" {
+		t.Fatalf("fixture credential missing: %q %v", key, err)
+	}
+	if _, err := Load(root); err != nil {
+		t.Fatal(err)
+	}
+	if key, err := ReadCredential(root, "brave-image-search", "images|https://api.search.brave.com"); err != nil || key != "" {
+		t.Fatalf("legacy Brave credential was not removed: %q %v", key, err)
 	}
 }

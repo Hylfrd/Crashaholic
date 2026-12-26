@@ -512,7 +512,7 @@ func (r *Runtime) submitFlag(ctx context.Context, s project.Session, a args) (an
 			return nil, errors.New("flag_id 与 value 指向不同候选")
 		}
 	} else {
-		if s.Role != "triage" && s.Role != "command" && s.Role != "solver" {
+		if s.Role != "triage" && s.Role != "command" && s.Role != "solver" && !isHelperRole(s.Role) {
 			return nil, errors.New("Main 需要提供已有 flag_id")
 		}
 		f, _, err = r.Report(s.ID, value)
@@ -591,7 +591,7 @@ func (r *Runtime) submitFlag(ctx context.Context, s project.Session, a args) (an
 		discardSession = true
 		return nil, errors.New("已绑定的方法标记为只读，拒绝提交；请 Main 重新核对")
 	}
-	submitTool, err := client.ProjectTool(o.Server, def, func(any) string { return "" })
+	submitTool, err := client.ProjectTool(o.Server, def)
 	if err != nil {
 		discardSession = true
 		return nil, errors.New("提交参数无法按平台 schema 编码，尚未发送；请 Main 核对绑定")

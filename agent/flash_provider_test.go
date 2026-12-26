@@ -55,6 +55,27 @@ func TestCcodeAliasUsesFlashProviderAdapter(t *testing.T) {
 	}
 }
 
+func TestDisableVendorOptimizationsSkipsFlashAdapters(t *testing.T) {
+	chat := ConfigFrom("openai", "ccode/deepseek-v4.1-flash", "http://127.0.0.1:1/v1", "fixture", "")
+	chat.DisableVendorOptimizations = true
+	provider, err := chat.NewProvider()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := provider.(*flashProvider); ok {
+		t.Fatalf("vendor-neutral chat provider = %T, still used DeepSeek Flash adapter", provider)
+	}
+	responses := ConfigFrom("openai-responses", "deepseek/deepseek-v4.1-flash", "http://127.0.0.1:1/v1", "fixture", "")
+	responses.DisableVendorOptimizations = true
+	provider, err = responses.NewProvider()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := provider.(*flashResponsesProvider); ok {
+		t.Fatalf("vendor-neutral responses provider = %T, still used Flash adapter", provider)
+	}
+}
+
 func TestCcodeFlashProviderCompletesStreamingToolCall(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/chat/completions" {

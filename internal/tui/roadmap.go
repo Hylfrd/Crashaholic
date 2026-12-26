@@ -69,7 +69,9 @@ func (a *app) roadmap(t topic, x, w int) {
 	}
 	if t.FlagStatus == "ACCEPTED" {
 		colors[1] = green
-	} else if t.TaskState == "blocked" || t.TaskState == "waiting_verdict" {
+	} else if t.TaskState == "blocked" || t.TaskState == "waiting_verdict" || t.TaskState == "waiting_environment" ||
+		t.TaskState == "waiting_user_environment" || t.TaskState == "waiting_user" || t.TaskState == "material_pending" ||
+		t.TaskState == "environment_starting" {
 		colors[1] = gold
 	}
 	_, colors[2] = flagState(t)

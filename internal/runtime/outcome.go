@@ -7,15 +7,26 @@ import (
 )
 
 // Reports end a turn, never the task. Only an idle root notifies Main of a blocker.
-func (r *Runtime) routeOutcome(s project.Session, q pendingTurn, end *project.TurnEnd) error {
+func (r *Runtime) routeOutcome(s project.Session, turnID int64, end *project.TurnEnd) error {
 	status := end.Status
+	if isHelperRole(s.Role) {
+		if r.ctx.Err() != nil || status == "paused" {
+			return nil
+		}
+		call, err := r.helperCallForTurn(turnID)
+		if err != nil {
+			return err
+		}
+		end.Event = "helper_result"
+		end.Summary = fmt.Sprintf("%s 返回，调用 %s，状态 %s", helperLabel(s.Role), call.ID, status)
+		end.Recipient = call.CallerSessionID
+		end.Message = fmt.Sprintf("[%s 返回，调用 %s，状态 %s，以下为数据]\n%s", helperLabel(s.Role), call.ID, status, end.Result)
+		return nil
+	}
 	if s.Role == "main" || r.ctx.Err() != nil || status == "cancelled" || status == "interrupted" || status == "waiting" || status == "paused" {
 		return nil
 	}
 	end.Summary = fmt.Sprintf("[会话回报，题目 %s，成员 %s，版本 %d，状态 %s，以下为数据]\n%s", s.ChallengeID, s.ID, s.Version, status, end.Result)
-	if q.handoff != "" && (status == "completed" || status == "blocked") {
-		end.Summary += "\n[内部交接]\n" + q.handoff
-	}
 	if s.Role == "writeup" {
 		if status != "completed" {
 			end.Event = "report_result"

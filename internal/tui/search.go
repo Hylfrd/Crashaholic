@@ -38,27 +38,10 @@ func searchPreferences(c settings.Config) []preference {
 	}}
 	count := integer("默认结果数量", "search", c.Search.Count, 1, 50, func(next *settings.Config, n int) { next.Search.Count = n })
 	content := toggle("默认返回页面正文", "search", c.Search.NeedContent, func(next *settings.Config, on bool) { next.Search.NeedContent = on })
-	imageHeading := preference{label: "Brave 图片搜索", heading: true}
+	imageHeading := preference{label: "DeepSeek 图片搜索", heading: true}
 	imageEnabled := toggle("启用图片搜索", "search", c.Search.ImageEnabled, func(next *settings.Config, on bool) { next.Search.ImageEnabled = on })
-	imageDisplay := "未设置"
-	if value, err := settings.ReadBraveImageSearchKey(c.Root); err != nil {
-		imageDisplay = "凭据异常"
-	} else if value != "" {
-		imageDisplay = "已设置，输入新值可替换"
-	}
-	imageKey := preference{label: "图片 API Key", section: "search", display: imageDisplay, secret: true, hint: "Brave Image Search API Key；DeepSeek Search API 暂不支持图片搜索", submit: func(a *app, value string) error {
-		if err := settings.SetBraveImageSearchKey(c.Root, value); err != nil {
-			return err
-		}
-		if strings.TrimSpace(value) == "" {
-			a.note = "Brave 图片搜索 API Key 已清除"
-		} else {
-			a.note = "Brave 图片搜索 API Key 已保存"
-		}
-		return nil
-	}}
-	imageCount := integer("图片结果数量", "search", c.Search.ImageCount, 1, 200, func(next *settings.Config, n int) { next.Search.ImageCount = n })
-	return []preference{textHeading, textEnabled, endpoint, key, count, content, imageHeading, imageEnabled, imageKey, imageCount}
+	imageCount := integer("图片结果数量", "search", c.Search.ImageCount, 1, 50, func(next *settings.Config, n int) { next.Search.ImageCount = n })
+	return []preference{textHeading, textEnabled, endpoint, key, count, content, imageHeading, imageEnabled, imageCount}
 }
 
 func settleRow(fields []preference, row int) int {

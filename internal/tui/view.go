@@ -131,6 +131,16 @@ func state(s string) (string, tcell.Color) {
 		return "失败", red
 	case "blocked":
 		return "受阻", gold
+	case "waiting_environment":
+		return "等待环境", gold
+	case "waiting_user_environment":
+		return "等待用户容器", gold
+	case "environment_starting":
+		return "启动环境", gold
+	case "waiting_user":
+		return "等待用户回答", gold
+	case "material_pending":
+		return "获取材料中", gold
 	case "waiting":
 		return "等回报", dim
 	case "unpublished":
@@ -192,8 +202,8 @@ func (a *app) messages(t topic, s session, x, w int) {
 		if a.progress.text != "" {
 			// Live text is transient and may contain incomplete Markdown. Render
 			// it literally until the final reply replaces it in history.
-			rows = append(rows, mdRow{{displayRole(s.Role), mdBody.Foreground(mint).Bold(true)}})
-			rows = append(rows, wrapSpans(mdRow{{a.progress.text, mdBody}}, w)...)
+			rows = append(rows, mdRow{{displayRole(s.Role), mdBody.Foreground(mint).Bold(true), historyAction{}}})
+			rows = append(rows, wrapSpans(mdRow{{a.progress.text, mdBody, historyAction{}}}, w)...)
 		}
 	}
 	visible := max(0, end-6)
@@ -210,7 +220,19 @@ func (a *app) messages(t topic, s session, x, w int) {
 	a.scroll = min(a.scroll, max(0, len(rows)-visible))
 	start := max(0, len(rows)-visible-a.scroll)
 	for i, r := range rows[start:min(start+visible, len(rows))] {
-		r.draw(a.screen, x, 6+i)
+		y := 6 + i
+		r.draw(a.screen, x, y)
+		if a.form != "chat" {
+			col := 0
+			for _, part := range r {
+				width := rw.StringWidth(part.value)
+				if part.action.Kind != "" && width > 0 {
+					action := part.action
+					a.hits = append(a.hits, hit{x + col, y, width, 1, func() { a.runAction(action) }})
+				}
+				col += width
+			}
+		}
 	}
 	if a.form != "chat" {
 		for _, n := range a.historyRows.nodes {

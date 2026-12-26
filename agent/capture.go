@@ -104,7 +104,7 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 			}
 			flush()
 			rawInstruction := boundedToolDetail(string(ev.ToolUse.Input))
-			name, _ := researchTarget(ev.ToolUse.Name, ev.ToolUse.Input)
+			name, _ := toolTarget(ev.ToolUse.Name, ev.ToolUse.Input)
 			toolNames[ev.ToolUse.ID] = name
 			lastTool.start(ev.ToolUse.ID, name)
 			rec(activity{Kind: "tool_use", CallID: ev.ToolUse.ID, Tool: name, Instruction: rawInstruction})

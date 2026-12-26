@@ -10,7 +10,6 @@ import (
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/internal/project"
 	"github.com/Autumn-27/artex/internal/settings"
-	"github.com/Autumn-27/artex/internal/toolmcp"
 	"github.com/Autumn-27/norma/skill"
 	"github.com/Autumn-27/norma/tool"
 )
@@ -20,6 +19,9 @@ func (r *Runtime) attachExtensions(ctx context.Context, s project.Session, turn 
 		return func() {}
 	}
 	var cleanup []func()
+	previous := r.takeIdleMCP(s.ID)
+	defer previous.stop()
+	retained := make(sessionExtensions)
 	reg := skill.NewRegistry()
 	var hints []string
 	var deferred []tool.CoreTool
@@ -75,12 +77,14 @@ func (r *Runtime) attachExtensions(ctx context.Context, s project.Session, turn 
 			if server.Command != "" {
 				server.Command = cfg.Tools.Command(server.Command)
 			}
-			endpoints, close, err := toolmcp.Open(ctx, server, s.WorkDir)
+			endpoints, close, err := r.openExtension(ctx, s, server, v.Lifetime, previous, retained)
 			if err != nil {
 				r.mainEvent("tool_unavailable", s, v.Name+" · "+err.Error())
 				continue
 			}
-			cleanup = append(cleanup, close)
+			if close != nil {
+				cleanup = append(cleanup, close)
+			}
 			entry = "MCP: " + v.Name
 			for _, t := range endpoints {
 				if names[t.Name()] {
@@ -141,6 +145,7 @@ func (r *Runtime) attachExtensions(ctx context.Context, s project.Session, turn 
 	}
 	attachDeferred(turn, deferred)
 	return func() {
+		r.parkMCP(ctx, s, retained, 10*time.Minute)
 		for _, close := range cleanup {
 			close()
 		}

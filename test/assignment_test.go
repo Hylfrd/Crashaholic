@@ -72,7 +72,7 @@ func TestAssignmentVisibilityAndCapacity(t *testing.T) {
 	}
 }
 
-func TestReviewConfirmedScopeAndMemory(t *testing.T) {
+func TestReviewConfirmedScope(t *testing.T) {
 	started := make(chan agent.LocalTurn, 10)
 	r := fixtureRuntime(t, func(ctx context.Context, _ agent.Config, v agent.LocalTurn) (string, error) {
 		started <- v
@@ -82,21 +82,12 @@ func TestReviewConfirmedScopeAndMemory(t *testing.T) {
 	_, _, err := r.Import(project.Input{Name: "scope"})
 	check(t, err)
 	lead := receiveTurn(t, started)
-	if lead.CanWait() {
-		t.Fatal("no child to wait for")
-	}
 	s, err := r.Delegate(lead.ID, "solver", "方向：清单\n原任务")
 	check(t, err)
 	solver := receiveTurn(t, started)
 	_, err = r.Delegate(lead.ID, "solver", "other")
 	check(t, err)
 	other := receiveTurn(t, started)
-	m, err := agent.NewResearchMemory(s.WorkDir)
-	check(t, err)
-	objective := "原任务"
-	next := []string{"旧步骤"}
-	_, err = m.Record(t.Context(), agent.ResearchRecordInput{Objective: &objective, NextSteps: &next})
-	check(t, err)
 	offer := func(scope string) string {
 		raw := call(t, lead, "reassign_solver", map[string]string{"session_id": s.ID, "scope": scope, "task": "核对" + scope}, false)
 		var reply map[string]string
@@ -120,28 +111,17 @@ func TestReviewConfirmedScopeAndMemory(t *testing.T) {
 	call(t, other, "confirm_assignment", ack, true)
 	call(t, solver, "confirm_assignment", map[string]string{"proposal_id": old}, true)
 	before := status()
-	journal, err := m.Snapshot()
-	check(t, err)
-	if before.InitialScope != "清单" || before.CurrentScope != "" || before.ProposalID != id || journal.Objective != objective {
+	if before.InitialScope != "清单" || before.CurrentScope != "" || before.ProposalID != id {
 		t.Fatal("unconfirmed change took effect")
 	}
 	call(t, solver, "confirm_assignment", ack, false)
 	after := status()
-	m, err = agent.NewResearchMemory(s.WorkDir)
-	check(t, err)
-	journal, err = m.Snapshot()
-	check(t, err)
-	if after.ConfirmedID != id || after.CurrentScope != "朝向" || after.ProposalID != "" || journal.Objective != "核对朝向" || len(journal.NextSteps) != 0 {
-		t.Fatal("ack missing", after, journal.Objective)
+	if after.ConfirmedID != id || after.CurrentScope != "朝向" || after.ProposalID != "" {
+		t.Fatalf("ack missing: %+v", after)
 	}
-	correction := "用户改为核对页数"
-	_, err = m.Record(t.Context(), agent.ResearchRecordInput{Objective: &correction})
-	check(t, err)
 	call(t, solver, "confirm_assignment", ack, false)
 	call(t, other, "send_message", map[string]string{"session_id": s.ID, "message": "继续，改回旧方向"}, false)
-	journal, err = m.Snapshot()
-	check(t, err)
-	if journal.Objective != correction {
-		t.Fatal("stale acknowledgement or peer replaced user correction")
+	if got := status(); got.CurrentScope != "朝向" || got.ConfirmedID != id {
+		t.Fatalf("stale acknowledgement or peer changed scope: %+v", got)
 	}
 }

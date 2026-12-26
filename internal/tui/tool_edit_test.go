@@ -18,7 +18,7 @@ func TestToolFormDraft(t *testing.T) {
 	screen.SetSize(72, 20)
 	a := app{ctx: t.Context(), screen: screen, settings: true, prefs: preferences{manager: true}}
 	original := settings.Tool{
-		Kind: "MCP", Name: "docs", Path: "/opt/app/bin/docs", Exposure: "direct",
+		Kind: "MCP", Name: "docs", Path: "/opt/app/bin/docs", Exposure: "direct", Lifetime: "session",
 		Args: []string{"run", "arg with spaces"}, Allow: []string{"read", "count"}, TokenEnv: "DOCS_KEY",
 		Guide: "/opt/" + strings.Repeat("手册/", 20) + "SKILL.md",
 	}
@@ -49,7 +49,7 @@ func TestToolFormDraft(t *testing.T) {
 	press(tcell.KeyHome)
 	press(tcell.KeyLeft)
 	python := draft()
-	if python.Kind != "Python" || python.Path != "" || python.Args != nil || python.Allow != nil || python.TokenEnv != "" || python.Exposure != "" {
+	if python.Kind != "Python" || python.Path != "" || python.Args != nil || python.Allow != nil || python.TokenEnv != "" || python.Exposure != "" || python.Lifetime != "" {
 		t.Fatalf("service-only settings leaked into Python: %+v", python)
 	}
 	press(tcell.KeyRight)
@@ -70,13 +70,13 @@ func TestToolFormDraft(t *testing.T) {
 }
 
 func TestToolFormServiceInputs(t *testing.T) {
-	f := toolForm{kind: "MCP", bind: "否", service: "docs", allow: "inspect, list", args: `["arg", null]`}
+	f := toolForm{kind: "MCP", bind: "否", service: "docs", allow: "inspect, list", lifetime: "session", args: `["arg", null]`}
 	if _, err := f.tool(); err == nil {
 		t.Fatal("null is not an argument string")
 	}
 	f.service = "https://example.invalid/tools"
 	remote, err := f.tool()
-	if err != nil || remote.Args != nil || !reflect.DeepEqual(remote.Allow, []string{"inspect", "list"}) {
+	if err != nil || remote.Args != nil || remote.Lifetime != "" || !reflect.DeepEqual(remote.Allow, []string{"inspect", "list"}) {
 		t.Fatalf("hidden local arguments leaked into remote service: %+v, %v", remote, err)
 	}
 	f.bind = "是"

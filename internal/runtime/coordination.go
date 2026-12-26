@@ -3,19 +3,8 @@ package runtime
 import (
 	"errors"
 
-	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/internal/project"
 )
-
-func (r *Runtime) hasActiveChild(s project.Session) bool {
-	var active bool
-	err := r.P.DB.QueryRow(`SELECT EXISTS(SELECT 1 FROM sessions child
- JOIN challenges c ON c.id=child.challenge_id AND c.version=child.version
- JOIN turns t ON t.session_id=child.id
- WHERE child.challenge_id=? AND child.version=? AND child.parent_id=?
- AND child.role IN ('command','solver') AND t.status IN ('queued','running'))`, s.ChallengeID, s.Version, s.ID).Scan(&active)
-	return err == nil && active
-}
 
 // A revision must publish a new artifact. A pre-existing report, or a
 // successful natural-language response, is not evidence of publication.
@@ -80,7 +69,7 @@ func (r *Runtime) reportEvidence(s project.Session) (any, error) {
 		if err = rows.Scan(&owner, &summary); err != nil {
 			return nil, err
 		}
-		notes = append(notes, map[string]string{"session_id": owner, "summary": agent.RedactResearchText(summary)})
+		notes = append(notes, map[string]string{"session_id": owner, "summary": summary})
 	}
 	return map[string]any{"source_version": s.Version, "verdict": verdict, "shared": files, "member_summaries": notes}, rows.Err()
 }

@@ -11,7 +11,11 @@ import (
 // water mark cannot represent reading one conversation or an older page.
 const inboxKinds = `(kind GLOB 'flag_*' OR kind IN (
     'writeup_ready','mcp_error','delivery_error',
-    'challenge_needs_human','challenge_stopped',
+    'challenge_needs_human','challenge_waiting_environment','challenge_stopped',
+    'human_help_requested','human_help_answered','human_help_dismissed','human_help_expired',
+    'challenge_environment_waiting_user','challenge_environment_queued','challenge_environment_starting',
+    'challenge_environment_ready','challenge_environment_released','challenge_environment_start_failed',
+    'challenge_discovered',
     'report_result','historical_receipt','child_result','main_message' ,'member_report'))`
 
 const inboxSchema = `

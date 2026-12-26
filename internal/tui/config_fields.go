@@ -79,8 +79,6 @@ func (p *preferences) fields(c settings.Config) []preference {
 		}
 	case 1:
 		return rolePreferences(c)
-	case 2:
-		return modelPreferences(c, profile)
 	case providerPage:
 		return providerPreferences(c, profile)
 	case searchPage:
@@ -160,7 +158,36 @@ func rolePreferences(c settings.Config) []preference {
 		window.hint = "单位 K，范围 32–1000。接近上限时自动压缩历史"
 		save := window.set
 		window.set = func(c *settings.Config, v string) error { return save(c, strings.TrimSuffix(strings.ToLower(v), "k")) }
-		fields = append(fields, preference{label: displayRole(role), heading: true}, model, effort, window)
+		fields = append(fields, preference{label: displayRole(role), heading: true})
+		if role == "gpt_helper" || role == "gemini_helper" {
+			state := "关闭"
+			if r.IsEnabled() {
+				state = "开启"
+			}
+			fields = append(fields, preference{
+				label: "启用", display: state,
+				action: func(a *app) {
+					next, err := settings.Update(a.cfg, "agents", func(c *settings.Config) error {
+						current := c.Agents[role]
+						enabled := !current.IsEnabled()
+						current.Enabled = &enabled
+						c.Agents[role] = current
+						return nil
+					})
+					if err != nil {
+						a.note = err.Error()
+						return
+					}
+					a.cfg = next
+					if next.Agents[role].IsEnabled() {
+						a.note = displayRole(role) + " 已开启"
+					} else {
+						a.note = displayRole(role) + " 已关闭"
+					}
+				},
+			})
+		}
+		fields = append(fields, model, effort, window)
 	}
 	return fields
 }

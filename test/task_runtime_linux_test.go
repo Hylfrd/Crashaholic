@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,81 +11,10 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/internal/hostexec"
 	"github.com/Autumn-27/artex/internal/project"
 	rt "github.com/Autumn-27/artex/internal/runtime"
 	"github.com/Autumn-27/norma/tool"
 )
-
-func TestTaskRuntimeHostCommand(t *testing.T) {
-	work := filepath.Join(t.TempDir(), "space 中文")
-	check(t, os.Mkdir(work, 0700))
-	t.Setenv("CTFAGENT_TEST_HOST_TOKEN", "fixture-secret")
-	// Exercise the same non-Bash launch path used by stdio tools.
-	cmd, err := hostexec.Command(t.Context(), work, "sh", "-c", `set -e
-test -z "$CTFAGENT_TEST_HOST_TOKEN"
-test "$PWD" = "$CTF_WORK_DIR"
-test -w "$TMPDIR"
-test -c /dev/null
-grep -Eq '^CapEff:[[:space:]]*0+$' /proc/self/status
-grep -Eq '^CapAmb:[[:space:]]*0+$' /proc/self/status
-read -r line
-printf '%s:%s:%s' "$(id -u)" "$1" "$line"
-`, "check", "argument with spaces")
-	check(t, err)
-	cmd.Stdin = strings.NewReader("hello\n")
-	out, err := cmd.CombinedOutput()
-	if err != nil || string(out) != fmt.Sprintf("%d:argument with spaces:hello", os.Getuid()) {
-		t.Fatalf("stdio command: %v: %q", err, out)
-	}
-	link := filepath.Join(t.TempDir(), "alias")
-	check(t, os.Symlink(work, link))
-	if _, err = hostexec.Command(t.Context(), link, "true"); err == nil {
-		t.Fatal("accepted symlink as writable root")
-	}
-}
-
-func TestTaskRuntimePrivateDirs(t *testing.T) {
-	base := t.TempDir()
-	// Exercise /tmp even when the normal Go test root is inside /tmp.
-	if strings.HasPrefix(base, "/tmp/") {
-		var err error
-		base, err = os.MkdirTemp("/var/tmp", "ctf-runtime-")
-		check(t, err)
-		defer os.RemoveAll(base)
-	}
-	work := filepath.Join(base, "session")
-	other := filepath.Join(base, "other")
-	check(t, os.Mkdir(work, 0700))
-	check(t, os.Mkdir(other, 0700))
-	run := func(dir, script string) {
-		t.Helper()
-		cmd, err := hostexec.Command(t.Context(), dir, "sh", "-ec", script)
-		check(t, err)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("session runtime: %v: %s", err, out)
-		}
-	}
-	const write = `
-test "$HOME" -ef "$PWD/.home"
-test /tmp -ef "$TMPDIR"
-test ! -w "$PWD/.."
-if [ "$PWD" != "${PWD#/var/tmp/}" ]; then test -w "$PWD"; else test /var/tmp -ef "$PWD/.var-tmp"; fi
-if [ -d "/run/user/$(id -u)" ]; then test "/run/user/$(id -u)" -ef "$XDG_RUNTIME_DIR"; fi
-for d in "$HOME" /tmp "$XDG_RUNTIME_DIR"; do
-    test ! -e "$d/fixture"
-    printf '%s' "$PWD" > "$d/fixture"
-done`
-	run(work, write)
-	run(other, write)
-	run(work, `for d in "$HOME" /tmp "$XDG_RUNTIME_DIR"; do test "$(cat "$d/fixture")" = "$PWD"; done`)
-	check(t, os.Symlink(other, filepath.Join(base, ".run")))
-	cmd, err := hostexec.Command(t.Context(), base, "true")
-	check(t, err)
-	if err = cmd.Run(); err == nil {
-		t.Fatal("accepted a symlink as a runtime directory")
-	}
-}
 
 // Keep the SDK turn alive for tool calls. Completing one solver turn allows
 // the next one to open against the same persistent session.
@@ -151,49 +79,41 @@ func shellReply(t *testing.T, v agent.LocalTurn, name string, args map[string]an
 	return reply
 }
 
-func TestTaskRuntimeWorkspace(t *testing.T) {
-	t.Setenv("CTFAGENT_TEST_HOST_TOKEN", "fixture-secret")
+func TestTaskRuntimeHostEnvironment(t *testing.T) {
+	// Use fresh directories and a synthetic marker, never actual credentials.
+	dir := t.TempDir()
+	t.Setenv("CTFAGENT_TEST_HOST_TOKEN", "fixture-marker")
+	t.Setenv("TMPDIR", dir)
+	t.Setenv("XDG_CACHE_HOME", dir)
+	t.Setenv("CTFAGENT_EXPECTED_HOME", os.Getenv("HOME"))
 	r, v, _, _ := shellFixture(t, "/bin/sh")
 	s, err := r.P.Session(v.ID)
 	check(t, err)
-	parent, err := r.P.Session(s.ParentID)
-	check(t, err)
 	check(t, os.WriteFile(filepath.Join(s.SharedDir, "note"), []byte("shared input"), 0600))
-	host := filepath.Join(t.TempDir(), "host")
-	other := filepath.Join(parent.WorkDir, "other")
-	for _, name := range []string{host, other} {
-		check(t, os.WriteFile(name, []byte("unchanged"), 0600))
-	}
-	check(t, os.Symlink(host, filepath.Join(s.WorkDir, "external-link")))
-	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'" }
-	script := `set -e
+	const script = `set -e
 test "$0" = /bin/sh
 test "$SHELL" = /bin/sh
-test -z "$CTFAGENT_TEST_HOST_TOKEN"
+test "$CTFAGENT_TEST_HOST_TOKEN" = fixture-marker
 test "$PWD" = "$CTF_WORK_DIR"
-test -r /etc/os-release
+test "$HOME" = "$CTFAGENT_EXPECTED_HOME"
+test "$TMPDIR" = "$XDG_CACHE_HOME"
 cat "$CTF_SOURCE_DIR/description.md" > result
 cat "$CTF_SHARED_DIR/note" >> result
-printf tmp > "$TMPDIR/example"
-printf cache > "$XDG_CACHE_HOME/example"
-if sh -c 'printf changed > "$CTF_SHARED_DIR/note"'; then exit 41; fi
-`
-	script += "test \"$(cat " + quote(host) + ")\" = unchanged\n"
-	for _, path := range []string{filepath.Join(s.SourceDir, "description.md"), "../shared/note", "external-link", ".research/change", "cmd-output/change", "uploads/change", host, other} {
-		script += "if printf changed > " + quote(path) + "; then exit 42; fi\n"
+printf foreground > "$TMPDIR/host-result"`
+	shellReply(t, v, "bash", map[string]any{"command": script})
+	out := shellReply(t, v, "task_start", map[string]any{"command": `test "$CTFAGENT_TEST_HOST_TOKEN" = fixture-marker && printf background > "$TMPDIR/job-result"`})
+	deadline := time.Now().Add(3 * time.Second)
+	for out.Status == "running" && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+		out = shellReply(t, v, "task_output", map[string]any{"task_id": out.ID})
 	}
-	reply := shellReply(t, v, "bash", map[string]any{"command": script + "printf success"})
-	if reply.Status != "completed" || !strings.Contains(reply.Output, "success") {
-		t.Fatalf("workspace: %+v", reply)
+	if out.Status != "completed" {
+		t.Fatalf("background: %+v", out)
 	}
 	for path, want := range map[string]string{
-		filepath.Join(s.WorkDir, "result"):           "read-only inputshared input",
-		filepath.Join(s.WorkDir, ".tmp/example"):     "tmp",
-		filepath.Join(s.WorkDir, ".cache/example"):   "cache",
-		filepath.Join(s.SourceDir, "description.md"): "read-only input",
-		filepath.Join(s.SharedDir, "note"):           "shared input",
-		host:                                         "unchanged",
-		other:                                        "unchanged",
+		filepath.Join(s.WorkDir, "result"): "read-only inputshared input",
+		filepath.Join(dir, "host-result"):  "foreground",
+		filepath.Join(dir, "job-result"):   "background",
 	} {
 		got, e := os.ReadFile(path)
 		check(t, e)

@@ -12,7 +12,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Autumn-27/artex/internal/hostexec"
 	"github.com/Autumn-27/artex/internal/project"
 	"github.com/Autumn-27/artex/internal/settings"
 	"github.com/Autumn-27/norma/tool"
@@ -160,13 +159,12 @@ func (r *Runtime) launch(call context.Context, s project.Session, shell, command
 		ctx, cancel = context.WithCancel(parent)
 	}
 	j := &shellTask{turnID: turn.preview.id, owner: s.ID, challenge: s.ChallengeID, info: taskInfo{ID: uuid.NewString(), Status: "running", ExitCode: -1}, cancel: cancel, done: make(chan struct{})}
-	cmd, err := hostexec.Command(ctx, session.WorkDir, shell, shellArgs(shell, command)...)
-	if err != nil {
-		cancel()
-		return nil, err
-	}
-	cmd.Env = append(cmd.Env, tools.ShellEnv()...)
-	cmd.Env = append(cmd.Env, "SHELL="+shell, "CTF_SOURCE_DIR="+session.SourceDir, "CTF_SHARED_DIR="+session.SharedDir)
+	cmd := exec.CommandContext(ctx, shell, shellArgs(shell, command)...)
+	cmd.Dir = session.WorkDir
+	// Set Dir before Environ so the inherited PWD reflects this session.
+	cmd.Env = append(cmd.Environ(), tools.ShellEnv()...)
+	cmd.Env = append(cmd.Env, "SHELL="+shell, "CTF_WORK_DIR="+session.WorkDir, "CTF_SOURCE_DIR="+session.SourceDir, "CTF_SHARED_DIR="+session.SharedDir)
+	setJobCancellation(cmd)
 	cmd.Stdout = j
 	cmd.Stderr = j
 	cmd.WaitDelay = 200 * time.Millisecond
@@ -217,7 +215,7 @@ func (r *Runtime) jobTools(s project.Session, tools settings.Tools) []tool.CoreT
 	input := []field{{name: "command"}, {name: "timeout_ms", min: 1, max: 86400000, optional: true}}
 	shell := tools.Command("shell")
 	return []tool.CoreTool{
-		ctxSpec("bash", fmt.Sprintf("使用宿主 Linux Shell %s，按该 Shell 的语法执行。只写当前目录 CTF_WORK_DIR，临时文件用 TMPDIR。原始材料 CTF_SOURCE_DIR 与共享文件 CTF_SHARED_DIR 只读。默认 %d 秒。", shell, tools.ShellTimeout), input, func(ctx context.Context, a args) (any, error) { return r.startJob(ctx, s, a, false, tools, shell) }),
+		ctxSpec("bash", fmt.Sprintf("以当前 Linux 用户直接运行 %s，继承后台环境，工作目录为 CTF_WORK_DIR。原件在 CTF_SOURCE_DIR，共享文件在 CTF_SHARED_DIR。默认 %d 秒。", shell, tools.ShellTimeout), input, func(ctx context.Context, a args) (any, error) { return r.startJob(ctx, s, a, false, tools, shell) }),
 		ctxSpec("task_start", "在同一工作目录后台运行 Shell "+shell+"，返回 task_id。跨轮保留，未指定 timeout_ms 时持续至结束或被停止。", input, func(ctx context.Context, a args) (any, error) { return r.startJob(ctx, s, a, true, tools, shell) }),
 		spec("task_list", "列出本会话注册的后台任务及状态。", nil, func(args) (any, error) {
 			r.mu.Lock()
@@ -233,7 +231,7 @@ func (r *Runtime) jobTools(s project.Session, tools settings.Tools) []tool.CoreT
 			return list, nil
 		}),
 		spec("task_output", "查看本会话指定任务状态及最近输出。", fields("task_id"), func(a args) (any, error) { return r.job(s.ID, a["task_id"], false) }),
-		spec("task_stop", "停止本会话指定任务及其子进程。", fields("task_id"), func(a args) (any, error) { return r.job(s.ID, a["task_id"], true) }),
+		spec("task_stop", "停止本会话指定任务及其同组子进程。", fields("task_id"), func(a args) (any, error) { return r.job(s.ID, a["task_id"], true) }),
 	}
 }
 

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 
+	autop "github.com/Autumn-27/artex/internal/auto"
 	"github.com/Autumn-27/artex/internal/project"
 	rt "github.com/Autumn-27/artex/internal/runtime"
 	"github.com/Autumn-27/artex/internal/settings"
@@ -20,17 +21,20 @@ import (
 
 type Request struct {
 	Action, Project, Mode, Profile string
+	ArtifactID                     string
 	Command                        Command
 	Uploads                        []project.Upload
 	Before, Next                   rt.Options
 	TurnID, StartedMS              int64
+	AutoMaxChallenges              int `json:"auto_max_challenges,omitempty"`
 }
 type ProjectState struct {
 	project.Info
-	Running int        `json:"running_turns"`
-	Queued  int        `json:"queued_messages"`
-	Options rt.Options `json:"options"`
-	Error   string     `json:"error,omitempty"`
+	Running int           `json:"running_turns"`
+	Queued  int           `json:"queued_messages"`
+	Options rt.Options    `json:"options"`
+	Auto    *autop.Status `json:"auto,omitempty"`
+	Error   string        `json:"error,omitempty"`
 }
 type Status struct {
 	PID      int            `json:"pid"`
@@ -47,6 +51,7 @@ type resident struct {
 	transfers int
 	info      project.Info
 	r         *rt.Runtime
+	auto      *autop.Coordinator
 	err       error
 }
 type host struct {
@@ -87,9 +92,24 @@ func (p *resident) start(ctx context.Context, db *project.Project, cfg settings.
 	p.r, p.err = rt.OpenPaused(ctx, db, cfg, nil)
 	if p.err != nil {
 		db.Close()
+		return
+	}
+	if p.info.Mode == "auto" {
+		p.auto, p.err = autop.New(ctx, p.r)
+		if p.err != nil {
+			p.r.Close()
+			db.Close()
+			p.r = nil
+			return
+		}
+		p.auto.Start()
 	}
 }
 func (p *resident) close() {
+	if p.auto != nil {
+		p.auto.Close()
+		p.auto = nil
+	}
 	if p.r != nil {
 		p.r.Close()
 		p.r.P.Close()
@@ -116,6 +136,10 @@ func (h *host) refreshIdle(p *resident) error {
 	}
 	held := p.r.Held()
 	db := p.r.P
+	if p.auto != nil {
+		p.auto.Close()
+		p.auto = nil
+	}
 	p.r.Close()
 	p.start(h.ctx, db, cfg)
 	if p.err == nil && held {
@@ -144,6 +168,10 @@ func (h *host) list() ([]ProjectState, error) {
 				state.Error = err.Error()
 			} else {
 				state.Options = o
+				if p.auto != nil {
+					status := p.auto.Status()
+					state.Auto = &status
+				}
 				state.Running, state.Queued, err = p.r.P.TurnCounts()
 				if err != nil {
 					state.Error = err.Error()
@@ -238,6 +266,12 @@ func (h *host) handle(q Request) (any, error) {
 	if p.err != nil {
 		return nil, p.err
 	}
+	autoKick := q.Action == "toggle" || q.Action == "resume" || q.Action == "pause" ||
+		q.Action == "configure" ||
+		q.Action == "command" && (q.Command.Op == "resume" || q.Command.Op == "message" || q.Command.Op == "configure")
+	if autoKick && p.auto != nil {
+		defer p.auto.Wake()
+	}
 	switch q.Action {
 	case "toggle", "resume", "send", "configure", "model", "mcp":
 		if err := h.refreshIdle(p); err != nil {
@@ -284,15 +318,33 @@ func (h *host) handle(q Request) (any, error) {
 		}
 		state["usage"] = usage
 		state["summary"], err = r.ProjectSummary(usage)
+		if p.auto != nil {
+			state["auto"] = p.auto.Status()
+		}
 		return state, err
 	case "history":
 		return history(r, q.Command.Session)
+	case "artifact-export":
+		return r.P.ResolveArtifactDownload(q.ArtifactID)
 	case "preview":
 		return preview(r, q.Command.Session), nil
 	case "send":
 		return r.SendFiles(q.Command.Session, q.Command.Message, q.Uploads)
 	case "options":
 		return r.Options()
+	case "auto-policy":
+		if p.info.Mode != "auto" || p.auto == nil {
+			return nil, errors.New("仅自动项目提供自动接题设置")
+		}
+		return p.auto.Policy()
+	case "auto-configure":
+		if p.info.Mode != "auto" || p.auto == nil {
+			return nil, errors.New("仅自动项目提供自动接题设置")
+		}
+		return true, func() error {
+			_, err := p.auto.SetMaxActive(q.AutoMaxChallenges)
+			return err
+		}()
 	case "configure":
 		return true, r.SaveOptions(q.Before, q.Next)
 	case "stop_turn":

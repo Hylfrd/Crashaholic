@@ -1,4 +1,4 @@
-// Package agent runs local model sessions and tracks their research state.
+// Package agent runs local model sessions and records their activity.
 package agent
 
 import (
@@ -29,7 +29,9 @@ type Config struct {
 	APIKey  string
 	Model   string
 	// Images belongs to this turn only. Image bytes never enter saved model settings.
-	Images [][]byte `json:"-" toml:"-"`
+	Images     [][]byte `json:"-" toml:"-"`
+	Vision     bool     `json:"-" toml:"-"`
+	toolImages *turnImages
 	// Proxy routes all LLM requests through the given proxy URL (http/https/socks5,
 	// optionally with user:pass@ credentials). Empty means direct — it does NOT
 	// fall back to the standard *_PROXY environment variables.
@@ -66,6 +68,10 @@ type Config struct {
 	MaxTokensField string
 	// SessionHeaderKey optionally forwards the current transcript session ID.
 	SessionHeaderKey string
+	// DisableVendorOptimizations keeps compatibility wrappers for models such as
+	// DeepSeek Flash out of vendor-neutral helper roles. They still use the same
+	// configured endpoint and protocol; only model-specific adapters are skipped.
+	DisableVendorOptimizations bool
 }
 
 // compaction window resolution bounds (in K tokens). Below the floor the
@@ -84,7 +90,7 @@ func (c Config) CompactionWindow() int {
 	k := c.ContextWindowK
 	if k <= 0 {
 		k = DefaultWindowK
-		if cap, ok := FlashModelCapabilities(c.Model); ok {
+		if cap, ok := FlashModelCapabilities(c.Model); ok && !c.DisableVendorOptimizations {
 			k = cap.WorkingContextTokens / 1000
 		}
 	}
@@ -177,7 +183,7 @@ func (c Config) newProvider(client *http.Client, limiter *RequestLimiter) (llm.P
 	if err := limiter.configure(c.RatePerSecond, c.RatePerMinute); err != nil {
 		return nil, err
 	}
-	if len(c.Images) > 0 {
+	if len(c.Images) > 0 || c.toolImages != nil {
 		transport, err := newVisionTransport(client.Transport, c)
 		if err != nil {
 			return nil, err
@@ -186,12 +192,13 @@ func (c Config) newProvider(client *http.Client, limiter *RequestLimiter) (llm.P
 		local.Transport = transport
 		client = &local
 		c.Images = nil
+		c.toolImages = nil
 	}
 	client.Transport = rateLimitedTransport{base: client.Transport, limiter: limiter}
-	if c.Format == llm.FormatOpenAIResponses && IsDeepSeekFlash(c.Model) {
+	if !c.DisableVendorOptimizations && c.Format == llm.FormatOpenAIResponses && IsDeepSeekFlash(c.Model) {
 		return newFlashResponsesProvider(c, client)
 	}
-	flash := c.Format == llm.FormatOpenAI && IsDeepSeekFlash(c.Model)
+	flash := !c.DisableVendorOptimizations && c.Format == llm.FormatOpenAI && IsDeepSeekFlash(c.Model)
 	if flash {
 		// Preserve the raw capture below this layer, then normalize indexed tool
 		// deltas before Norma's index-less StreamEvent adapter sees them.
@@ -303,10 +310,8 @@ func modelHTTPClient(proxy, sessionHeaderKey string) (*http.Client, error) {
 		}
 		transport.Proxy = http.ProxyURL(proxyURL)
 	}
-	// Do not forward provider credentials (including x-api-key) to redirects.
 	return &http.Client{
-		Transport:     modelTransport{base: transport, idle: 60 * time.Second, sessionHeaderKey: strings.TrimSpace(sessionHeaderKey)},
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		Transport: modelTransport{base: transport, idle: 60 * time.Second, sessionHeaderKey: strings.TrimSpace(sessionHeaderKey)},
 	}, nil
 }
 

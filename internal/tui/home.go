@@ -52,8 +52,8 @@ func (a *app) home() {
 		a.put(left+2, top, 3, key, mint, bg, true)
 		size := w - 7
 		if mode != "" {
-			size -= 13
-			a.put(left+w-13, top, 4, mode, text, bg, false)
+			size -= 15
+			a.put(left+w-15, top, 4, mode, text, bg, false)
 			color := dim
 			switch status {
 			case "运行中":
@@ -64,8 +64,10 @@ func (a *app) home() {
 				color = red
 			case "待开始":
 				color = mint
+			case "未到赛程":
+				color = mint
 			}
-			a.put(left+w-7, top, 6, status, color, bg, true)
+			a.put(left+w-9, top, 8, status, color, bg, true)
 		}
 		a.put(left+6, top, size, name, fg, bg, true)
 		a.hits = append(a.hits, hit{left, top, w, 1, func() { a.menuAction(i) }})
@@ -87,7 +89,18 @@ func (a *app) home() {
 		}
 		row(i+projectOffset, right, top, rw, fmt.Sprintf("%02d", i+1), p.Name, mode, p.State())
 	}
-	a.footer("↑↓ 选择  Enter 打开  P 暂停/继续  Del 删除  Esc 退出界面  X 停止后台", text)
+	pause := "暂停/继续"
+	if i := a.menu - projectOffset; i >= 0 && i < len(a.projects) {
+		p := a.projects[i]
+		if p.Mode == "auto" {
+			if p.Options.InWindow(p.Mode) {
+				pause = "手动关闭赛程"
+			} else {
+				pause = "手动启动赛程"
+			}
+		}
+	}
+	a.footer("↑↓ 选择  Enter 打开  P "+pause+"  Del 删除  Esc 退出界面  X 停止后台", text)
 }
 
 func (a *app) cancelStop() {

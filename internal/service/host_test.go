@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,10 +10,64 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
+	autop "github.com/Autumn-27/artex/internal/auto"
 	"github.com/Autumn-27/artex/internal/project"
 	rt "github.com/Autumn-27/artex/internal/runtime"
 	"github.com/Autumn-27/artex/internal/settings"
 )
+
+func TestAutomaticPolicyActionsOnlyAffectAutomaticProjects(t *testing.T) {
+	root := t.TempDir()
+	autoProject, err := project.Create(root, "automatic", "auto")
+	if err != nil {
+		t.Fatal(err)
+	}
+	manualProject, err := project.Create(root, "manual", "manual")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = autoProject.Close()
+	_ = manualProject.Close()
+	h, err := newHost(t.Context(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.close()
+	var policy autop.Policy
+	if err := h.handleValue(Request{Project: autoProject.Info.ID, Action: "auto-policy"}, &policy); err != nil {
+		t.Fatal(err)
+	}
+	if policy.MaxActiveChallenges != 5 {
+		t.Fatalf("default automatic policy = %+v", policy)
+	}
+	if _, err := h.handle(Request{Project: autoProject.Info.ID, Action: "auto-configure", AutoMaxChallenges: 3}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.handleValue(Request{Project: autoProject.Info.ID, Action: "auto-policy"}, &policy); err != nil {
+		t.Fatal(err)
+	}
+	if policy.MaxActiveChallenges != 3 {
+		t.Fatalf("updated automatic policy = %+v", policy)
+	}
+	if _, err := h.handle(Request{Project: manualProject.Info.ID, Action: "auto-policy"}); err == nil {
+		t.Fatal("manual project exposed automatic policy")
+	}
+	if _, err := h.handle(Request{Project: manualProject.Info.ID, Action: "auto-configure", AutoMaxChallenges: 2}); err == nil {
+		t.Fatal("manual project accepted automatic policy change")
+	}
+}
+
+func (h *host) handleValue(q Request, dst any) error {
+	value, err := h.handle(q)
+	if err != nil {
+		return err
+	}
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(raw, dst)
+}
 
 // A paused scheduled project can still receive Main messages. Read it from
 // a second client while an attached first client is waiting for its reply.

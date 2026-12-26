@@ -298,55 +298,65 @@ func (p *Project) recoverFlags() error {
 // Publish takes a snapshot inside the solver's own work tree. The returned path
 // is relative to SharedDir; later modifications never change the published copy.
 func (p *Project) Publish(sessionID, path string) (string, error) {
+	rel, _, err := p.PublishWithID(sessionID, path)
+	return rel, err
+}
+
+// PublishWithID returns both the shared snapshot path and the durable artifact
+// identity. Runtime tools use the identity for structured, validated links.
+func (p *Project) PublishWithID(sessionID, path string) (string, string, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if !filepath.IsLocal(path) || !validLeaf(filepath.Base(path)) {
-		return "", errors.New("expected a relative artifact path")
+		return "", "", errors.New("expected a relative artifact path")
 	}
 	s, err := p.Session(sessionID)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if s.ChallengeID == "" {
-		return "", errors.New("no challenge workspace")
+		return "", "", errors.New("no challenge workspace")
 	}
 	if err = realDir(s.WorkDir); err != nil {
-		return "", err
+		return "", "", err
 	}
 	root, err := os.OpenRoot(s.WorkDir)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	defer root.Close()
 	info, err := root.Lstat(path)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if !info.Mode().IsRegular() {
-		return "", errors.New("expected a regular file")
+		return "", "", errors.New("expected a regular file")
 	}
 	file, err := root.Open(path)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	defer file.Close()
 	if err = realDir(s.SharedDir); err != nil {
-		return "", err
+		return "", "", err
 	}
 	dir := filepath.Join(s.SharedDir, s.ID)
 	if err = os.MkdirAll(dir, 0700); err != nil {
-		return "", err
+		return "", "", err
 	}
 	if err = realDir(dir); err != nil {
-		return "", err
+		return "", "", err
 	}
 	id := uuid.NewString()
 	if err = os.Mkdir(filepath.Join(dir, id), 0700); err != nil {
-		return "", err
+		return "", "", err
 	}
 	rel := filepath.ToSlash(filepath.Join(s.ID, id, filepath.Base(path)))
 	err = p.publishArtifact(s, id, rel, filepath.Join(s.SharedDir, rel), file, "artifact_shared")
-	return rel, err
+	if err != nil {
+		return "", "", err
+	}
+	return rel, id, nil
 }
 
 // NewWriteup binds a writer to one specific candidate and source revision.
@@ -469,11 +479,23 @@ func (p *Project) PublishWriteup(sessionID, text string) error {
 	if err = realDir(c.Dir); err != nil {
 		return err
 	}
+	publication := uuid.NewString()
+	text, assets, err := copyWriteupScreenshots(c, s, text, publication)
+	if err != nil {
+		return err
+	}
 	if err = p.archiveWriteup(c); err != nil {
 		return err
 	}
 	dst := filepath.Join(c.Dir, "writeup.md")
-	return p.publishArtifact(s, uuid.NewString(), "writeup.md", dst, strings.NewReader(text), "writeup_ready")
+	if err = p.publishArtifact(s, publication, "writeup.md", dst, strings.NewReader(text), "writeup_ready"); err != nil {
+		return err
+	}
+	// The package is built from exactly the snapshot that was just published.
+	// A later edit or republish never mutates this archive.
+	zipRel := writeupArchiveName(publication)
+	_, err = p.publishWriteupArchive(c, s, publication, zipRel, []byte(text), assets)
+	return err
 }
 
 func (p *Project) publishArtifact(s Session, id, rel, dst string, src io.Reader, kind string) error {

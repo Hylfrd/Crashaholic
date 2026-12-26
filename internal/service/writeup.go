@@ -18,7 +18,7 @@ const writeupPreviewBytes = 256 << 10
 
 // A filename or a completed turn alone does not identify the publisher.
 // The artifact, session, source revision and current delivery must agree.
-const publishedArtifact = `SELECT a.id,a.challenge_id
+const publishedArtifact = `SELECT a.id,a.challenge_id,a.version
  FROM artifacts a
  JOIN sessions s ON s.id=a.session_id AND s.challenge_id=a.challenge_id AND s.version=a.version
  JOIN writeup_sessions w ON w.session_id=s.id AND w.version=s.version
@@ -29,7 +29,8 @@ const publishedArtifact = `SELECT a.id,a.challenge_id
 
 func withPublishedWriteup(p *project.Project, session string, rows []HistoryEntry) ([]HistoryEntry, error) {
 	var artifact, challenge string
-	err := p.DB.QueryRow(publishedArtifact, session).Scan(&artifact, &challenge)
+	var version int
+	err := p.DB.QueryRow(publishedArtifact, session).Scan(&artifact, &challenge, &version)
 	if errors.Is(err, sql.ErrNoRows) {
 		return rows, nil
 	}
@@ -61,14 +62,15 @@ func withPublishedWriteup(p *project.Project, session string, rows []HistoryEntr
 	// A replacement can change the owner of writeup.md between checking the
 	// publication and opening it. Never attach another session's snapshot.
 	var latest, id string
-	err = p.DB.QueryRow(publishedArtifact, session).Scan(&latest, &id)
+	var latestVersion int
+	err = p.DB.QueryRow(publishedArtifact, session).Scan(&latest, &id, &latestVersion)
 	if errors.Is(err, sql.ErrNoRows) {
 		return rows, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	if latest != artifact || id != challenge {
+	if latest != artifact || id != challenge || latestVersion != version {
 		return rows, nil
 	}
 
@@ -87,6 +89,17 @@ func withPublishedWriteup(p *project.Project, session string, rows []HistoryEntr
 	if strings.TrimSpace(body) == "" {
 		return rows, nil
 	}
+	var packageID string
+	// A package must match the exact publication currently owning writeup.md.
+	// Old archives stay on disk but never receive a fresh download entry.
+	if err = p.DB.QueryRow(`SELECT id FROM artifacts
+ WHERE session_id=? AND challenge_id=? AND version=? AND path=?
+ ORDER BY rowid DESC LIMIT 1`, session, challenge, version, "writeup-"+artifact+".zip").Scan(&packageID); err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+		packageID = ""
+	}
 	// Keep status messages intact, including a later failed revision.
 	at := len(rows)
 	var turnID int64
@@ -96,6 +109,10 @@ func withPublishedWriteup(p *project.Project, session string, rows []HistoryEntr
 			continue
 		}
 		if !cut && strings.TrimSpace(row.Text) == strings.TrimSpace(body) {
+			if packageID != "" {
+				rows[i].ActionKind = project.ActionDownloadArtifact
+				rows[i].ActionTargetID = packageID
+			}
 			return rows, nil
 		}
 		if turnID == 0 {
@@ -103,7 +120,12 @@ func withPublishedWriteup(p *project.Project, session string, rows []HistoryEntr
 			at = i + 1
 		}
 	}
-	extra := []HistoryEntry{{ID: turnID, Position: 6, Label: "Writeup · 已发布", Text: body}}
+	published := HistoryEntry{ID: turnID, Position: 6, Label: "Writeup · 已发布", Text: body}
+	if packageID != "" {
+		published.ActionKind = project.ActionDownloadArtifact
+		published.ActionTargetID = packageID
+	}
+	extra := []HistoryEntry{published}
 	if cut {
 		extra = append(extra, HistoryEntry{ID: turnID, Position: 6, Label: "系统", Text: "报告较长，仅展示前 256 KiB。完整内容保存在本题 writeup.md。"})
 	}

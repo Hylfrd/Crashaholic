@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/internal/project"
@@ -15,7 +16,10 @@ import (
 func (r *Runtime) Inbox(after int64) ([]project.Event, error) {
 	rows, err := r.P.DB.Query(`SELECT id,created_ms,kind,challenge_id,session_id,detail
  FROM events WHERE id>? AND (kind GLOB 'flag_*' OR kind IN
- ('writeup_ready','mcp_error','delivery_error','challenge_needs_human','member_report','challenge_timeout','challenge_stopped','report_result'))
+ ('writeup_ready','mcp_error','delivery_error','challenge_needs_human','challenge_waiting_environment','member_report','challenge_timeout','challenge_stopped','report_result',
+  'human_help_requested','human_help_answered','human_help_dismissed','human_help_expired',
+  'challenge_environment_waiting_user','challenge_environment_queued','challenge_environment_starting',
+  'challenge_environment_ready','challenge_environment_released','challenge_environment_start_failed','challenge_discovered'))
  ORDER BY id LIMIT 200`, after)
 	if err != nil {
 		return nil, err
@@ -116,7 +120,14 @@ func (r *Runtime) team(id string) ([]SessionState, error) {
 		if st.Role == "triage" || st.Role == "command" {
 			st.SolverLimit = control.Solvers
 		}
+		wait := ""
+		if st.Role != "writeup" && st.Role != "main" {
+			wait = r.sessionWaitState(st.ID, id, st.Version)
+		}
 		if st.State != "queued" {
+			if wait != "" && st.State != "running" && !opts.Paused && !control.Paused && opts.InWindow(r.P.Info.Mode) {
+				st.State = wait
+			}
 			continue
 		}
 		switch {
@@ -124,6 +135,8 @@ func (r *Runtime) team(id string) ([]SessionState, error) {
 			st.State = "paused"
 		case !opts.InWindow(r.P.Info.Mode):
 			st.State = "outside_window"
+		case control.Reason == ReasonWaitingEnvironment:
+			st.State = ReasonWaitingEnvironment
 		case control.Reason == "needs_human":
 			st.State = "blocked"
 		case control.Reason == "stopped":
@@ -134,6 +147,8 @@ func (r *Runtime) team(id string) ([]SessionState, error) {
 			st.State = "complete"
 		case st.Role != "writeup" && control.waiting():
 			st.State = "waiting_verdict"
+		case wait != "":
+			st.State = wait
 		}
 	}
 	return out, nil
@@ -163,6 +178,13 @@ func (r *Runtime) Status() (map[string]any, error) {
 			return nil, err
 		}
 		items = append(items, item)
+	}
+	if r.P.Info.Mode == "auto" {
+		pending, err := r.pendingChallenges()
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, pending...)
 	}
 	return map[string]any{"project": r.P.Info, "main": main, "options": opts, "in_window": opts.InWindow(r.P.Info.Mode), "manual_switch": r.P.Info.Mode == "manual", "challenges": items, "flags": flags}, nil
 }
@@ -208,6 +230,20 @@ func (r *Runtime) conversationState(c project.Challenge, opts Options) (map[stri
 		wp = "invalidated"
 	}
 	item := map[string]any{"control": state, "task_state": state.taskState(c.Version, team), "challenge": c, "sessions": team, "writeup": path, "writeup_state": wp, "model_calls": calls}
+	if env, envErr := r.readEnvironment(c.ID, c.Version); envErr == nil {
+		item["environment"] = env
+		base, _ := item["task_state"].(string)
+		switch env.State {
+		case "awaiting_user":
+			if base != "running" && base != "complete" && base != "cancelled" && base != "paused" && base != "waiting_verdict" {
+				item["task_state"] = "waiting_user_environment"
+			}
+		case "queued", "starting":
+			if base != "running" && base != "complete" && base != "cancelled" && base != "paused" && base != "waiting_verdict" {
+				item["task_state"] = "waiting_environment"
+			}
+		}
+	}
 	if writerID != "" {
 		item["writeup_session"] = writerID
 		item["writeup_last_attempt"] = attempt
@@ -287,7 +323,7 @@ func (r *Runtime) Report(sid, value string) (project.Flag, bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	s, e := r.P.Session(sid)
-	if e != nil || (s.Role != "triage" && s.Role != "command" && s.Role != "solver") || len(value) > 4096 {
+	if e != nil || (s.Role != "triage" && s.Role != "command" && s.Role != "solver" && !isHelperRole(s.Role)) || len(value) > 4096 {
 		return project.Flag{}, false, errors.New("a challenge member and a bounded candidate are required")
 	}
 	state, e := r.control(s.ChallengeID)
@@ -383,7 +419,7 @@ func (r *Runtime) writeup(f project.Flag) error {
 	if err != nil {
 		return err
 	}
-	msg := fmt.Sprintf("整理本题 v%d 报告。Solver %s 报告的候选值为 %q，派发时状态为 %s。用 report_evidence 核对最新状态和共享依据。缺件只通知 Main，正文用 publish_writeup 发布。", c.Version, f.SessionID, f.Value, f.Status)
+	msg := fmt.Sprintf("按 ctf-writeup 方法整理本题 v%d 的 WP。Solver %s 登记的候选值为 %q，派发时状态为 %s。用 report_evidence 核对最新状态和共享依据。缺件只通知 Main，完整正文用 publish_writeup 发布。", c.Version, f.SessionID, f.Value, f.Status)
 	_, err = r.enqueue(s, msg, key)
 	return err
 }
@@ -430,11 +466,28 @@ func (r *Runtime) verdict(f project.Flag) error {
 	} else {
 		// Discard pending work for an invalidated report, including revisions.
 		for _, a := range r.active {
-			if a.session.ChallengeID == c.ID && a.session.Role == "writeup" {
+			if a.session.ChallengeID != c.ID {
+				continue
+			}
+			if a.session.Role == "writeup" {
 				a.cancel(agent.AbortChatStoppedByUser)
+			} else if isHelperRole(a.session.Role) {
+				var callerRole string
+				if e := r.P.DB.QueryRow("SELECT caller_role FROM helper_calls WHERE turn_id=? AND status='running'", a.preview.id).Scan(&callerRole); e == nil && callerRole == "writeup" {
+					a.cancel(agent.AbortChatStoppedByUser)
+				}
 			}
 		}
 		if _, e = r.P.DB.Exec(`UPDATE turns SET status='cancelled',finished_ms=unixepoch()*1000 WHERE status='queued' AND session_id IN (SELECT id FROM sessions WHERE challenge_id=? AND role='writeup')`, c.ID); e != nil {
+			return e
+		}
+		now := time.Now().UnixMilli()
+		if _, e = r.P.DB.Exec(`UPDATE turns SET status='cancelled',finished_ms=?
+ WHERE status='queued' AND id IN (SELECT turn_id FROM helper_calls WHERE challenge_id=? AND caller_role='writeup' AND status IN ('reserved','paused'))`, now, c.ID); e != nil {
+			return e
+		}
+		if _, e = r.P.DB.Exec(`UPDATE helper_calls SET status='cancelled',charged=0,finished_ms=?,error='候选已拒绝，Writeup 调用取消。'
+ WHERE challenge_id=? AND caller_role='writeup' AND status IN ('reserved','paused')`, now, c.ID); e != nil {
 			return e
 		}
 		cmd, e := r.commandFor(c)
@@ -450,6 +503,6 @@ func (r *Runtime) verdict(f project.Flag) error {
 	if e != nil {
 		return e
 	}
-	_, e = r.enqueue(main, msg, key)
+	_, e = r.enqueuePriority(main, msg, key, 70)
 	return e
 }

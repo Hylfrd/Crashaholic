@@ -69,7 +69,7 @@ func reportState(t topic) (string, tcell.Color) {
 	case "delivered":
 		return "已交付", green
 	case "running":
-		return "撰写中", mint
+		return "撰写中", gold
 	case "completed":
 		return "待发布", gold
 	case "", "not_started":
@@ -77,18 +77,26 @@ func reportState(t topic) (string, tcell.Color) {
 	}
 	return state(t.Writeup)
 }
-func stage(t topic) (string, tcell.Color) {
+
+type statusSpan struct {
+	text  string
+	color tcell.Color
+}
+
+func stage(t topic) []statusSpan {
 	switch t.TaskState {
 	case "complete", "waiting_verdict":
 		f, c := flagState(t)
+		parts := []statusSpan{{text: "Flag " + f, color: c}}
 		if !t.NoReport && t.Writeup != "" && t.Writeup != "not_started" {
-			wp, _ := reportState(t)
-			f += "   WP " + wp
+			wp, c := reportState(t)
+			parts = append(parts, statusSpan{text: "   WP " + wp, color: c})
 		}
-		return "Flag " + f, c
+		return parts
 	case "running", "idle", "":
 	default:
-		return state(t.TaskState)
+		label, c := state(t.TaskState)
+		return []statusSpan{{text: label, color: c}}
 	}
 	running, solvers := "", 0
 	for _, s := range t.Sessions {
@@ -100,18 +108,19 @@ func stage(t topic) (string, tcell.Color) {
 		}
 	}
 	if solvers > 0 {
-		return fmt.Sprintf("Solver × %d  运行中", solvers), mint
+		return []statusSpan{{text: fmt.Sprintf("Solver × %d  运行中", solvers), color: mint}}
 	}
 	if running != "" {
-		return displayRole(running) + " 处理中", blue
+		return []statusSpan{{text: displayRole(running) + " 处理中", color: blue}}
 	}
 	if len(t.Sessions) == 0 {
-		return "等待分配", dim
+		return []statusSpan{{text: "等待分配", color: dim}}
 	}
-	return state(t.TaskState)
+	label, c := state(t.TaskState)
+	return []statusSpan{{text: label, color: c}}
 }
 func focus(t topic) int {
-	for _, status := range []string{"running", "queued", "paused", "blocked", "failed"} {
+	for _, status := range []string{"running", "queued", "paused", "environment_starting", "waiting_environment", "waiting_user_environment", "waiting_user", "blocked", "failed"} {
 		for i, s := range t.Sessions {
 			if s.State == status {
 				return i
@@ -170,11 +179,19 @@ func (a *app) navigation() {
 			a.put(0, y+1, 1, "▌", mint, bg, true)
 		}
 		a.put(2, y, w-3, fmt.Sprintf("%02d  %s", i, t.Name), fg, bg, true)
-		label, c := stage(t)
-		if rw.StringWidth(label) > w-4 {
-			label = strings.Replace(label, "   WP ", " WP ", 1)
+		parts := stage(t)
+		width := 0
+		for _, part := range parts {
+			width += rw.StringWidth(part.text)
 		}
-		a.put(3, y+1, w-3, label, c, bg, false)
+		if width > w-4 && len(parts) > 1 {
+			parts[1].text = " " + strings.TrimLeft(parts[1].text, " ")
+		}
+		x := 3
+		for _, part := range parts {
+			a.put(x, y+1, w-x, part.text, part.color, bg, false)
+			x += rw.StringWidth(part.text)
+		}
 		a.hits = append(a.hits, hit{0, y, w, 2, func() { a.choose(i, -1) }})
 		y += step
 	}
@@ -253,11 +270,14 @@ func (a *app) dashboard() {
 	} else if a.selected > 0 {
 		back = "概览"
 	}
-	if b.Paused {
+	if b.Mode == "auto" {
+		if b.active() {
+			pause = "手动关闭赛程"
+		} else {
+			pause = "手动启动赛程"
+		}
+	} else if b.Paused {
 		pause = "继续"
-	}
-	if b.Paused && b.Mode == "auto" {
-		pause = "启用赛程"
 	}
 	hint := "↑↓ 题目   ←→ 会话   Enter " + action + "   P " + pause + "   Esc " + back
 	if a.w >= 88 {

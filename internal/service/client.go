@@ -154,14 +154,10 @@ func (p ProjectState) State() string {
 	switch {
 	case p.Error != "":
 		return "不可用"
+	case p.Mode == "auto" && !o.InWindow(p.Mode):
+		return "未到赛程"
 	case o.Paused:
 		return "已暂停"
-	case p.Mode == "auto" && (o.Server == "" || o.Start <= 0 || o.End <= o.Start):
-		return "待配置"
-	case p.Mode == "auto" && time.Now().UnixMilli() >= o.End:
-		return "已结束"
-	case !o.InWindow(p.Mode):
-		return "待开始"
 	case p.Running > 0:
 		return "运行中"
 	case p.Queued > 0:

@@ -39,6 +39,7 @@ type Tool struct {
 	Allow    []string `toml:"allow,omitempty"`
 	TokenEnv string   `toml:"token_env,omitempty"`
 	Exposure string   `toml:"exposure,omitempty"`
+	Lifetime string   `toml:"lifetime,omitempty"`
 }
 
 func (c Config) GuidePath(file string) string {
@@ -115,7 +116,7 @@ func (v Tool) Validate() error {
 	if strings.TrimSpace(v.Name) == "" || len(v.Name) > 128 || strings.ContainsAny(v.Name+v.Summary, "\r\n\x00") || len(v.Summary) > 1024 {
 		return errors.New("请填写有效的工具名和单行用途")
 	}
-	if v.Kind != "MCP" && (len(v.Args)+len(v.Allow) > 0 || v.TokenEnv != "" || v.Exposure != "") {
+	if v.Kind != "MCP" && (len(v.Args)+len(v.Allow) > 0 || v.TokenEnv != "" || v.Exposure != "" || v.Lifetime != "") {
 		return errors.New("只有 MCP 可以指定服务参数")
 	}
 	if v.Kind != "CLI" && len(v.Members) > 0 || v.Kind != "Python" && v.Python != "" {
@@ -135,7 +136,14 @@ func (v Tool) Validate() error {
 			return errors.New("请指定 Python 顶层模块名及有效解释器")
 		}
 	case "MCP":
-		return v.Server().Validate()
+		server := v.Server()
+		if v.Lifetime != "" && v.Lifetime != "turn" && v.Lifetime != "session" {
+			return errors.New("MCP 生命周期须为 turn 或 session")
+		}
+		if v.Lifetime == "session" && server.Command == "" {
+			return errors.New("仅本地 stdio MCP 可按会话复用")
+		}
+		return server.Validate()
 	default:
 		return errors.New("工具类型必须是 CLI、Python 或 MCP")
 	}

@@ -20,6 +20,7 @@ import (
 // Every business name and field in this fixture is intentionally unfamiliar.
 func TestProjectMCPUsesObservedSemantics(t *testing.T) {
 	var notes atomic.Int32
+	var retryCalls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		var m struct {
 			ID     int
@@ -44,7 +45,8 @@ func TestProjectMCPUsesObservedSemantics(t *testing.T) {
 			result = `{"tools":[
 			  {"name":"inventory.alpha","description":"Read an opaque collection","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","required":["collection"],"properties":{"collection":{"type":"string"}}}},
 			  {"name":"node.detail","description":"Read current target information","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","properties":{}}},
-			  {"name":"room.note-v2","description":"Save a project note","inputSchema":{"type":"object","required":["title"],"properties":{"title":{"type":"string"}}}}
+			  {"name":"room.note-v2","description":"Save a project note","inputSchema":{"type":"object","required":["title"],"properties":{"title":{"type":"string"}}}},
+			  {"name":"room.retryable","description":"May fail before taking effect","inputSchema":{"type":"object","required":["value"],"properties":{"value":{"type":"string"}}}}
 			]}`
 		case "tools/call":
 			switch m.Params.Name {
@@ -59,11 +61,21 @@ func TestProjectMCPUsesObservedSemantics(t *testing.T) {
 			case "node.detail":
 				result = `{"structuredContent":{"lease":{"host":"10.0.0.9","port":4444}}}`
 			case "room.note-v2":
-				if m.Params.Arguments["title"] != "test" {
+				title, _ := m.Params.Arguments["title"].(string)
+				if title != "test" && title != "new" {
 					t.Errorf("unexpected note arguments: %v", m.Params.Arguments)
 				}
 				notes.Add(1)
 				result = `{"content":[{"type":"text","text":"saved"}]}`
+			case "room.retryable":
+				if m.Params.Arguments["value"] != "retry" {
+					t.Errorf("unexpected retry arguments: %v", m.Params.Arguments)
+				}
+				if retryCalls.Add(1) == 1 {
+					result = `{"isError":true,"content":[{"type":"text","text":"temporary tool failure"}]}`
+				} else {
+					result = `{"content":[{"type":"text","text":"applied"}]}`
+				}
 			default:
 				t.Errorf("unexpected tool: %s", m.Params.Name)
 				return
@@ -126,12 +138,24 @@ func TestProjectMCPUsesObservedSemantics(t *testing.T) {
 				t.Helper()
 				return call(t, main, catalog.Callable[method], input, fail)
 			}
+			retryCalls.Store(0)
+			retryArgs := map[string]string{"value": "retry"}
+			if got := invoke("room.retryable", retryArgs, true); !strings.Contains(got, "temporary tool failure") {
+				t.Fatalf("first retryable failure: %s", got)
+			}
+			if got := invoke("room.retryable", retryArgs, false); !strings.Contains(got, "applied") {
+				t.Fatalf("retry after remote error was blocked: %s", got)
+			}
+			if again := invoke("room.retryable", retryArgs, false); !strings.Contains(again, "applied") || retryCalls.Load() != 3 {
+				t.Fatalf("repeated request did not reach the MCP: %s calls=%d", again, retryCalls.Load())
+			}
 			invoke("room.note-v2", map[string]any{"title": 3}, true)
 			notesBefore := notes.Load()
 			note := map[string]string{"title": "test"}
 			invoke("room.note-v2", note, false)
-			if duplicate := invoke("room.note-v2", note, true); duplicate != rt.DuplicateProjectRequest || notes.Load() != notesBefore+1 {
-				t.Fatalf("duplicate mutation: %s", duplicate)
+			invoke("room.note-v2", note, false)
+			if notes.Load() != notesBefore+2 {
+				t.Fatalf("repeated mutation did not reach the MCP: calls=%d", notes.Load()-notesBefore)
 			}
 			var inventory struct {
 				Ref  string          `json:"observation_ref"`
@@ -236,8 +260,15 @@ func TestProjectMCPUsesObservedSemantics(t *testing.T) {
 			if other.Version != 2 || !strings.Contains(string(otherInput.Environment), "10.0.0.9") || reason != "" {
 				t.Fatalf("re-registration did not resume: v%d env=%s reason=%q", other.Version, otherInput.Environment, reason)
 			}
-			check(t, r.PauseFromUI(true))
-			invoke("room.note-v2", map[string]string{"title": "new"}, true)
+			notesBefore = notes.Load()
+			// Flip the durable option without cancelling this turn's context.
+			// The removed guard used to re-read this state and reject locally.
+			_, err = p.DB.Exec("UPDATE options SET paused=1 WHERE id=1")
+			check(t, err)
+			invoke("room.note-v2", map[string]string{"title": "new"}, false)
+			if notes.Load() != notesBefore+1 {
+				t.Fatalf("call made after pause did not reach the MCP: calls=%d", notes.Load()-notesBefore)
+			}
 		})
 	}
 }
