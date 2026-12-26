@@ -22,6 +22,7 @@ import (
 type Request struct {
 	Action, Project, Mode, Profile string
 	ArtifactID                     string
+	ArtifactPath                   string
 	Command                        Command
 	Uploads                        []project.Upload
 	Before, Next                   rt.Options
@@ -325,6 +326,9 @@ func (h *host) handle(q Request) (any, error) {
 	case "history":
 		return history(r, q.Command.Session)
 	case "artifact-export":
+		if strings.TrimSpace(q.ArtifactPath) != "" {
+			return r.P.ResolveArtifactPath(q.Command.Session, q.ArtifactPath)
+		}
 		return r.P.ResolveArtifactDownload(q.ArtifactID)
 	case "preview":
 		return preview(r, q.Command.Session), nil

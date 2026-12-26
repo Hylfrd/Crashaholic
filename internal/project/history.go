@@ -5,8 +5,9 @@ import "context"
 const (
 	// History actions are derived from durable records, never from the shape
 	// of the text shown to the operator.
-	ActionCopyFlag         = "copy_flag"
-	ActionDownloadArtifact = "download_artifact"
+	ActionCopyFlag             = "copy_flag"
+	ActionDownloadArtifact     = "download_artifact"
+	ActionDownloadArtifactPath = "download_artifact_path"
 )
 
 type HistoryEntry struct {
@@ -17,6 +18,7 @@ type HistoryEntry struct {
 	ActivityVersion                          int64
 	Position                                 int
 	Label, Text, Detail, Instruction, Result string
+	SessionID                                string `json:"session_id,omitempty"`
 	EventKind                                string `json:"event_kind,omitempty"`
 	ActionKind                               string `json:"action_kind,omitempty"`
 	ActionTargetID                           string `json:"action_target_id,omitempty"`

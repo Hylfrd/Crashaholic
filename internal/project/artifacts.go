@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"unicode/utf8"
@@ -144,5 +145,72 @@ func (p *Project) ResolveArtifactDownload(id string) (ArtifactDownload, error) {
 	out.ArtifactID = id
 	out.Filename = filename
 	out.Path = path
+	return out, nil
+}
+
+// ResolveArtifactPath resolves a bounded, session-relative asset reference
+// shown in Markdown (for example a published writeup image or a tool
+// screenshot). The client never receives arbitrary filesystem access.
+func (p *Project) ResolveArtifactPath(sessionID, ref string) (ArtifactDownload, error) {
+	var out ArtifactDownload
+	ref = strings.TrimSpace(ref)
+	if ref == "" || strings.Contains(ref, "\\") || strings.ContainsAny(ref, "\r\n\x00?#") || strings.HasPrefix(ref, "/") || path.Clean(ref) != ref {
+		return out, errors.New("文件路径无效")
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	s, err := p.Session(sessionID)
+	if err != nil {
+		return out, err
+	}
+	var rootPath, rel, filename string
+	switch {
+	case strings.HasPrefix(ref, "writeup-assets/"):
+		parts := strings.Split(ref, "/")
+		if len(parts) != 3 || parts[0] != "writeup-assets" || parts[1] == "" || parts[2] == "" || s.ChallengeID == "" || s.Role != "writeup" {
+			return out, errors.New("Writeup 附件路径无效")
+		}
+		c, err := p.Challenge(s.ChallengeID)
+		if err != nil {
+			return out, err
+		}
+		if s.Version != c.Version {
+			return out, errors.New("Writeup 已换版")
+		}
+		// Only the currently published writeup may expose its assets.
+		var current bool
+		if err = p.DB.QueryRow(`SELECT EXISTS(
+ SELECT 1 FROM artifacts a
+ JOIN writeup_sessions w ON w.session_id=a.session_id AND w.version=a.version
+ JOIN current_flags f ON f.id=w.flag_id AND f.challenge_id=a.challenge_id AND f.status<>'REJECTED'
+ WHERE a.id=? AND a.session_id=? AND a.challenge_id=? AND a.version=? AND a.path='writeup.md')`,
+			parts[1], sessionID, c.ID, s.Version).Scan(&current); err != nil {
+			return out, err
+		}
+		if !current {
+			return out, errors.New("Writeup 附件不属于当前发布")
+		}
+		rootPath, rel, filename = c.Dir, ref, parts[2]
+	case strings.HasPrefix(ref, "screenshots/"):
+		parts := strings.Split(ref, "/")
+		if len(parts) != 2 || parts[1] == "" || s.WorkDir == "" {
+			return out, errors.New("截图路径无效")
+		}
+		rootPath, rel, filename = s.WorkDir, ref, parts[1]
+	default:
+		return out, errors.New("不支持下载该文件")
+	}
+	root, err := os.OpenRoot(rootPath)
+	if err != nil {
+		return out, errors.New("文件目录不可用")
+	}
+	defer root.Close()
+	info, err := root.Lstat(filepath.FromSlash(rel))
+	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > 2<<30 {
+		return out, errors.New("文件不存在或类型无效")
+	}
+	out.Path = filepath.Join(rootPath, filepath.FromSlash(rel))
+	out.Filename = safeDownloadFilename(filename, "attachment.bin")
+	out.Size = info.Size()
 	return out, nil
 }

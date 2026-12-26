@@ -44,6 +44,7 @@ type session struct {
 
 type line struct {
 	Label, Text   string
+	sessionID     string
 	action        historyAction
 	tool          toolActivity
 	messageKey    int64
@@ -80,6 +81,15 @@ func (b *backend) call(q service.Request, dst any) error {
 func (b *backend) exportArtifact(id string) (project.ArtifactDownload, error) {
 	var out project.ArtifactDownload
 	err := b.call(service.Request{Action: "artifact-export", ArtifactID: id}, &out)
+	return out, err
+}
+
+func (b *backend) exportArtifactPath(sessionID, path string) (project.ArtifactDownload, error) {
+	var out project.ArtifactDownload
+	err := b.call(service.Request{
+		Action: "artifact-export", ArtifactPath: path,
+		Command: service.Command{Session: sessionID},
+	}, &out)
 	return out, err
 }
 
@@ -215,7 +225,7 @@ func renderHistory(rows []service.HistoryEntry, role string, board board, expand
 	var progress turnProgress
 	for _, row := range rows {
 		key, pos, detail := row.ID, row.Position, row.Detail
-		x := line{Label: row.Label, Text: row.Text, action: actionFromHistory(row)}
+		x := line{Label: row.Label, Text: row.Text, sessionID: row.SessionID, action: actionFromHistory(row)}
 		if pos == 3 {
 			progress.update(row)
 			continue
@@ -247,6 +257,7 @@ func renderHistory(rows []service.HistoryEntry, role string, board board, expand
 		}
 		if pos == 2 {
 			x = inboxLine(x.Label, x.Text, detail)
+			x.sessionID = row.SessionID
 			x.action = actionFromHistory(row)
 			if x.action.Kind == project.ActionCopyFlag && row.EventKind != "flag_found" && x.action.Copy != "" {
 				x.Text += "  " + x.action.Copy

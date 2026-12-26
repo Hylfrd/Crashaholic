@@ -80,6 +80,37 @@ func TestPlainTextWithFlagShapeHasNoAction(t *testing.T) {
 	}
 }
 
+func TestWriteupZipButtonAndRelativeImagesAreClickable(t *testing.T) {
+	rows := []service.HistoryEntry{
+		{ID: 1, Position: 6, Label: "⬇ 下载 Writeup（ZIP）", Text: "", SessionID: "writeup-1",
+			ActionKind: project.ActionDownloadArtifact, ActionTargetID: "zip-1"},
+		{ID: 2, Position: 1, Label: "Writeup", SessionID: "writeup-1",
+			Text: "![flag 截图](writeup-assets/pub-1/flag.png)"},
+	}
+	lines, _ := renderHistory(rows, "writeup", board{Mode: "manual"}, false)
+	var cache markdownCache
+	var zipButton, image bool
+	for _, row := range cache.render(lines, 100, false, nil) {
+		for _, span := range row {
+			if strings.Contains(span.value, "下载 Writeup（ZIP）") {
+				if span.action.Kind != project.ActionDownloadArtifact || span.action.TargetID != "zip-1" {
+					t.Fatalf("zip button action = %+v", span.action)
+				}
+				zipButton = true
+			}
+			if strings.Contains(span.value, "flag 截图") {
+				if span.action.Kind != project.ActionDownloadArtifactPath || span.action.TargetID != "writeup-1" || span.action.Copy != "writeup-assets/pub-1/flag.png" {
+					t.Fatalf("image action = %+v", span.action)
+				}
+				image = true
+			}
+		}
+	}
+	if !zipButton || !image {
+		t.Fatalf("zipButton=%v image=%v", zipButton, image)
+	}
+}
+
 func TestArtifactMarkdownAndWriteupDownloadActions(t *testing.T) {
 	rows := []service.HistoryEntry{
 		{ID: 1, Position: 6, Label: "Writeup · 已发布", Text: "# 报告\n\n[下载附件](artifact:art-123) [外链](https://example.invalid/x)",

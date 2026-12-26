@@ -33,6 +33,12 @@ func (a *app) runAction(action historyAction) {
 			return
 		}
 		a.note = "正在准备下载…"
+	case project.ActionDownloadArtifactPath:
+		if a.backend == nil || action.TargetID == "" || action.Copy == "" {
+			a.note = "当前会话没有可下载的图片或附件"
+			return
+		}
+		a.note = "正在准备下载…"
 	default:
 		a.note = "不支持的操作"
 		return
@@ -66,6 +72,22 @@ func (a *app) runAction(action historyAction) {
 				break
 			}
 			artifact, err := backend.exportArtifact(action.TargetID)
+			if err != nil {
+				result.err = fmt.Errorf("文件不可下载：%w", err)
+				break
+			}
+			dest, err := saveFn(ctx, artifact)
+			if err != nil {
+				result.err = fmt.Errorf("保存失败：%w", err)
+				break
+			}
+			result.note = "已保存到 " + filepathForNote(dest)
+		case project.ActionDownloadArtifactPath:
+			if backend == nil {
+				result.err = errors.New("后台未连接")
+				break
+			}
+			artifact, err := backend.exportArtifactPath(action.TargetID, action.Copy)
 			if err != nil {
 				result.err = fmt.Errorf("文件不可下载：%w", err)
 				break

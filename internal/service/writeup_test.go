@@ -5,14 +5,13 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/internal/project"
 	rt "github.com/Autumn-27/artex/internal/runtime"
 	"github.com/Autumn-27/artex/internal/settings"
 )
 
-func TestPublishedWriteupHistory(t *testing.T) {
+func TestPublishedWriteupShowsOnlyZipButton(t *testing.T) {
 	check := func(err error) {
 		t.Helper()
 		if err != nil {
@@ -56,21 +55,37 @@ func TestPublishedWriteupHistory(t *testing.T) {
 	}
 	path := filepath.Join(c.Dir, "writeup.md")
 	check(os.WriteFile(path, []byte("unpublished draft"), 0600))
-	count(w.ID, "unpublished draft", 0)
+	if len(rows(w.ID)) != 0 {
+		t.Fatal("unpublished draft was exposed as a published report")
+	}
 	check(os.Remove(path))
 	const report = "# 清单\n\n**已核对** 24 项"
 	check(p.PublishWriteup(w.ID, report))
-	if h := rows(w.ID); len(h) == 0 || h[0].ActionKind != project.ActionDownloadArtifact || h[0].ActionTargetID == "" {
-		t.Fatalf("published writeup missing structured ZIP action: %+v", h)
+	h := rows(w.ID)
+	if len(h) != 1 || h[0].Label != "⬇ 下载 Writeup（ZIP）" || h[0].Text != "" || h[0].ActionKind != project.ActionDownloadArtifact || h[0].ActionTargetID == "" {
+		t.Fatalf("published writeup should expose only the ZIP action: %+v", h)
 	}
-	_, err = p.DB.Exec("INSERT INTO turns(session_id,message,status,result,queued_ms,finished_ms) VALUES(?,?,'completed',?,1,2),(?,?,'failed',?,3,4)", w.ID, "prepare", "报告已发布。", w.ID, "revise", "修订失败")
-	check(err)
+	count(w.ID, report, 0)
 	count("main", report, 0)
 	count(member.ID, report, 0)
-	count(w.ID, report, 1)
-	count(w.ID, "报告已发布。", 1)
-	if h := rows(w.ID); len(h) < 3 || h[len(h)-1].Text != "修订失败" {
-		t.Fatal("report hid the latest attempt")
+	_, err = p.DB.Exec("INSERT INTO turns(session_id,message,status,result,queued_ms,finished_ms) VALUES(?,?,'completed',?,1,2),(?,?,'failed',?,3,4)", w.ID, "prepare", "报告已发布。", w.ID, "revise", "修订失败")
+	check(err)
+	// A completed Writeup reply is the report body itself; the published
+	// session shows the ZIP button plus any later failed revision.
+	count(w.ID, "报告已发布。", 0)
+	count(w.ID, "修订失败", 1)
+	h = rows(w.ID)
+	buttonAt, failedAt := -1, -1
+	for i, row := range h {
+		if row.ActionKind == project.ActionDownloadArtifact {
+			buttonAt = i
+		}
+		if row.Position == 1 && row.Text == "修订失败" {
+			failedAt = i
+		}
+	}
+	if buttonAt < 0 || failedAt < 0 || buttonAt >= failedAt {
+		t.Fatalf("published writeup ordering: %+v", h)
 	}
 	r.Close()
 	check(p.Close())
@@ -78,33 +93,35 @@ func TestPublishedWriteupHistory(t *testing.T) {
 	check(err)
 	r, err = rt.OpenPaused(t.Context(), p, cfg, nil)
 	check(err)
-	count(w.ID, report, 1)
+	count(w.ID, report, 0)
 	_, err = p.DB.Exec("UPDATE turns SET result=? WHERE session_id=? AND status='completed'", report+"\n", w.ID)
 	check(err)
-	count(w.ID, report, 1)
+	count(w.ID, report, 0)
 	revised, err := p.NewWriteup(f.ID)
 	check(err)
 	count(revised.ID, report, 0)
 	check(p.PublishWriteup(revised.ID, "# Final version"))
 	count(w.ID, "# Final version", 0)
-	count(revised.ID, "# Final version", 1)
-	long := strings.Repeat("图", writeupPreviewBytes/3+8)
+	count(revised.ID, "# Final version", 0)
+	if h := rows(revised.ID); len(h) != 1 || h[0].ActionKind != project.ActionDownloadArtifact {
+		t.Fatalf("revised writeup missing ZIP button: %+v", h)
+	}
+	long := strings.Repeat("图", (256<<10)/3+8)
 	check(p.PublishWriteup(revised.ID, long))
-	h := rows(revised.ID)
-	if len(h) != 2 || h[0].Label != "Writeup · 已发布" || !utf8.ValidString(h[0].Text) || len(h[0].Text) > writeupPreviewBytes || len(h[0].Text) < writeupPreviewBytes-3 || !strings.Contains(h[1].Text, "256 KiB") {
-		t.Fatal("large Markdown was not clipped cleanly")
+	h = rows(revised.ID)
+	if len(h) != 1 || h[0].Label != "⬇ 下载 Writeup（ZIP）" || len(h[0].Text) != 0 {
+		t.Fatalf("long report was echoed inline instead of one ZIP button: %+v", h)
 	}
 	data, err := os.ReadFile(path)
 	check(err)
 	if string(data) != long {
-		t.Fatal("preview modified the full report")
+		t.Fatal("full report was not preserved")
 	}
 	_, _, err = p.Import(project.Input{ID: c.ID, Name: c.Name, Description: "v2"})
 	check(err)
-	// A stale file on disk, even after a version change, must not revive a report.
 	check(os.WriteFile(path, []byte("old body"), 0600))
 	count(revised.ID, "old body", 0)
 	if len(rows(revised.ID)) != 0 {
-		t.Fatal("stale report remained in history")
+		t.Fatal("stale report button remained after version change")
 	}
 }

@@ -42,6 +42,9 @@ func history(r *rt.Runtime, id string) ([]HistoryEntry, error) {
 			return nil, err
 		}
 	}
+	for i := range out {
+		out[i].SessionID = id
+	}
 	for i, row := range out {
 		if row.Position == 0 && row.Detail == "running" && row.ID == live.ID {
 			out[i].StartedMS = live.StartedMS

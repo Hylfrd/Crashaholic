@@ -189,11 +189,37 @@ func TestWriteupArchiveAndArtifactDownload(t *testing.T) {
 	if entries["writeup-assets/"+publication+"/flag.png"] != string(image) {
 		t.Fatalf("archive asset mismatch")
 	}
+	asset, err := p.ResolveArtifactPath(writer.ID, "writeup-assets/"+publication+"/flag.png")
+	if err != nil || asset.Size != int64(len(image)) || !strings.HasSuffix(asset.Filename, "flag.png") {
+		t.Fatalf("writeup asset path download = %+v err=%v", asset, err)
+	}
+	if _, err = p.ResolveArtifactPath(writer.ID, "writeup-assets/"+publication+"/../writeup.md"); err == nil {
+		t.Fatal("writeup asset traversal was accepted")
+	}
+	// Simulate a report published before archive support existed: the
+	// archive must be rebuilt on demand from the current publication.
+	if err = os.Remove(download.Path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = p.DB.Exec("DELETE FROM artifacts WHERE id=?", zipID); err != nil {
+		t.Fatal(err)
+	}
+	rebuilt, err := p.EnsureWriteupArchive(writer.ID)
+	if err != nil || rebuilt == "" || rebuilt == zipID {
+		t.Fatalf("legacy archive rebuild = %q err=%v", rebuilt, err)
+	}
+	if _, err = p.ResolveArtifactDownload(rebuilt); err != nil {
+		t.Fatalf("rebuilt archive is not downloadable: %v", err)
+	}
+	zipID = rebuilt
 	if err = p.PublishWriteup(writer.ID, "# second report"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = p.ResolveArtifactDownload(zipID); err == nil {
 		t.Fatal("old ZIP remained downloadable after republish")
+	}
+	if _, err = p.ResolveArtifactPath(writer.ID, "writeup-assets/"+publication+"/flag.png"); err == nil {
+		t.Fatal("old writeup asset remained downloadable after republish")
 	}
 	if _, err = p.ResolveArtifactDownload(artifactID); err != nil {
 		t.Fatalf("current shared artifact invalidated by unrelated writeup republish: %v", err)

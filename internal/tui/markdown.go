@@ -75,7 +75,7 @@ func (c *markdownCache) render(lines []line, w int, expanded bool, fold map[int6
 				continue
 			}
 			c.rows = append(c.rows, mdRow{{"  ⌄ ", mdMuted, historyAction{}}, {l.Label, mdBody.Foreground(gold).Bold(true), historyAction{}}})
-			m := mdRenderer{source: []byte(l.Text), width: w}
+			m := mdRenderer{source: []byte(l.Text), width: w, sessionID: l.sessionID}
 			if strings.Contains(l.Text, "](artifact:") {
 				// Only structured artifact links in member notices need
 				// Markdown parsing; ordinary notice text stays literal.
@@ -104,6 +104,14 @@ func (c *markdownCache) render(lines []line, w int, expanded bool, fold map[int6
 			c.rows = append(c.rows, mdRow{{rw.Truncate("  ↳ "+l.Text, w, "…"), mdMuted, historyAction{}}})
 			continue
 		}
+		if l.action.Kind == project.ActionDownloadArtifact && strings.TrimSpace(l.Text) == "" {
+			c.rows = append(c.rows, mdRow{
+				{"  ", mdMuted, historyAction{}},
+				{l.Label, mdBody.Foreground(blue).Underline(true), l.action},
+			})
+			c.rows = append(c.rows, nil)
+			continue
+		}
 		color := mint
 		switch l.Label {
 		case "你", "你 · 已排队", "你 · 处理中", "你 · 已送达", "输入":
@@ -122,11 +130,11 @@ func (c *markdownCache) render(lines []line, w int, expanded bool, fold map[int6
 			header = append(header, mdSpan{badge, mdBody.Foreground(blue).Underline(true), l.action})
 		}
 		c.rows = append(c.rows, header)
-		m := mdRenderer{source: []byte(l.Text), width: w}
+		m := mdRenderer{source: []byte(l.Text), width: w, sessionID: l.sessionID}
 		// Local events, file names and flag values are literal data.
 		switch {
 		case l.action.Kind == project.ActionCopyFlag:
-			m.write("  ", mdRow{{l.Text, mdBody, historyAction{}}})
+			m.write("  ", copyableFlagSpans(l.Text, l.action))
 			annotateAction(m.rows, l.action)
 		case l.Label == "Main" || l.Label == "Command" || l.Label == "Triage" || l.Label == "Solver" || l.Label == "Writeup" || l.Label == "Writeup · 已发布":
 			doc := mdParser.Parse(gmtext.NewReader(m.source))
@@ -151,6 +159,26 @@ func annotateAction(rows []mdRow, action historyAction) {
 	}
 }
 
+// copyableFlagSpans underlines the exact stored flag value while the whole
+// structured row remains clickable (the header also carries a copy badge).
+func copyableFlagSpans(text string, action historyAction) mdRow {
+	value := action.Copy
+	at := strings.LastIndex(text, value)
+	if value == "" || at < 0 {
+		return mdRow{{text, mdBody.Foreground(blue).Underline(true), action}}
+	}
+	end := at + len(value)
+	var spans mdRow
+	if at > 0 {
+		spans = append(spans, mdSpan{text[:at], mdBody, historyAction{}})
+	}
+	spans = append(spans, mdSpan{text[at:end], mdBody.Foreground(blue).Underline(true), action})
+	if end < len(text) {
+		spans = append(spans, mdSpan{text[end:], mdBody, historyAction{}})
+	}
+	return spans
+}
+
 func artifactAction(dest string) historyAction {
 	if strings.HasPrefix(dest, "artifact://") {
 		dest = strings.TrimPrefix(dest, "artifact://")
@@ -164,6 +192,16 @@ func artifactAction(dest string) historyAction {
 		return historyAction{}
 	}
 	return historyAction{Kind: project.ActionDownloadArtifact, TargetID: id}
+}
+
+func relativeAssetAction(dest, sessionID string) historyAction {
+	if sessionID == "" || dest == "" || strings.Contains(dest, "\\") || strings.HasPrefix(dest, "/") || strings.Contains(dest, "://") || strings.ContainsAny(dest, " \t\r\n") {
+		return historyAction{}
+	}
+	if !strings.HasPrefix(dest, "writeup-assets/") && !strings.HasPrefix(dest, "screenshots/") {
+		return historyAction{}
+	}
+	return historyAction{Kind: project.ActionDownloadArtifactPath, TargetID: sessionID, Copy: dest}
 }
 
 func (row mdRow) draw(screen tcell.Screen, x, y int) {
@@ -180,9 +218,10 @@ func (row mdRow) draw(screen tcell.Screen, x, y int) {
 }
 
 type mdRenderer struct {
-	source []byte
-	width  int
-	rows   []mdRow
+	source    []byte
+	width     int
+	sessionID string
+	rows      []mdRow
 }
 
 func (m *mdRenderer) write(prefix string, spans mdRow) {
@@ -278,7 +317,11 @@ func (m *mdRenderer) inline(node ast.Node, style tcell.Style) mdRow {
 				out = append(out, mdSpan{"图片 ", mdMuted, historyAction{}})
 			}
 			linkStyle := style.Foreground(blue).Underline(true)
-			if action := artifactAction(dest); action.Kind != "" {
+			action := artifactAction(dest)
+			if action.Kind == "" {
+				action = relativeAssetAction(dest, m.sessionID)
+			}
+			if action.Kind != "" {
 				for _, span := range m.inline(n, linkStyle) {
 					span.action = action
 					out = append(out, span)
