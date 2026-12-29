@@ -34,6 +34,9 @@ Thumbs.db
 # claude code local state
 .claude/
 
+# Local agent instructions
+/AGENTS.md
+
 /ctfagent
 /ctfagent.exe
 /ctfagent-next
