@@ -11,7 +11,6 @@ import (
 	"github.com/Autumn-27/norma/tool"
 	"github.com/Hylfrd/Crashaholic/agent"
 	"github.com/Hylfrd/Crashaholic/internal/project"
-	"github.com/Hylfrd/Crashaholic/internal/settings"
 )
 
 func (r *Runtime) attachExtensions(ctx context.Context, s project.Session, turn *agent.LocalTurn, key string) func() {
@@ -26,18 +25,6 @@ func (r *Runtime) attachExtensions(ctx context.Context, s project.Session, turn 
 	var hints []string
 	var deferred []tool.CoreTool
 	cfg := r.Config
-	// A managed project stays open across terminal sessions. Take one
-	// consistent snapshot of tool paths and registrations for the whole turn.
-	if r.managed {
-		fresh, err := settings.LoadTools(cfg.Root)
-		if err != nil {
-			r.mainEvent("tool_unavailable", s, err.Error())
-			cfg.Tools.List = nil
-			cfg.Tools.Manuals = nil
-		} else {
-			cfg.Tools = fresh
-		}
-	}
 	turn.Tools = append(turn.Tools, r.jobTools(s, cfg.Tools)...)
 	names := map[string]bool{}
 	for _, t := range turn.Tools {
@@ -128,14 +115,11 @@ func (r *Runtime) attachExtensions(ctx context.Context, s project.Session, turn 
 		}
 		hints = append(hints, hint)
 	}
-	if runtime.GOOS == "linux" && len(cfg.Tools.Environment) > 0 {
-		var paths []string
-		for _, name := range settings.RuntimeCommands {
-			if path := cfg.Tools.Environment[name]; path != "" {
-				paths = append(paths, name+"="+path)
-			}
-		}
-		turn.Prompt += "\n全局环境入口：" + strings.Join(paths, "，")
+	if runtime.GOOS == "linux" && cfg.Tools.Runtime != nil {
+		turn.Prompt += "\n运行环境：" + cfg.Tools.Runtime.Dir +
+			"；Shell=" + cfg.Tools.Runtime.Shell +
+			"；Python=" + cfg.Tools.Runtime.Python +
+			"。所有环境命令已加入固定 PATH，不需要探测安装路径。"
 	}
 	if len(hints) > 0 {
 		turn.Prompt += "\n已登记的工具（通过 bash 工具调用所选 Shell 执行命令和 Python；标注 Skill 时可按名称读取操作说明）：\n" + strings.Join(hints, "\n")

@@ -43,7 +43,7 @@ func (r *Runtime) openExtension(ctx context.Context, s project.Session, server t
 		if old != nil {
 			old.cancel()
 		}
-		return toolmcp.Open(ctx, server, s.WorkDir)
+		return toolmcp.OpenWithDisconnectRunner(ctx, server, s.WorkDir, nil, r.environmentRunner(s))
 	}
 	// Compare the resolved command, methods, arguments, work directory and
 	// token without storing an additional plaintext copy of the credential.
@@ -57,7 +57,7 @@ func (r *Runtime) openExtension(ctx context.Context, s project.Session, server t
 	}
 	life, cancel := context.WithCancel(r.ctx)
 	abort := context.AfterFunc(ctx, cancel)
-	tools, close, err := toolmcp.OpenWithDisconnect(life, server, s.WorkDir, cancel)
+	tools, close, err := toolmcp.OpenWithDisconnectRunner(life, server, s.WorkDir, cancel, r.environmentRunner(s))
 	abort()
 	if err != nil {
 		cancel()

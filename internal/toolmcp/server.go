@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"regexp"
 	"slices"
 	"strings"
@@ -29,6 +30,10 @@ type Server struct {
 	Allow    []string `toml:"allow"`
 	Exposure string   `toml:"exposure,omitempty"`
 }
+
+// CommandRunner starts one local MCP command in the host's fixed runtime
+// environment. Nil keeps the direct current-process runner used by unit tests.
+type CommandRunner func(context.Context, string, string, ...string) (*exec.Cmd, error)
 
 var (
 	serverID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,40}$`)
@@ -92,14 +97,20 @@ func (t httpTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return resp, nil
 }
 
-func (s Server) transport(ctx context.Context, workDir, token string) (mcp.Transport, error) {
+func (s Server) transport(ctx context.Context, workDir, token string, runner CommandRunner) (mcp.Transport, error) {
 	if s.URL != "" {
 		return &mcp.StreamableClientTransport{
 			Endpoint: s.URL, DisableStandaloneSSE: true, MaxRetries: -1, MaxEventSize: maxFrame,
 			HTTPClient: &http.Client{Transport: httpTransport{token}, Timeout: 2 * time.Minute},
 		}, nil
 	}
-	cmd, err := stdioCommand(ctx, workDir, s.Command, s.Args...)
+	var cmd *exec.Cmd
+	var err error
+	if runner != nil {
+		cmd, err = runner(ctx, workDir, s.Command, s.Args...)
+	} else {
+		cmd, err = stdioCommand(ctx, workDir, s.Command, s.Args...)
+	}
 	if err != nil {
 		return nil, errors.New("tool MCP workspace or command unavailable")
 	}
@@ -117,6 +128,12 @@ func Open(ctx context.Context, s Server, workDir string) ([]tool.CoreTool, func(
 // OpenWithDisconnect also notifies long-lived callers when the server exits.
 // The caller owns ctx for the connection lifetime and must call cleanup.
 func OpenWithDisconnect(ctx context.Context, s Server, workDir string, disconnected func()) ([]tool.CoreTool, func(), error) {
+	return OpenWithDisconnectRunner(ctx, s, workDir, disconnected, nil)
+}
+
+// OpenWithDisconnectRunner is OpenWithDisconnect with an explicit process
+// runner so local stdio MCP servers share the shell's fixed environment.
+func OpenWithDisconnectRunner(ctx context.Context, s Server, workDir string, disconnected func(), runner CommandRunner) ([]tool.CoreTool, func(), error) {
 	if err := s.Validate(); err != nil {
 		return nil, nil, err
 	}
@@ -142,7 +159,7 @@ func OpenWithDisconnect(ctx context.Context, s Server, workDir string, disconnec
 		stopAbort := context.AfterFunc(ctx, cancel)
 		defer stopAbort()
 	}
-	transport, err := s.transport(life, workDir, token)
+	transport, err := s.transport(life, workDir, token, runner)
 	if err != nil {
 		cancel()
 		return nil, nil, err

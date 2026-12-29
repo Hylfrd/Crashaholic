@@ -10,11 +10,6 @@ import (
 )
 
 type preferences struct {
-	manager  bool
-	form     *toolForm
-	category int
-	paths    []string
-
 	page, row int
 	offset    int
 	profile   string
@@ -314,10 +309,6 @@ func (a *app) configKey(e *tcell.EventKey) {
 		default:
 			a.draft.edit(e, false)
 		}
-		return
-	}
-	if p.manager {
-		a.toolKey(e)
 		return
 	}
 	ids := p.profiles(a.cfg)

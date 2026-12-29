@@ -12,6 +12,7 @@ import (
 
 	"github.com/Autumn-27/norma/tool"
 	"github.com/Hylfrd/Crashaholic/agent"
+	"github.com/Hylfrd/Crashaholic/internal/environment"
 	"github.com/Hylfrd/Crashaholic/internal/project"
 	rt "github.com/Hylfrd/Crashaholic/internal/runtime"
 )
@@ -35,8 +36,13 @@ func shellFixture(t *testing.T, shell string) (*rt.Runtime, agent.LocalTurn, <-c
 		<-ctx.Done()
 		return "", ctx.Err()
 	})
-	if shell != "" {
-		r.Config.Tools.Environment = map[string]string{"shell": shell}
+	if shell == "" {
+		shell = "/bin/sh"
+	}
+	r.Config.Tools.Runtime = &environment.Runtime{
+		Sandbox: false, Shell: shell, Python: "/usr/bin/python3",
+		Path: []string{"/bin", "/usr/bin"},
+		Vars: map[string]string{"LANG": "C.UTF-8"},
 	}
 	_, _, err := r.Import(project.Input{Name: "fixture", Description: "read-only input"})
 	check(t, err)
@@ -80,12 +86,10 @@ func shellReply(t *testing.T, v agent.LocalTurn, name string, args map[string]an
 }
 
 func TestTaskRuntimeHostEnvironment(t *testing.T) {
-	// Use fresh directories and a synthetic marker, never actual credentials.
 	dir := t.TempDir()
 	t.Setenv("CTFAGENT_TEST_HOST_TOKEN", "fixture-marker")
 	t.Setenv("TMPDIR", dir)
 	t.Setenv("XDG_CACHE_HOME", dir)
-	t.Setenv("CTFAGENT_EXPECTED_HOME", os.Getenv("HOME"))
 	r, v, _, _ := shellFixture(t, "/bin/sh")
 	s, err := r.P.Session(v.ID)
 	check(t, err)
@@ -93,15 +97,15 @@ func TestTaskRuntimeHostEnvironment(t *testing.T) {
 	const script = `set -e
 test "$0" = /bin/sh
 test "$SHELL" = /bin/sh
-test "$CTFAGENT_TEST_HOST_TOKEN" = fixture-marker
+test -z "${CTFAGENT_TEST_HOST_TOKEN+x}"
 test "$PWD" = "$CTF_WORK_DIR"
-test "$HOME" = "$CTFAGENT_EXPECTED_HOME"
-test "$TMPDIR" = "$XDG_CACHE_HOME"
+test "$HOME" = "$CTF_WORK_DIR/.home"
+test "$TMPDIR" = "$CTF_WORK_DIR/.tmp"
 cat "$CTF_SOURCE_DIR/description.md" > result
 cat "$CTF_SHARED_DIR/note" >> result
 printf foreground > "$TMPDIR/host-result"`
 	shellReply(t, v, "bash", map[string]any{"command": script})
-	out := shellReply(t, v, "task_start", map[string]any{"command": `test "$CTFAGENT_TEST_HOST_TOKEN" = fixture-marker && printf background > "$TMPDIR/job-result"`})
+	out := shellReply(t, v, "task_start", map[string]any{"command": `test -z "${CTFAGENT_TEST_HOST_TOKEN+x}" && printf background > "$TMPDIR/job-result"`})
 	deadline := time.Now().Add(3 * time.Second)
 	for out.Status == "running" && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
@@ -111,9 +115,9 @@ printf foreground > "$TMPDIR/host-result"`
 		t.Fatalf("background: %+v", out)
 	}
 	for path, want := range map[string]string{
-		filepath.Join(s.WorkDir, "result"): "read-only inputshared input",
-		filepath.Join(dir, "host-result"):  "foreground",
-		filepath.Join(dir, "job-result"):   "background",
+		filepath.Join(s.WorkDir, "result"):              "read-only inputshared input",
+		filepath.Join(s.WorkDir, ".tmp", "host-result"): "foreground",
+		filepath.Join(s.WorkDir, ".tmp", "job-result"):  "background",
 	} {
 		got, e := os.ReadFile(path)
 		check(t, e)

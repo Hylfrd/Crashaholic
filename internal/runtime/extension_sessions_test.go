@@ -44,11 +44,7 @@ func TestExtensionSessionLifetime(t *testing.T) {
 	reg := settings.Tool{Kind: "MCP", Name: "counter", Path: exe, Args: []string{"-test.run=^TestExtensionSessionLifetime$"}, Allow: []string{"next"}, Exposure: "direct", Lifetime: "session", TokenEnv: marker}
 	configure := func(tools ...settings.Tool) {
 		t.Helper()
-		c, err = settings.Update(c, "tools", func(next *settings.Config) error {
-			next.Tools.List = tools
-			return nil
-		})
-		checkTest(t, err)
+		r.Config.Tools.List = tools
 	}
 	a := project.Session{ID: "one", Role: "solver", WorkDir: t.TempDir()}
 	b := project.Session{ID: "two", Role: "solver", WorkDir: t.TempDir()}

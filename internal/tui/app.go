@@ -334,8 +334,8 @@ func (a *app) menuAction(i int) {
 		a.begin("manual")
 	case 1:
 		a.begin("auto")
-	case 2, 3:
-		a.prefs = preferences{manager: i == 3}
+	case 2:
+		a.prefs = preferences{}
 		a.note = ""
 		if a.cfg.Root != "" {
 			cfg, err := settings.Load(a.cfg.Root)
@@ -501,8 +501,6 @@ func (a *app) key(e *tcell.EventKey) {
 			a.menuAction(1)
 		case r == 's' || r == 'S':
 			a.menuAction(2)
-		case r == 't' || r == 'T':
-			a.menuAction(3)
 		}
 		return
 	}

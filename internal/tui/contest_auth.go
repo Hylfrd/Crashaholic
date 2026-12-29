@@ -18,7 +18,7 @@ import (
 
 func (a *app) contestPasteTarget() bool {
 	p := &a.prefs
-	return a.settings && !p.manager && p.page == 3 && p.pending == nil && p.auth.events == nil && (p.edit == nil || len(p.edit.options) == 0)
+	return a.settings && p.page == 3 && p.pending == nil && p.auth.events == nil && (p.edit == nil || len(p.edit.options) == 0)
 }
 
 func (a *app) pasteContest(value string) {

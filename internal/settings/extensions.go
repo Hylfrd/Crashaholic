@@ -5,24 +5,24 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 
 	"github.com/Autumn-27/norma/skill"
+	"github.com/Hylfrd/Crashaholic/internal/environment"
 	"github.com/Hylfrd/Crashaholic/internal/toolmcp"
 	"gopkg.in/yaml.v3"
 )
 
 type Tools struct {
-	ShellTimeout int               `toml:"shell_timeout_seconds"`
-	ReadMax      int64             `toml:"read_bytes"`
-	WriteMax     int64             `toml:"write_bytes"`
-	Environment  map[string]string `toml:"environment,omitempty"`
-	List         []Tool            `toml:"tool,omitempty"`
-	Manuals      []string          `toml:"manuals,omitempty"`
+	ShellTimeout int                  `toml:"shell_timeout_seconds"`
+	ReadMax      int64                `toml:"read_bytes"`
+	WriteMax     int64                `toml:"write_bytes"`
+	RuntimePath  string               `toml:"runtime,omitempty"`
+	List         []Tool               `toml:"tool,omitempty"`
+	Manuals      []string             `toml:"manuals,omitempty"`
+	Runtime      *environment.Runtime `toml:"-"`
 }
 
 // A logical tool is one row. Members are additional CLI entry points,
@@ -52,50 +52,24 @@ func (c Config) GuidePath(file string) string {
 var validID = regexp.MustCompile("^[A-Za-z0-9_-]{1,64}$")
 var moduleID = regexp.MustCompile("^[A-Za-z_][A-Za-z_0-9]*$")
 
-// A named executable uses the VM's PATH unless the operator supplied a path.
-var RuntimeCommands = []string{
-	"shell", "python3", "java", "node", "go", "gcc", "g++", "rustc", "dotnet",
-	"zsh", "pwsh", "ruby", "php", "perl", "lua", "deno", "bun",
-	"pip3", "uv", "npm", "pnpm", "yarn", "cargo",
-	"javac", "mvn", "gradle", "clang", "clang++", "make", "cmake", "ninja", "git", "sqlite3",
-}
-
+// Command returns the manifest-resolved value for a fixed runtime entry.
+// Ordinary names stay as names and are resolved by the child PATH inside the
+// configured environment, never by a host LookPath call.
 func (t Tools) Command(name string) string {
-	if path := t.Environment[name]; path != "" {
-		return path
+	if t.Runtime == nil {
+		return name
 	}
-	if name == "shell" {
-		// Avoid scanning the entire WSL/Windows PATH for optional shells on
-		// every turn. Only the interactive picker needs the full list.
-		for _, candidate := range shellNames {
-			if path, err := exec.LookPath(t.Command(candidate)); err == nil && filepath.IsAbs(path) {
-				return path
-			}
-		}
-		return "bash"
-	}
-	return name
-}
-
-var shellNames = []string{"bash", "sh", "zsh", "fish", "dash", "ksh", "mksh", "ash", "tcsh", "nu", "pwsh", "powershell"}
-
-// Prefer Bash for existing projects. Discovery only inspects PATH and
-// configured executables; it never executes shell startup files.
-func (t Tools) DetectShells() []string {
-	var paths []string
-	for _, name := range shellNames {
-		if path, err := exec.LookPath(t.Command(name)); err == nil && filepath.IsAbs(path) && !slices.Contains(paths, path) {
-			paths = append(paths, path)
-		}
-	}
-	return paths
+	return t.Runtime.Resolve(name)
 }
 
 func (t Tools) Interpreter(v Tool) string {
 	if v.Python != "" {
 		return v.Python
 	}
-	return t.Command("python3")
+	if t.Runtime != nil {
+		return t.Runtime.Python
+	}
+	return ""
 }
 
 func (v Tool) Server() toolmcp.Server {
@@ -151,54 +125,41 @@ func (v Tool) Validate() error {
 }
 
 func (t Tools) validate() error {
-	known := map[string]bool{}
-	for _, key := range RuntimeCommands {
-		known[key] = true
-	}
-	for key, path := range t.Environment {
-		if !known[key] || !validCommand(path) {
-			return fmt.Errorf("无效的全局环境路径：%s", key)
-		}
-	}
 	seen := map[string]bool{}
 	for _, v := range t.List {
 		if err := v.Validate(); err != nil {
 			return fmt.Errorf("%s: %w", v.Name, err)
+		}
+		if t.Runtime != nil {
+			check := func(entry string) error {
+				return t.Runtime.ValidateCommand(entry)
+			}
+			switch v.Kind {
+			case "CLI":
+				for _, entry := range append([]string{v.Path}, v.Members...) {
+					if err := check(entry); err != nil {
+						return fmt.Errorf("%s: %w", v.Name, err)
+					}
+				}
+			case "MCP":
+				if v.Path != "" && !strings.HasPrefix(v.Path, "http://") && !strings.HasPrefix(v.Path, "https://") {
+					if err := check(v.Path); err != nil {
+						return fmt.Errorf("%s: %w", v.Name, err)
+					}
+				}
+			case "Python":
+				if v.Python != "" {
+					if err := check(v.Python); err != nil {
+						return fmt.Errorf("%s: %w", v.Name, err)
+					}
+				}
+			}
 		}
 		k := strings.ToLower(v.Name)
 		if seen[k] {
 			return fmt.Errorf("工具名称重复：%s", v.Name)
 		}
 		seen[k] = true
-	}
-	return nil
-}
-
-// A missing guide can be repaired without making unrelated registrations unusable.
-func (c Config) CheckGuide(file string, toolIndex, manualIndex int) error {
-	if file == "" {
-		return nil
-	}
-	s, err := c.ReadGuide(file)
-	if err != nil {
-		return err
-	}
-	conflict := func(other string) bool {
-		if other == "" {
-			return false
-		}
-		g, err := c.ReadGuide(other)
-		return err == nil && g.Name == s.Name
-	}
-	for i, v := range c.Tools.List {
-		if i != toolIndex && conflict(v.Guide) {
-			return fmt.Errorf("Skill %s 已绑定 %s", s.Name, v.Name)
-		}
-	}
-	for i, path := range c.Tools.Manuals {
-		if i != manualIndex && conflict(path) {
-			return fmt.Errorf("通用 Skill 已存在：%s", s.Name)
-		}
 	}
 	return nil
 }
@@ -252,44 +213,17 @@ func (c Config) ReadGuide(file string) (skill.Skill, error) {
 	return s, nil
 }
 
-// Use explicit interpreter paths in tool hints and expose the same runtime
-// directories to child processes, without changing the supervisor's PATH.
-func (t Tools) ShellEnv() []string {
-	var dirs, env []string
-	for _, name := range RuntimeCommands {
-		path := t.Environment[name]
-		if path == "" {
-			continue
-		}
-		key := strings.ToUpper(name)
-		switch name {
-		case "python3":
-			key = "PYTHON"
-		case "g++":
-			key = "CXX"
-		case "gcc":
-			key = "CC"
-		case "clang++":
-			key = "CLANGXX"
-		}
-		env = append(env, "CTF_"+key+"="+path)
-		if filepath.IsAbs(path) {
-			dir := filepath.Dir(path)
-			if !slices.Contains(dirs, dir) {
-				dirs = append(dirs, dir)
-			}
-		}
-	}
-	if len(dirs) > 0 {
-		env = append(env, "PATH="+strings.Join(append(dirs, os.Getenv("PATH")), string(os.PathListSeparator)))
-	}
-	return env
-}
-
 func LoadTools(root string) (Tools, error) {
 	t := Tools{ShellTimeout: 120, ReadMax: 65536, WriteMax: 1048576}
 	if err := loadFile(filepath.Join(root, "config", "tools.toml"), &t); err != nil {
 		return Tools{}, err
+	}
+	if strings.TrimSpace(t.RuntimePath) != "" {
+		runtime, err := environment.Load(root, t.RuntimePath)
+		if err != nil {
+			return Tools{}, err
+		}
+		t.Runtime = runtime
 	}
 	return t, t.validate()
 }

@@ -40,16 +40,6 @@ func TestSettingsLayout(t *testing.T) {
 		if got := screen(); !strings.Contains(got, "连接代理") || strings.Contains(got, "N 新增") {
 			t.Fatal(got)
 		}
-		a.prefs = preferences{manager: true, category: toolEnvironment}
-		a.configKey(tcell.NewEventKey(tcell.KeyEnd, 0, 0))
-		if got := screen(); !strings.Contains(got, "SQLite") || !strings.Contains(got, "D 自动检测") || a.prefs.paths != nil {
-			t.Fatal(got)
-		}
-		a.configKey(tcell.NewEventKey(tcell.KeyEnter, 0, 0))
-		if got := screen(); a.prefs.edit == nil || a.prefs.edit.label != "SQLite" {
-			t.Fatal(got)
-		}
-		a.configKey(tcell.NewEventKey(tcell.KeyEscape, 0, 0))
 		a.prefs = preferences{page: providerPage, row: 1}
 		if got := screen(); strings.Contains(got, "密钥变量") || strings.Contains(got, "切换提供商") || strings.Contains(got, "添加提供商") || !strings.Contains(got, "[ ] 切换 提供商") || !strings.Contains(got, "N 新增") || !strings.Contains(got, "Del 删除") {
 			t.Fatal(got)

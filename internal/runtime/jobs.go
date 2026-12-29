@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/norma/tool"
+	"github.com/Hylfrd/Crashaholic/internal/environment"
 	"github.com/Hylfrd/Crashaholic/internal/project"
 	"github.com/Hylfrd/Crashaholic/internal/settings"
 	"github.com/google/uuid"
@@ -159,18 +160,21 @@ func (r *Runtime) launch(call context.Context, s project.Session, shell, command
 		ctx, cancel = context.WithCancel(parent)
 	}
 	j := &shellTask{turnID: turn.preview.id, owner: s.ID, challenge: s.ChallengeID, info: taskInfo{ID: uuid.NewString(), Status: "running", ExitCode: -1}, cancel: cancel, done: make(chan struct{})}
-	cmd := exec.CommandContext(ctx, shell, shellArgs(shell, command)...)
-	cmd.Dir = session.WorkDir
-	// Set Dir before Environ so the inherited PWD reflects this session.
-	cmd.Env = append(cmd.Environ(), tools.ShellEnv()...)
-	cmd.Env = append(cmd.Env, "SHELL="+shell, "CTF_WORK_DIR="+session.WorkDir, "CTF_SOURCE_DIR="+session.SourceDir, "CTF_SHARED_DIR="+session.SharedDir)
+	cmd, err := tools.Runtime.Command(ctx, environment.Scope{
+		ProjectDir: r.P.Dir, WorkDir: session.WorkDir,
+		SourceDir: session.SourceDir, SharedDir: session.SharedDir,
+	}, shell, shellArgs(shell, command)...)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
 	setJobCancellation(cmd)
 	cmd.Stdout = j
 	cmd.Stderr = j
 	cmd.WaitDelay = 200 * time.Millisecond
 	if err := cmd.Start(); err != nil {
 		cancel()
-		return nil, fmt.Errorf("会话 Shell %s 不可用：%w", shell, err)
+		return nil, fmt.Errorf("固定运行环境 %s 不可用：%w", shell, err)
 	}
 	if background {
 		if r.jobs == nil {
@@ -209,13 +213,13 @@ func (j *shellTask) finish(ctx context.Context, cmd *exec.Cmd, err error) {
 }
 
 func (r *Runtime) jobTools(s project.Session, tools settings.Tools) []tool.CoreTool {
-	if runtime.GOOS != "linux" {
+	if runtime.GOOS != "linux" || tools.Runtime == nil {
 		return nil
 	}
 	input := []field{{name: "command"}, {name: "timeout_ms", min: 1, max: 86400000, optional: true}}
 	shell := tools.Command("shell")
 	return []tool.CoreTool{
-		ctxSpec("bash", fmt.Sprintf("以当前 Linux 用户直接运行 %s，继承后台环境，工作目录为 CTF_WORK_DIR。原件在 CTF_SOURCE_DIR，共享文件在 CTF_SHARED_DIR。默认 %d 秒。", shell, tools.ShellTimeout), input, func(ctx context.Context, a args) (any, error) { return r.startJob(ctx, s, a, false, tools, shell) }),
+		ctxSpec("bash", fmt.Sprintf("在固定只读 rootfs 中运行 %s；仅当前 project 目录可写并挂载在相同路径。工作目录为 CTF_WORK_DIR，原件在 CTF_SOURCE_DIR，共享文件在 CTF_SHARED_DIR。固定 PATH、解释器和环境变量均已注入，不要探测安装位置。默认 %d 秒。", shell, tools.ShellTimeout), input, func(ctx context.Context, a args) (any, error) { return r.startJob(ctx, s, a, false, tools, shell) }),
 		ctxSpec("task_start", "在同一工作目录后台运行 Shell "+shell+"，返回 task_id。跨轮保留，未指定 timeout_ms 时持续至结束或被停止。", input, func(ctx context.Context, a args) (any, error) { return r.startJob(ctx, s, a, true, tools, shell) }),
 		spec("task_list", "列出本会话注册的后台任务及状态。", nil, func(args) (any, error) {
 			r.mu.Lock()

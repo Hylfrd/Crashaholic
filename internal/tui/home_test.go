@@ -11,6 +11,33 @@ import (
 	"github.com/gdamore/tcell/v2"
 )
 
+func TestHomeHasNoToolManager(t *testing.T) {
+	screen := tcell.NewSimulationScreen("UTF-8")
+	if err := screen.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer screen.Fini()
+	screen.SetSize(72, 20)
+	a := app{ctx: t.Context(), cfg: settings.Config{Root: t.TempDir()}, screen: screen}
+	a.draw()
+	var text strings.Builder
+	for y := range a.h {
+		for x := 0; x < a.w; {
+			r, _, _, w := screen.GetContent(x, y)
+			text.WriteRune(r)
+			x += max(1, w)
+		}
+	}
+	if strings.Contains(text.String(), "工具管理") {
+		t.Fatal("tool manager remains on home")
+	}
+	before := a.menu
+	a.key(tcell.NewEventKey(tcell.KeyRune, 't', 0))
+	if a.settings || a.backend != nil || a.menu != before || len(homeActions) != 4 || homeStop != 3 {
+		t.Fatal("T must not open a removed tool manager")
+	}
+}
+
 func TestHomeDeleteTargetsSelectedProject(t *testing.T) {
 	screen := tcell.NewSimulationScreen("UTF-8")
 	if err := screen.Init(); err != nil {

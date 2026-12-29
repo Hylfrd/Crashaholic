@@ -17,9 +17,6 @@ func Update(current Config, section string, edit func(*Config) error) (Config, e
 		return current, err
 	}
 	if !reflect.DeepEqual(next, current) {
-		if section == "tools" {
-			return current, errors.New("配置已由其他窗口修改，请退出工具管理后重新进入")
-		}
 		return current, errors.New("配置已在外部更改，请退出设置后重新进入")
 	}
 	if err := edit(&next); err != nil {
@@ -33,32 +30,6 @@ func Update(current Config, section string, edit func(*Config) error) (Config, e
 			return current, err
 		}
 		doc = next.Limits
-	case "tools":
-		if err := next.Tools.validate(); err != nil {
-			return current, err
-		}
-		for i := range next.Tools.List {
-			v := &next.Tools.List[i]
-			if len(v.Args) == 0 {
-				v.Args = nil
-			}
-			if len(v.Members) == 0 {
-				v.Members = nil
-			}
-			if len(v.Allow) == 0 {
-				v.Allow = nil
-			}
-		}
-		if len(next.Tools.List) == 0 {
-			next.Tools.List = nil
-		}
-		if len(next.Tools.Manuals) == 0 {
-			next.Tools.Manuals = nil
-		}
-		if len(next.Tools.Environment) == 0 {
-			next.Tools.Environment = nil
-		}
-		doc = next.Tools
 	case "agents":
 		doc = next.Agents
 	case "providers":
