@@ -26,6 +26,13 @@ func TestBundledRegisteredToolsAreAvailable(t *testing.T) {
 	if cfg.Tools.Runtime == nil {
 		t.Fatal("bundled runtime is not configured")
 	}
+	for _, registered := range cfg.Tools.List {
+		if registered.Guide != "" {
+			if _, err := cfg.ReadGuide(registered.Guide); err != nil {
+				t.Fatalf("%s guide: %v", registered.Name, err)
+			}
+		}
+	}
 	p, err := project.Create(t.TempDir(), "fixture", "manual")
 	if err != nil {
 		t.Fatal(err)
