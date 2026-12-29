@@ -8,8 +8,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/Autumn-27/artex/internal/project"
-	"github.com/Autumn-27/artex/internal/settings"
+	"github.com/Hylfrd/Crashaholic/internal/project"
+	"github.com/Hylfrd/Crashaholic/internal/settings"
 )
 
 func TestDeepSeekImageSearchToolModes(t *testing.T) {

@@ -6,7 +6,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/Autumn-27/artex/internal/project"
+	"github.com/Hylfrd/Crashaholic/internal/project"
 	"github.com/gdamore/tcell/v2"
 	rw "github.com/mattn/go-runewidth"
 	"github.com/yuin/goldmark"

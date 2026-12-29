@@ -13,7 +13,7 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/Autumn-27/artex/agent"
+	"github.com/Hylfrd/Crashaholic/agent"
 )
 
 type catalogPage struct {

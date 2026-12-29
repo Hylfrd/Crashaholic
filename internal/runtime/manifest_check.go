@@ -7,8 +7,8 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/Autumn-27/artex/internal/contest"
-	"github.com/Autumn-27/artex/internal/project"
+	"github.com/Hylfrd/Crashaholic/internal/contest"
+	"github.com/Hylfrd/Crashaholic/internal/project"
 )
 
 // Keep local prose distinct from platform evidence. A platform challenge must

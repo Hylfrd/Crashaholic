@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 
-	"github.com/Autumn-27/artex/internal/settings"
+	"github.com/Hylfrd/Crashaholic/internal/settings"
 	rw "github.com/mattn/go-runewidth"
 )
 

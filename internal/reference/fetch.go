@@ -13,7 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/Autumn-27/artex/internal/contest"
+	"github.com/Hylfrd/Crashaholic/internal/contest"
 	"golang.org/x/net/html/charset"
 )
 

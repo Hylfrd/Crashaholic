@@ -2,7 +2,7 @@ package tui
 
 import (
 	"fmt"
-	"github.com/Autumn-27/artex/internal/service"
+	"github.com/Hylfrd/Crashaholic/internal/service"
 	"maps"
 	"slices"
 

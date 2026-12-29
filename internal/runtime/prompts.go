@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/Autumn-27/artex/internal/project"
+	"github.com/Hylfrd/Crashaholic/internal/project"
 )
 
 // Only the visible reply has a short format. Reports and tool parameters

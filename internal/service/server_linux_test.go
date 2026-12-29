@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Autumn-27/artex/internal/project"
+	"github.com/Hylfrd/Crashaholic/internal/project"
 )
 
 // Use an isolated root and the in-process listener. Never call Ensure here:

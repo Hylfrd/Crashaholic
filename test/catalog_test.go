@@ -13,8 +13,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/internal/settings"
+	"github.com/Hylfrd/Crashaholic/agent"
+	"github.com/Hylfrd/Crashaholic/internal/settings"
 )
 
 func fetchCatalog(t *testing.T, p settings.Provider, key string) ([]string, error) {

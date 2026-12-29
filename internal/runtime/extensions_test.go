@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/internal/project"
-	"github.com/Autumn-27/artex/internal/settings"
+	"github.com/Hylfrd/Crashaholic/agent"
+	"github.com/Hylfrd/Crashaholic/internal/project"
+	"github.com/Hylfrd/Crashaholic/internal/settings"
 )
 
 func TestManagedToolChangesApplyOnNextTurn(t *testing.T) {

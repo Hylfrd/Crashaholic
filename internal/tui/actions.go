@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/Autumn-27/artex/internal/project"
+	"github.com/Hylfrd/Crashaholic/internal/project"
 )
 
 type actionResult struct {

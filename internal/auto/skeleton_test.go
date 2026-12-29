@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/internal/contest"
-	"github.com/Autumn-27/artex/internal/project"
+	"github.com/Hylfrd/Crashaholic/agent"
+	"github.com/Hylfrd/Crashaholic/internal/contest"
+	"github.com/Hylfrd/Crashaholic/internal/project"
 )
 
 func TestCoordinatorRecordsVisibleSkeletonAndDifficultyBeforeAdmission(t *testing.T) {

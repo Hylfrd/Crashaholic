@@ -7,11 +7,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/internal/project"
-	"github.com/Autumn-27/artex/internal/settings"
 	"github.com/Autumn-27/norma/skill"
 	"github.com/Autumn-27/norma/tool"
+	"github.com/Hylfrd/Crashaholic/agent"
+	"github.com/Hylfrd/Crashaholic/internal/project"
+	"github.com/Hylfrd/Crashaholic/internal/settings"
 )
 
 func (r *Runtime) attachExtensions(ctx context.Context, s project.Session, turn *agent.LocalTurn, key string) func() {

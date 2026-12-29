@@ -11,11 +11,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/internal/project"
-	"github.com/Autumn-27/artex/internal/reference"
-	"github.com/Autumn-27/artex/internal/settings"
 	"github.com/Autumn-27/norma/tool"
+	"github.com/Hylfrd/Crashaholic/agent"
+	"github.com/Hylfrd/Crashaholic/internal/project"
+	"github.com/Hylfrd/Crashaholic/internal/reference"
+	"github.com/Hylfrd/Crashaholic/internal/settings"
 )
 
 func TestProjectSearchPermission(t *testing.T) {

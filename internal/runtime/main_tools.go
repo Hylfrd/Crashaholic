@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Autumn-27/artex/internal/project"
 	"github.com/Autumn-27/norma/tool"
+	"github.com/Hylfrd/Crashaholic/internal/project"
 )
 
 // Project configuration belongs to the operator, never a model turn.

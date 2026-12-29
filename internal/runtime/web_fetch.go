@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Autumn-27/artex/internal/reference"
-	"github.com/Autumn-27/artex/internal/settings"
 	"github.com/Autumn-27/norma/tool"
+	"github.com/Hylfrd/Crashaholic/internal/reference"
+	"github.com/Hylfrd/Crashaholic/internal/settings"
 )
 
 // Keep fetched text separate from search JSON and contest observations.

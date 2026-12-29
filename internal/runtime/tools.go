@@ -6,8 +6,8 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/Autumn-27/artex/internal/project"
 	"github.com/Autumn-27/norma/tool"
+	"github.com/Hylfrd/Crashaholic/internal/project"
 )
 
 func (r *Runtime) tools(s project.Session) []tool.CoreTool {

@@ -4,8 +4,8 @@ import (
 	"context"
 	"strings"
 
-	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/internal/project"
+	"github.com/Hylfrd/Crashaholic/agent"
+	"github.com/Hylfrd/Crashaholic/internal/project"
 )
 
 // The Main user lane follows dispatch priority: older internal notifications

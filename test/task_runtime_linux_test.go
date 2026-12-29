@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/internal/project"
-	rt "github.com/Autumn-27/artex/internal/runtime"
 	"github.com/Autumn-27/norma/tool"
+	"github.com/Hylfrd/Crashaholic/agent"
+	"github.com/Hylfrd/Crashaholic/internal/project"
+	rt "github.com/Hylfrd/Crashaholic/internal/runtime"
 )
 
 // Keep the SDK turn alive for tool calls. Completing one solver turn allows

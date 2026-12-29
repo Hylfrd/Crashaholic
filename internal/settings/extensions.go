@@ -11,8 +11,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/Autumn-27/artex/internal/toolmcp"
 	"github.com/Autumn-27/norma/skill"
+	"github.com/Hylfrd/Crashaholic/internal/toolmcp"
 	"gopkg.in/yaml.v3"
 )
 

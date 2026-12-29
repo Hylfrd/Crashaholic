@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Autumn-27/artex/internal/service"
+	"github.com/Hylfrd/Crashaholic/internal/service"
 	rw "github.com/mattn/go-runewidth"
 )
 

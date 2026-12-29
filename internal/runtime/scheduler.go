@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Autumn-27/artex/agent"
+	"github.com/Hylfrd/Crashaholic/agent"
 )
 
 func (r *Runtime) loop() {

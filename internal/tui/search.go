@@ -3,7 +3,7 @@ package tui
 import (
 	"strings"
 
-	"github.com/Autumn-27/artex/internal/settings"
+	"github.com/Hylfrd/Crashaholic/internal/settings"
 )
 
 func searchPreferences(c settings.Config) []preference {

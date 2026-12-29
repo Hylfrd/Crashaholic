@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Autumn-27/artex/internal/runtime"
+	"github.com/Hylfrd/Crashaholic/internal/runtime"
 	"github.com/gdamore/tcell/v2"
 	rw "github.com/mattn/go-runewidth"
 )

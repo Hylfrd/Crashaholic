@@ -17,11 +17,11 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/Autumn-27/artex/internal/contest"
-	"github.com/Autumn-27/artex/internal/project"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/permission"
 	"github.com/Autumn-27/norma/tool"
+	"github.com/Hylfrd/Crashaholic/internal/contest"
+	"github.com/Hylfrd/Crashaholic/internal/project"
 )
 
 const (

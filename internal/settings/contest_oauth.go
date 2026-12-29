@@ -14,7 +14,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/Autumn-27/artex/internal/contest"
+	"github.com/Hylfrd/Crashaholic/internal/contest"
 	"golang.org/x/oauth2"
 )
 

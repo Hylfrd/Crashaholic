@@ -11,11 +11,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/internal/contest"
-	"github.com/Autumn-27/artex/internal/project"
-	"github.com/Autumn-27/artex/internal/runtime"
-	"github.com/Autumn-27/artex/internal/settings"
+	"github.com/Hylfrd/Crashaholic/agent"
+	"github.com/Hylfrd/Crashaholic/internal/contest"
+	"github.com/Hylfrd/Crashaholic/internal/project"
+	"github.com/Hylfrd/Crashaholic/internal/runtime"
+	"github.com/Hylfrd/Crashaholic/internal/settings"
 )
 
 func eventStreamFixture(t *testing.T) settings.Config {

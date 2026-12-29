@@ -3,8 +3,8 @@ package contest
 import (
 	"context"
 
-	"github.com/Autumn-27/artex/internal/toolmcp"
 	"github.com/Autumn-27/norma/tool"
+	"github.com/Hylfrd/Crashaholic/internal/toolmcp"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 

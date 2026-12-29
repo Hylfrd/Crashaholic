@@ -7,8 +7,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Autumn-27/artex/internal/project"
 	"github.com/Autumn-27/norma/tool"
+	"github.com/Hylfrd/Crashaholic/internal/project"
 )
 
 func uploadFileRefs(files []project.Upload) []project.FileRef {

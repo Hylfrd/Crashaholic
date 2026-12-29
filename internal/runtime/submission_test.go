@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Autumn-27/artex/internal/contest"
+	"github.com/Hylfrd/Crashaholic/internal/contest"
 )
 
 func TestSubmissionVerdictNeverGuessesUnboundFields(t *testing.T) {

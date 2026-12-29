@@ -15,7 +15,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Autumn-27/artex/internal/contest"
+	"github.com/Hylfrd/Crashaholic/internal/contest"
 )
 
 type contestDefinition struct {

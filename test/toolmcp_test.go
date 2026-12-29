@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Autumn-27/artex/internal/toolmcp"
+	"github.com/Hylfrd/Crashaholic/internal/toolmcp"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 

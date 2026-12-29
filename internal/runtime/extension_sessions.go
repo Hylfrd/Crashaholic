@@ -6,9 +6,9 @@ import (
 	"os"
 	"time"
 
-	"github.com/Autumn-27/artex/internal/project"
-	"github.com/Autumn-27/artex/internal/toolmcp"
 	"github.com/Autumn-27/norma/tool"
+	"github.com/Hylfrd/Crashaholic/internal/project"
+	"github.com/Hylfrd/Crashaholic/internal/toolmcp"
 )
 
 // The scheduler runs one turn per session. Only idle connections are shared

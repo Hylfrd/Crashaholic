@@ -5,8 +5,8 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/Autumn-27/artex/internal/project"
 	"github.com/Autumn-27/norma/tool"
+	"github.com/Hylfrd/Crashaholic/internal/project"
 )
 
 func userTurn(key string) bool {

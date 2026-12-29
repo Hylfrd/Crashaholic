@@ -5,10 +5,10 @@ import (
 	"errors"
 	"time"
 
-	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/internal/contest"
-	"github.com/Autumn-27/artex/internal/project"
 	"github.com/Autumn-27/norma/tool"
+	"github.com/Hylfrd/Crashaholic/agent"
+	"github.com/Hylfrd/Crashaholic/internal/contest"
+	"github.com/Hylfrd/Crashaholic/internal/project"
 )
 
 const projectMCPGuidance = `

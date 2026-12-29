@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Autumn-27/artex/internal/project"
+	"github.com/Hylfrd/Crashaholic/internal/project"
 	"github.com/google/uuid"
 )
 

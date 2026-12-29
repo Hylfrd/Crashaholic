@@ -6,10 +6,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Autumn-27/artex/internal/contest"
-	"github.com/Autumn-27/artex/internal/project"
-	"github.com/Autumn-27/artex/internal/settings"
 	"github.com/Autumn-27/norma/tool"
+	"github.com/Hylfrd/Crashaholic/internal/contest"
+	"github.com/Hylfrd/Crashaholic/internal/project"
+	"github.com/Hylfrd/Crashaholic/internal/settings"
 )
 
 func TestJSONPointerEscapesAndRejectsInvalidTokens(t *testing.T) {

@@ -7,9 +7,9 @@ import (
 	"io"
 	"strings"
 
-	"github.com/Autumn-27/artex/internal/reference"
-	"github.com/Autumn-27/artex/internal/settings"
 	"github.com/Autumn-27/norma/tool"
+	"github.com/Hylfrd/Crashaholic/internal/reference"
+	"github.com/Hylfrd/Crashaholic/internal/settings"
 )
 
 // imageSearch exposes DeepSeek's text-to-image and image-to-image search.

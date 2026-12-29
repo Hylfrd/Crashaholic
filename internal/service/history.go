@@ -3,8 +3,8 @@ package service
 import (
 	"strings"
 
-	"github.com/Autumn-27/artex/internal/project"
-	rt "github.com/Autumn-27/artex/internal/runtime"
+	"github.com/Hylfrd/Crashaholic/internal/project"
+	rt "github.com/Hylfrd/Crashaholic/internal/runtime"
 )
 
 type HistoryEntry = project.HistoryEntry

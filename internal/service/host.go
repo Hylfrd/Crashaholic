@@ -13,10 +13,10 @@ import (
 	"strings"
 	"sync"
 
-	autop "github.com/Autumn-27/artex/internal/auto"
-	"github.com/Autumn-27/artex/internal/project"
-	rt "github.com/Autumn-27/artex/internal/runtime"
-	"github.com/Autumn-27/artex/internal/settings"
+	autop "github.com/Hylfrd/Crashaholic/internal/auto"
+	"github.com/Hylfrd/Crashaholic/internal/project"
+	rt "github.com/Hylfrd/Crashaholic/internal/runtime"
+	"github.com/Hylfrd/Crashaholic/internal/settings"
 )
 
 type Request struct {

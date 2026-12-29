@@ -6,9 +6,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Autumn-27/artex/internal/project"
-	rt "github.com/Autumn-27/artex/internal/runtime"
-	"github.com/Autumn-27/artex/internal/settings"
+	"github.com/Hylfrd/Crashaholic/internal/project"
+	rt "github.com/Hylfrd/Crashaholic/internal/runtime"
+	"github.com/Hylfrd/Crashaholic/internal/settings"
 )
 
 func TestPublishedWriteupShowsOnlyZipButton(t *testing.T) {

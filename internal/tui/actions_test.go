@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Autumn-27/artex/internal/project"
-	"github.com/Autumn-27/artex/internal/service"
+	"github.com/Hylfrd/Crashaholic/internal/project"
+	"github.com/Hylfrd/Crashaholic/internal/service"
 	"github.com/gdamore/tcell/v2"
 )
 

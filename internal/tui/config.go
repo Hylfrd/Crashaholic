@@ -5,7 +5,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/Autumn-27/artex/internal/settings"
+	"github.com/Hylfrd/Crashaholic/internal/settings"
 	"github.com/gdamore/tcell/v2"
 )
 

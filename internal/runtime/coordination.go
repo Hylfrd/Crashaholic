@@ -3,7 +3,7 @@ package runtime
 import (
 	"errors"
 
-	"github.com/Autumn-27/artex/internal/project"
+	"github.com/Hylfrd/Crashaholic/internal/project"
 )
 
 // A revision must publish a new artifact. A pre-existing report, or a

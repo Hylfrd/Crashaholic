@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
-	autop "github.com/Autumn-27/artex/internal/auto"
-	"github.com/Autumn-27/artex/internal/runtime"
-	"github.com/Autumn-27/artex/internal/service"
+	autop "github.com/Hylfrd/Crashaholic/internal/auto"
+	"github.com/Hylfrd/Crashaholic/internal/runtime"
+	"github.com/Hylfrd/Crashaholic/internal/service"
 	"github.com/gdamore/tcell/v2"
 	rw "github.com/mattn/go-runewidth"
 )
