@@ -307,6 +307,7 @@ func (r *Runtime) Close() {
 	r.stopIdleMCP("", "")
 	r.mu.Unlock()
 	r.wg.Wait()
+	r.clearProjectScratch()
 	runtimeSubmissionSessions.closePrefix(r.P.Info.ID + ":")
 }
 func pulse(c chan struct{}) {

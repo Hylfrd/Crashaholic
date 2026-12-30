@@ -162,7 +162,7 @@ func (r *Runtime) launch(call context.Context, s project.Session, shell, command
 	j := &shellTask{turnID: turn.preview.id, owner: s.ID, challenge: s.ChallengeID, info: taskInfo{ID: uuid.NewString(), Status: "running", ExitCode: -1}, cancel: cancel, done: make(chan struct{})}
 	cmd, err := tools.Runtime.Command(ctx, environment.Scope{
 		ProjectDir: r.P.Dir, WorkDir: session.WorkDir,
-		SourceDir: session.SourceDir, SharedDir: session.SharedDir,
+		SourceDir: session.SourceDir, SharedDir: session.SharedDir, SessionID: session.ID,
 	}, shell, shellArgs(shell, command)...)
 	if err != nil {
 		cancel()
@@ -219,7 +219,7 @@ func (r *Runtime) jobTools(s project.Session, tools settings.Tools) []tool.CoreT
 	input := []field{{name: "command"}, {name: "timeout_ms", min: 1, max: 86400000, optional: true}}
 	shell := tools.Command("shell")
 	return []tool.CoreTool{
-		ctxSpec("bash", fmt.Sprintf("在固定只读 rootfs 中运行 %s；仅当前 project 目录可写并挂载在相同路径。工作目录为 CTF_WORK_DIR，原件在 CTF_SOURCE_DIR，共享文件在 CTF_SHARED_DIR。固定 PATH、解释器和环境变量均已注入，不要探测安装位置。默认 %d 秒。", shell, tools.ShellTimeout), input, func(ctx context.Context, a args) (any, error) { return r.startJob(ctx, s, a, false, tools, shell) }),
+		ctxSpec("bash", fmt.Sprintf("在固定只读平台层和应用层中运行 %s；当前 project 与会话 scratch 可写，只有 project 用于长期保存结果。工作目录为 CTF_WORK_DIR，原件在 CTF_SOURCE_DIR，共享文件在 CTF_SHARED_DIR。固定 PATH、解释器和环境变量均已注入，不要探测安装位置。默认 %d 秒。", shell, tools.ShellTimeout), input, func(ctx context.Context, a args) (any, error) { return r.startJob(ctx, s, a, false, tools, shell) }),
 		ctxSpec("task_start", "在同一工作目录后台运行 Shell "+shell+"，返回 task_id。跨轮保留，未指定 timeout_ms 时持续至结束或被停止。", input, func(ctx context.Context, a args) (any, error) { return r.startJob(ctx, s, a, true, tools, shell) }),
 		spec("task_list", "列出本会话注册的后台任务及状态。", nil, func(args) (any, error) {
 			r.mu.Lock()

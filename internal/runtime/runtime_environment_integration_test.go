@@ -65,6 +65,7 @@ func TestBundledRegisteredToolsAreAvailable(t *testing.T) {
 	script.WriteString("printf registered-tools-ok\n")
 	cmd, err := cfg.Tools.Runtime.Command(t.Context(), environment.Scope{
 		ProjectDir: p.Dir, WorkDir: work, SourceDir: source, SharedDir: shared,
+		SessionID: "registered-tools-test",
 	}, "/bin/bash", "--noprofile", "--norc", "-c", script.String())
 	if err != nil {
 		t.Fatal(err)

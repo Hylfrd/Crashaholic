@@ -55,7 +55,11 @@ func (r *Runtime) Stop(id string) error {
  WHERE helper_session_id=? AND status IN ('reserved','paused')`, now, id); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	r.clearSessionScratch(id)
+	return nil
 }
 func (r *Runtime) Refresh(id string) (project.Session, error) {
 	r.mu.Lock()

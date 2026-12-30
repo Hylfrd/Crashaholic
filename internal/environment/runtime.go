@@ -1,10 +1,12 @@
-// Package environment loads one fixed, self-contained runtime environment.
-// It never searches the host PATH: every executable is registered by the
-// environment manifest or resolved inside the manifest's mounted rootfs.
+// Package environment loads one fixed application runtime on top of the
+// supported Ubuntu host platform. It never searches the host PATH: every
+// executable is registered by the environment manifest and resolved either in
+// the application bundle or at a fixed platform path.
 package environment
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
@@ -19,12 +21,14 @@ import (
 const (
 	manifestName = "runtime.toml"
 	maxManifest  = 1 << 20
-	manifestVer  = 1
+	manifestVer  = 2
+	appMount     = "/opt/ctfagent"
 )
 
 type manifest struct {
 	Version  int               `toml:"version"`
-	RootFS   string            `toml:"rootfs,omitempty"`
+	Platform string            `toml:"platform,omitempty"`
+	App      string            `toml:"app,omitempty"`
 	Launcher string            `toml:"launcher,omitempty"`
 	Sandbox  bool              `toml:"sandbox"`
 	Shell    string            `toml:"shell"`
@@ -35,22 +39,26 @@ type manifest struct {
 
 // Runtime is the resolved environment used by shell and stdio MCP processes.
 type Runtime struct {
-	Dir      string
-	RootFS   string
-	Launcher string
-	Sandbox  bool
-	Shell    string
-	Python   string
-	Path     []string
-	Vars     map[string]string
+	Dir         string
+	DataRoot    string
+	AppRoot     string
+	ScratchRoot string
+	Platform    string
+	Launcher    string
+	Sandbox     bool
+	Shell       string
+	Python      string
+	Path        []string
+	Vars        map[string]string
 }
 
-// Scope identifies the only host directory visible read-write in a sandbox.
+// Scope identifies the project boundary and the session scratch identity.
 type Scope struct {
 	ProjectDir string
 	WorkDir    string
 	SourceDir  string
 	SharedDir  string
+	SessionID  string
 }
 
 // Load reads a manifest from dataRoot/configured and validates every
@@ -60,6 +68,13 @@ func Load(dataRoot, configured string) (*Runtime, error) {
 	if configured == "" {
 		return nil, errors.New("runtime environment is not configured")
 	}
+	if strings.TrimSpace(dataRoot) == "" {
+		return nil, errors.New("runtime data root is not configured")
+	}
+	dataRoot, err := filepath.Abs(dataRoot)
+	if err != nil {
+		return nil, err
+	}
 	dir := configured
 	if !filepath.IsAbs(dir) {
 		if !filepath.IsLocal(dir) {
@@ -67,7 +82,6 @@ func Load(dataRoot, configured string) (*Runtime, error) {
 		}
 		dir = filepath.Join(dataRoot, dir)
 	}
-	var err error
 	if dir, err = filepath.Abs(dir); err != nil {
 		return nil, err
 	}
@@ -91,7 +105,8 @@ func Load(dataRoot, configured string) (*Runtime, error) {
 		return nil, errors.New("runtime environment manifest is incomplete or unsupported")
 	}
 	r := &Runtime{
-		Dir: dir, Sandbox: raw.Sandbox, Shell: raw.Shell, Python: raw.Python,
+		Dir: dir, DataRoot: dataRoot, Sandbox: raw.Sandbox,
+		Shell: raw.Shell, Python: raw.Python,
 		Path: append([]string(nil), raw.Path...), Vars: make(map[string]string, len(raw.Vars)),
 	}
 	for key, value := range raw.Vars {
@@ -99,41 +114,57 @@ func Load(dataRoot, configured string) (*Runtime, error) {
 			return nil, fmt.Errorf("runtime environment variable %q is invalid", key)
 		}
 		switch key {
-		case "PATH", "HOME", "TMPDIR", "SHELL":
+		case "PATH", "HOME", "TMPDIR", "SHELL",
+			"XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR",
+			"LD_PRELOAD", "LD_LIBRARY_PATH":
 			return nil, fmt.Errorf("runtime environment variable %q is managed by the runtime", key)
 		}
 		r.Vars[key] = value
 	}
 	if r.Sandbox {
-		if raw.RootFS == "" || raw.Launcher == "" {
-			return nil, errors.New("sandboxed runtime requires rootfs and launcher")
+		if strings.TrimSpace(raw.Platform) == "" || strings.TrimSpace(raw.App) == "" || raw.Launcher == "" {
+			return nil, errors.New("sandboxed runtime requires platform, app, and launcher")
 		}
 		if !filepath.IsAbs(raw.Launcher) {
 			return nil, errors.New("sandbox launcher must be an absolute path")
 		}
-		if !filepath.IsLocal(raw.RootFS) {
-			return nil, errors.New("sandbox rootfs must stay inside the environment directory")
+		if !filepath.IsLocal(raw.App) {
+			return nil, errors.New("sandbox app must stay inside the environment directory")
 		}
-		r.RootFS = filepath.Join(dir, raw.RootFS)
+		r.AppRoot = filepath.Join(dir, raw.App)
 		r.Launcher = filepath.Clean(raw.Launcher)
+		r.ScratchRoot = filepath.Join(dataRoot, "runtime", "sessions")
 		if err := requireExecutable(r.Launcher); err != nil {
 			return nil, fmt.Errorf("sandbox launcher: %w", err)
 		}
-		if info, err := os.Lstat(r.RootFS); err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-			return nil, errors.New("sandbox rootfs is invalid")
+		if info, err := os.Lstat(r.AppRoot); err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			return nil, errors.New("sandbox application root is invalid")
 		}
+		snapshot, err := detectPlatform(dataRoot, raw.Platform, r.AppRoot)
+		if err != nil {
+			return nil, err
+		}
+		r.Platform = snapshot.Profile
 		for _, entry := range []string{r.Shell, r.Python} {
 			host, err := r.hostPath(entry)
 			if err != nil {
 				return nil, err
 			}
-			if err := requireExecutable(host); err != nil {
+			if err := r.requireSandboxExecutable(host); err != nil {
 				return nil, fmt.Errorf("runtime executable %q: %w", entry, err)
 			}
 		}
 		for _, entry := range r.Path {
 			if !filepath.IsAbs(entry) || filepath.Clean(entry) != entry || entry == "/" {
 				return nil, fmt.Errorf("runtime PATH entry %q must be an absolute directory", entry)
+			}
+			host, err := r.hostPath(entry)
+			if err != nil {
+				return nil, err
+			}
+			info, err := os.Stat(host)
+			if err != nil || !info.IsDir() {
+				return nil, fmt.Errorf("runtime PATH entry %q is not a directory", entry)
 			}
 		}
 	} else {
@@ -175,17 +206,51 @@ func requireExecutable(path string) error {
 	return nil
 }
 
+// hostPath maps an application path into its read-only host backing tree.
+// Platform commands stay at their canonical host paths because only /usr is
+// exposed read-only to the sandbox.
 func (r *Runtime) hostPath(inner string) (string, error) {
 	if !filepath.IsAbs(inner) {
 		return "", fmt.Errorf("sandbox path %q is not absolute", inner)
 	}
 	clean := filepath.Clean(inner)
-	host := filepath.Join(r.RootFS, strings.TrimPrefix(clean, string(filepath.Separator)))
-	inside, err := filepath.Rel(r.RootFS, host)
-	if err != nil || inside == ".." || strings.HasPrefix(inside, ".."+string(filepath.Separator)) {
-		return "", fmt.Errorf("sandbox path %q escapes the rootfs", inner)
+	if clean == appMount || within(appMount, clean) {
+		rel, err := filepath.Rel(appMount, clean)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return "", fmt.Errorf("sandbox path %q escapes the application root", inner)
+		}
+		return filepath.Join(r.AppRoot, rel), nil
 	}
-	return host, nil
+	if allowedSystemPath(clean) {
+		return clean, nil
+	}
+	return "", fmt.Errorf("sandbox path %q is outside the application and platform roots", inner)
+}
+
+func allowedSystemPath(path string) bool {
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return false
+	}
+	for _, root := range []string{"/usr", "/bin", "/sbin", "/lib", "/lib64"} {
+		if path == root || within(root, path) {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *Runtime) requireSandboxExecutable(host string) error {
+	if err := requireExecutable(host); err != nil {
+		return err
+	}
+	real, err := filepath.EvalSymlinks(host)
+	if err != nil {
+		return err
+	}
+	if within(r.AppRoot, real) || allowedSystemPath(real) {
+		return nil
+	}
+	return errors.New("executable resolves outside the application and platform roots")
 }
 
 // ValidateCommand verifies an explicit command registered by tools.toml.
@@ -201,7 +266,7 @@ func (r *Runtime) ValidateCommand(command string) error {
 			if err != nil {
 				return err
 			}
-			return requireExecutable(host)
+			return r.requireSandboxExecutable(host)
 		}
 		return requireExecutable(command)
 	}
@@ -225,8 +290,7 @@ func (r *Runtime) Resolve(command string) string {
 	}
 }
 
-// Env builds a complete allowlisted environment. It does not inherit any
-// variable from the service process.
+// Env builds a complete allowlisted environment for non-sandboxed test hosts.
 func (r *Runtime) Env(workDir, sourceDir, sharedDir string) []string {
 	home := filepath.Join(workDir, ".home")
 	tmp := filepath.Join(workDir, ".tmp")
@@ -247,6 +311,34 @@ func (r *Runtime) Env(workDir, sourceDir, sharedDir string) []string {
 	if sharedDir != "" {
 		values["CTF_SHARED_DIR"] = sharedDir
 	}
+	return sortedEnvironment(values)
+}
+
+func (r *Runtime) sandboxEnv(scope Scope) []string {
+	values := make(map[string]string, len(r.Vars)+16)
+	for key, value := range r.Vars {
+		values[key] = value
+	}
+	values["PATH"] = strings.Join(r.Path, string(os.PathListSeparator))
+	values["HOME"] = "/home/ctfagent"
+	values["TMPDIR"] = "/tmp"
+	values["XDG_CACHE_HOME"] = "/home/ctfagent/.cache"
+	values["XDG_CONFIG_HOME"] = "/home/ctfagent/.config"
+	values["XDG_DATA_HOME"] = "/home/ctfagent/.local/share"
+	values["XDG_STATE_HOME"] = "/home/ctfagent/.local/state"
+	values["XDG_RUNTIME_DIR"] = "/run/ctfagent"
+	values["SHELL"] = r.Shell
+	values["CTF_WORK_DIR"] = scope.WorkDir
+	if scope.SourceDir != "" {
+		values["CTF_SOURCE_DIR"] = scope.SourceDir
+	}
+	if scope.SharedDir != "" {
+		values["CTF_SHARED_DIR"] = scope.SharedDir
+	}
+	return sortedEnvironment(values)
+}
+
+func sortedEnvironment(values map[string]string) []string {
 	keys := make([]string, 0, len(values))
 	for key := range values {
 		keys = append(keys, key)
@@ -259,9 +351,102 @@ func (r *Runtime) Env(workDir, sourceDir, sharedDir string) []string {
 	return out
 }
 
-// Command starts executable inside the configured rootfs. The current project
-// directory is mounted at the same absolute path; everything else from the
-// host is absent. Network access is intentionally shared.
+func scratchKey(value string) string {
+	sum := sha256.Sum256([]byte(value))
+	return fmt.Sprintf("%x", sum[:])
+}
+
+// ScratchPath returns the host backing directory for one project session.
+// It is stable across Bash, background jobs, and MCP processes in that session.
+func (r *Runtime) ScratchPath(scope Scope) (string, error) {
+	if !r.Sandbox || r.ScratchRoot == "" {
+		return "", errors.New("scratch is available only for a sandboxed runtime")
+	}
+	project, err := filepath.Abs(scope.ProjectDir)
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(scope.SessionID) == "" || strings.ContainsRune(scope.SessionID, 0) {
+		return "", errors.New("sandbox session id is required")
+	}
+	path := filepath.Join(r.ScratchRoot, scratchKey(project), scratchKey(scope.SessionID))
+	if !within(r.ScratchRoot, path) {
+		return "", errors.New("scratch path escapes runtime state")
+	}
+	return path, nil
+}
+
+func (r *Runtime) prepareScratch(scope Scope) (string, error) {
+	path, err := r.ScratchPath(scope)
+	if err != nil {
+		return "", err
+	}
+	for _, dir := range []string{
+		r.ScratchRoot,
+		filepath.Dir(path),
+		path,
+		filepath.Join(path, "home"),
+		filepath.Join(path, "home", ".cache"),
+		filepath.Join(path, "home", ".config"),
+		filepath.Join(path, "home", ".local", "share"),
+		filepath.Join(path, "home", ".local", "state"),
+		filepath.Join(path, "tmp"),
+		filepath.Join(path, "run"),
+		filepath.Join(path, "run", "ctfagent"),
+		filepath.Join(path, "shm"),
+	} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			return "", err
+		}
+		info, err := os.Lstat(dir)
+		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("session scratch directory %s is invalid", dir)
+		}
+	}
+	return path, nil
+}
+
+// RemoveSessionScratch deletes only the derived scratch directory for one
+// session. The project directory is never part of this operation.
+func (r *Runtime) RemoveSessionScratch(projectDir, sessionID string) error {
+	if !r.Sandbox || r.ScratchRoot == "" || strings.TrimSpace(sessionID) == "" {
+		return nil
+	}
+	project, err := filepath.Abs(projectDir)
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(r.ScratchRoot, scratchKey(project), scratchKey(sessionID))
+	if !within(r.ScratchRoot, path) {
+		return errors.New("scratch cleanup path escapes runtime state")
+	}
+	if err := os.RemoveAll(path); err != nil {
+		return err
+	}
+	_ = os.Remove(filepath.Dir(path))
+	return nil
+}
+
+// RemoveProjectScratch deletes all session scratch directories for one
+// project. Session-specific cleanup is preferred while the service is running.
+func (r *Runtime) RemoveProjectScratch(projectDir string) error {
+	if !r.Sandbox || r.ScratchRoot == "" {
+		return nil
+	}
+	project, err := filepath.Abs(projectDir)
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(r.ScratchRoot, scratchKey(project))
+	if !within(r.ScratchRoot, path) {
+		return errors.New("scratch cleanup path escapes runtime state")
+	}
+	return os.RemoveAll(path)
+}
+
+// Command starts executable inside the fixed platform and application view.
+// The current project is the only persistent writable host directory. Session
+// scratch is writable for HOME, tmp, run, and shared memory only.
 func (r *Runtime) Command(ctx context.Context, scope Scope, executable string, args ...string) (*exec.Cmd, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -295,55 +480,76 @@ func (r *Runtime) Command(ctx context.Context, scope Scope, executable string, a
 			return nil, err
 		}
 	}
-	for _, dir := range []string{
-		filepath.Join(workDir, ".home"),
-		filepath.Join(workDir, ".tmp"),
-		filepath.Join(workDir, ".cache"),
-	} {
-		if err := os.MkdirAll(dir, 0700); err != nil {
-			return nil, err
-		}
-	}
-	env := r.Env(workDir, scope.SourceDir, scope.SharedDir)
 	if !r.Sandbox {
+		for _, dir := range []string{
+			filepath.Join(workDir, ".home"),
+			filepath.Join(workDir, ".tmp"),
+			filepath.Join(workDir, ".cache"),
+		} {
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				return nil, err
+			}
+		}
 		cmd := exec.CommandContext(ctx, executable, args...)
 		cmd.Dir = workDir
-		cmd.Env = env
+		cmd.Env = r.Env(workDir, scope.SourceDir, scope.SharedDir)
 		return cmd, nil
 	}
 	if !r.validSandboxExecutable(executable) {
-		return nil, errors.New("runtime executable is outside the sandbox rootfs")
+		return nil, errors.New("runtime executable is outside the application and platform roots")
 	}
-	// Bubblewrap cannot create a bind target below the read-only rootfs. The
-	// host runtime reserves only an empty mount-point directory with the same
-	// absolute name; project contents are mounted over it for this process.
-	projectMount, err := r.hostPath(projectDir)
+	scope.ProjectDir = projectDir
+	scope.WorkDir = workDir
+	scratch, err := r.prepareScratch(scope)
 	if err != nil {
-		return nil, err
-	}
-	if err := os.MkdirAll(projectMount, 0700); err != nil {
 		return nil, err
 	}
 	bwrap := []string{
 		"--die-with-parent", "--new-session",
 		"--unshare-user", "--unshare-pid", "--unshare-uts", "--unshare-ipc",
-		"--ro-bind", r.RootFS, "/",
-		"--dev-bind", "/dev", "/dev",
+		"--ro-bind", "/usr", "/usr",
+		"--symlink", "usr/bin", "/bin",
+		"--symlink", "usr/sbin", "/sbin",
+		"--symlink", "usr/lib", "/lib",
+		"--symlink", "usr/lib64", "/lib64",
+		"--ro-bind", r.AppRoot, appMount,
 		"--proc", "/proc",
+		"--dev", "/dev",
 		"--ro-bind", "/sys", "/sys",
-		"--ro-bind", "/etc/resolv.conf", "/etc/resolv.conf",
-		"--ro-bind", "/etc/hosts", "/etc/hosts",
-		"--tmpfs", "/run",
+	}
+	for _, source := range []string{"/etc/alternatives", "/etc/ssl", "/etc/ca-certificates"} {
+		bwrap = append(bwrap, "--ro-bind-try", source, source)
+	}
+	for _, path := range []string{
+		"/etc/hosts", "/etc/resolv.conf", "/etc/hostname",
+		"/etc/ld.so.cache", "/etc/ld.so.conf", "/etc/ld.so.conf.d",
+		"/etc/nsswitch.conf", "/etc/passwd", "/etc/group",
+		"/etc/localtime", "/etc/os-release", "/etc/fonts", "/etc/mime.types",
+		"/etc/java-21-openjdk", "/etc/dotnet", "/etc/wine",
+	} {
+		bwrap = append(bwrap, "--ro-bind-try", path, path)
+	}
+	bwrap = append(bwrap,
+		"--bind", filepath.Join(scratch, "home"), "/home/ctfagent",
+		"--bind", filepath.Join(scratch, "tmp"), "/tmp",
+		"--bind", filepath.Join(scratch, "tmp"), "/var/tmp",
+		"--bind", filepath.Join(scratch, "run"), "/run",
+		"--bind", filepath.Join(scratch, "shm"), "/dev/shm",
 		"--bind", projectDir, projectDir,
+		// The synthetic root only exists to hold the explicit mounts above.
+		// Freeze it after setup so /etc, /var, and any accidental new top-level
+		// paths cannot become task storage.
+		"--remount-ro", "/",
 		"--chdir", workDir,
 		"--",
 		executable,
-	}
+	)
 	bwrap = append(bwrap, args...)
 	cmd := exec.CommandContext(ctx, r.Launcher, bwrap...)
-	// Bubblewrap passes this allowlisted environment to the child. It does not
-	// receive the supervisor's PATH, model keys, or contest credentials.
-	cmd.Env = env
+	// Bubblewrap receives only the runtime's allowlisted environment, never the
+	// supervisor's model keys, contest credentials, or global desktop-library
+	// overrides.
+	cmd.Env = r.sandboxEnv(scope)
 	return cmd, nil
 }
 
@@ -363,8 +569,8 @@ func within(root, path string) bool {
 
 func (r *Runtime) validSandboxExecutable(executable string) bool {
 	if filepath.IsAbs(executable) {
-		_, err := r.hostPath(executable)
-		return err == nil
+		host, err := r.hostPath(executable)
+		return err == nil && r.requireSandboxExecutable(host) == nil
 	}
 	return filepath.Base(executable) == executable && executable != "." && executable != ".."
 }

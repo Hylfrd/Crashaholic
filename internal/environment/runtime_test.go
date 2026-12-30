@@ -36,18 +36,18 @@ func TestLoadSandboxAndBuildArguments(t *testing.T) {
 	}
 	root := t.TempDir()
 	envDir := filepath.Join(root, "environment", "linux-amd64")
-	executable(t, filepath.Join(envDir, "rootfs", "bin", "bash"))
-	executable(t, filepath.Join(envDir, "rootfs", "opt", "python", "bin", "python3"))
+	executable(t, filepath.Join(envDir, "app", "python", "bin", "python3"))
 	launcher := filepath.Join(root, "bwrap")
 	executable(t, launcher)
 	writeManifest(t, envDir, `
-version = 1
-rootfs = "rootfs"
+version = 2
+platform = "ubuntu-24.04-amd64"
+app = "app"
 launcher = "`+launcher+`"
 sandbox = true
 shell = "/bin/bash"
-python = "/opt/python/bin/python3"
-path = ["/opt/python/bin", "/usr/bin", "/bin"]
+python = "/opt/ctfagent/python/bin/python3"
+path = ["/opt/ctfagent/python/bin", "/usr/bin", "/bin"]
 
 [vars]
 LANG = "C.UTF-8"
@@ -59,15 +59,44 @@ PYTHONNOUSERSITE = "1"
 	}
 	project := filepath.Join(root, "project", "p")
 	work := filepath.Join(project, "conversation", "c", "work", "s")
-	cmd, err := r.Command(context.Background(), Scope{ProjectDir: project, WorkDir: work}, "/bin/bash", "-c", "true")
+	scope := Scope{ProjectDir: project, WorkDir: work, SessionID: "session-a"}
+	cmd, err := r.Command(context.Background(), scope, "/opt/ctfagent/python/bin/python3", "-c", "true")
+	if err != nil {
+		t.Fatal(err)
+	}
+	scratch, err := r.ScratchPath(scope)
 	if err != nil {
 		t.Fatal(err)
 	}
 	joined := strings.Join(cmd.Args, " ")
-	for _, want := range []string{"--ro-bind " + r.RootFS + " /", "--bind " + project + " " + project, "--chdir " + work, "-- /bin/bash -c true"} {
+	for _, want := range []string{
+		"--ro-bind /usr /usr",
+		"--ro-bind " + r.AppRoot + " /opt/ctfagent",
+		"--dev /dev",
+		"--bind " + filepath.Join(scratch, "home") + " /home/ctfagent",
+		"--bind " + filepath.Join(scratch, "tmp") + " /tmp",
+		"--bind " + filepath.Join(scratch, "run") + " /run",
+		"--bind " + filepath.Join(scratch, "shm") + " /dev/shm",
+		"--bind " + project + " " + project,
+		"--chdir " + work,
+		"-- /opt/ctfagent/python/bin/python3 -c true",
+	} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("args missing %q: %s", want, joined)
 		}
+	}
+	if strings.Contains(joined, "--dev-bind") {
+		t.Fatalf("host /dev was device-bound: %s", joined)
+	}
+	for _, suffix := range []string{"home", "tmp", "run", "run/ctfagent", "shm"} {
+		info, err := os.Stat(filepath.Join(scratch, suffix))
+		if err != nil || !info.IsDir() {
+			t.Fatalf("scratch %s: %v", suffix, err)
+		}
+	}
+	snapshot, err := os.ReadFile(filepath.Join(root, "runtime", platformFileName))
+	if err != nil || !strings.Contains(string(snapshot), "profile = 'ubuntu-24.04-amd64'") {
+		t.Fatalf("platform snapshot %q: %v", snapshot, err)
 	}
 }
 
@@ -78,7 +107,7 @@ func TestEnvironmentDoesNotInheritHostValues(t *testing.T) {
 	root := t.TempDir()
 	envDir := filepath.Join(root, "environment", "linux-amd64")
 	writeManifest(t, envDir, `
-version = 1
+version = 2
 sandbox = false
 shell = "/bin/sh"
 python = "/bin/sh"
@@ -101,14 +130,15 @@ LANG = "C.UTF-8"
 	}
 }
 
-func TestLoadRejectsUnconfiguredOrEscapingPaths(t *testing.T) {
+func TestLoadRejectsLegacyAndEscapingManifests(t *testing.T) {
 	if _, err := Load(t.TempDir(), ""); err == nil {
 		t.Fatal("empty runtime accepted")
 	}
 	root := t.TempDir()
-	writeManifest(t, filepath.Join(root, "environment", "linux-amd64"), `
+	envDir := filepath.Join(root, "environment", "linux-amd64")
+	writeManifest(t, envDir, `
 version = 1
-rootfs = "../escape"
+rootfs = "rootfs"
 launcher = "/bin/true"
 sandbox = true
 shell = "/bin/bash"
@@ -116,7 +146,20 @@ python = "/bin/python3"
 path = ["/bin"]
 `)
 	if _, err := Load(root, "environment/linux-amd64"); err == nil {
-		t.Fatal("escaping rootfs accepted")
+		t.Fatal("legacy rootfs manifest accepted")
+	}
+	writeManifest(t, envDir, `
+version = 2
+platform = "ubuntu-24.04-amd64"
+app = "../escape"
+launcher = "/bin/true"
+sandbox = true
+shell = "/bin/bash"
+python = "/bin/python3"
+path = ["/bin", "/usr/bin"]
+`)
+	if _, err := Load(root, "environment/linux-amd64"); err == nil {
+		t.Fatal("escaping app root accepted")
 	}
 }
 
@@ -124,11 +167,18 @@ func TestBundledRuntimeIntegration(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("Linux sandbox integration")
 	}
-	root := os.Getenv("CTFAGENT_BUNDLED_ENV_ROOT")
-	if root == "" {
+	configured := os.Getenv("CTFAGENT_BUNDLED_ENV_DIR")
+	if configured == "" {
+		root := os.Getenv("CTFAGENT_BUNDLED_ENV_ROOT")
+		if root == "" {
+			t.Skip("set CTFAGENT_BUNDLED_ENV_ROOT to the deployed data root")
+		}
+		configured = filepath.Join(root, "environment", "linux-amd64")
+	}
+	if _, err := os.Stat(configured); err != nil {
 		t.Skip("set CTFAGENT_BUNDLED_ENV_ROOT to the deployed data root")
 	}
-	r, err := Load(root, "environment/linux-amd64")
+	r, err := Load(t.TempDir(), configured)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,26 +192,184 @@ func TestBundledRuntimeIntegration(t *testing.T) {
 		}
 	}
 	t.Setenv("CTFAGENT_HOST_SECRET", "must-not-cross")
-	cmd, err := r.Command(context.Background(), Scope{
+	scope := Scope{
 		ProjectDir: project, WorkDir: work, SourceDir: source, SharedDir: shared,
-	}, "/bin/bash", "--noprofile", "--norc", "-c", `
+		SessionID: "integration-session",
+	}
+	script := `
 set -eu
 test -z "${CTFAGENT_HOST_SECRET+x}"
 test ! -e /home/hylfrd/ctfagent/config/private
-test ! -w /usr
+test ! -e /mnt/d
+printf project > "$CTF_WORK_DIR/persisted-project-file"
+printf home > "$HOME/home-marker"
+mkdir -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME"
+printf config > "$XDG_CONFIG_HOME/config-marker"
+printf cache > "$XDG_CACHE_HOME/cache-marker"
+printf data > "$XDG_DATA_HOME/data-marker"
+printf state > "$XDG_STATE_HOME/state-marker"
+printf runtime > "$XDG_RUNTIME_DIR/runtime-marker"
+printf tmp > "$TMPDIR/tmp-marker"
+printf shm > /dev/shm/shm-marker
+for target in /usr/.ctfagent-write-test /opt/ctfagent/.ctfagent-write-test /etc/.ctfagent-write-test; do
+    if (printf bad > "$target") 2>/dev/null; then
+        echo "unexpected write: $target"
+        exit 1
+    fi
+done
 python -c 'import z3,capstone,Crypto,sympy,fpylll'
-printf bundled > result
+`
+	run := func(scope Scope, script string) string {
+		t.Helper()
+		cmd, err := r.Command(context.Background(), scope, "/bin/bash", "--noprofile", "--norc", "-c", script)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var output bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &output, &output
+		if err := cmd.Run(); err != nil {
+			t.Fatalf("%v: %s", err, output.String())
+		}
+		return output.String()
+	}
+	run(scope, script)
+	run(scope, `set -eu
+test "$(cat "$HOME/home-marker")" = home
+test "$(cat "$TMPDIR/tmp-marker")" = tmp
+test "$(cat /dev/shm/shm-marker)" = shm
+test "$(cat "$XDG_RUNTIME_DIR/runtime-marker")" = runtime
 `)
+	other := scope
+	other.SessionID = "integration-session-other"
+	run(other, `set -eu
+test ! -e "$HOME/home-marker"
+test ! -e /dev/shm/shm-marker
+printf isolated > "$HOME/other-marker"
+`)
+	scratch, err := r.ScratchPath(scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]string{
+		filepath.Join(work, "persisted-project-file"):                     "project",
+		filepath.Join(scratch, "home", "home-marker"):                     "home",
+		filepath.Join(scratch, "home", ".cache", "cache-marker"):          "cache",
+		filepath.Join(scratch, "home", ".config", "config-marker"):        "config",
+		filepath.Join(scratch, "home", ".local", "share", "data-marker"):  "data",
+		filepath.Join(scratch, "home", ".local", "state", "state-marker"): "state",
+		filepath.Join(scratch, "tmp", "tmp-marker"):                       "tmp",
+		filepath.Join(scratch, "run", "ctfagent", "runtime-marker"):       "runtime",
+		filepath.Join(scratch, "shm", "shm-marker"):                       "shm",
+	} {
+		data, err := os.ReadFile(path)
+		if err != nil || string(data) != want {
+			t.Fatalf("backing %s = %q, %v", path, data, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(work, ".home")); !os.IsNotExist(err) {
+		t.Fatalf("project contains legacy .home: %v", err)
+	}
+	if err := r.RemoveSessionScratch(project, scope.SessionID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(scratch); !os.IsNotExist(err) {
+		t.Fatalf("session scratch survived cleanup: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(work, "persisted-project-file")); err != nil {
+		t.Fatalf("cleanup removed project data: %v", err)
+	}
+}
+
+func TestBundledBrowserWritesProfileAndScreenshot(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux sandbox integration")
+	}
+	configured := os.Getenv("CTFAGENT_BUNDLED_ENV_DIR")
+	if configured == "" {
+		root := os.Getenv("CTFAGENT_BUNDLED_ENV_ROOT")
+		if root == "" {
+			t.Skip("set CTFAGENT_BUNDLED_ENV_ROOT to the deployed data root")
+		}
+		configured = filepath.Join(root, "environment", "linux-amd64")
+	}
+	r, err := Load(t.TempDir(), configured)
+	if err != nil {
+		t.Fatal(err)
+	}
+	project := filepath.Join(t.TempDir(), "browser-project")
+	work := filepath.Join(project, "work")
+	if err := os.MkdirAll(work, 0700); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(work, "browser-write.mjs")
+	const source = `
+import { chromium } from '/opt/ctfagent/extensions/browser/node_modules/playwright/index.mjs';
+const profile = process.env.XDG_CACHE_HOME + '/ctfagent-browser-profile';
+async function capture(output) {
+  const context = await chromium.launchPersistentContext(profile, {
+    headless: true,
+    executablePath: '/opt/ctfagent/extensions/browser/bin/chrome-headless-shell',
+    args: ['--no-sandbox'],
+  });
+  try {
+    const page = context.pages()[0] ?? await context.newPage();
+    await page.setContent('<meta charset="utf-8"><h1>browser-write-测试</h1>');
+    await page.screenshot({ path: output });
+    console.log(await page.title());
+  } finally {
+    await context.close();
+  }
+}
+await capture(process.argv[2]);
+await capture(process.argv[3]);
+`
+	if err := os.WriteFile(script, []byte(source), 0600); err != nil {
+		t.Fatal(err)
+	}
+	scope := Scope{ProjectDir: project, WorkDir: work, SessionID: "browser-session"}
+	cmd, err := r.Command(
+		context.Background(), scope,
+		"/opt/ctfagent/runtimes/node/bin/node", script,
+		filepath.Join(work, "browser-write-1.png"), filepath.Join(work, "browser-write-2.png"),
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var output bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &output, &output
 	if err := cmd.Run(); err != nil {
-		t.Fatalf("%v: %s", err, output.String())
+		t.Fatalf("Chromium write test: %v: %s", err, output.String())
 	}
-	data, err := os.ReadFile(filepath.Join(work, "result"))
-	if err != nil || string(data) != "bundled" {
-		t.Fatalf("project result %q err=%v", data, err)
+	for _, name := range []string{"browser-write-1.png", "browser-write-2.png"} {
+		data, err := os.ReadFile(filepath.Join(work, name))
+		if err != nil || len(data) < 8 || string(data[:8]) != "\x89PNG\r\n\x1a\n" {
+			t.Fatalf("%s is not a PNG: len=%d err=%v", name, len(data), err)
+		}
+	}
+	scratch, err := r.ScratchPath(scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile := filepath.Join(scratch, "home", ".cache", "ctfagent-browser-profile")
+	profileFiles := 0
+	if err := filepath.WalkDir(profile, func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.Type().IsRegular() {
+			profileFiles++
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("walk Chromium profile: %v", err)
+	}
+	if profileFiles == 0 {
+		t.Fatal("Chromium profile persisted no files in scratch")
+	}
+	if _, err := os.Stat(filepath.Join(work, ".cache")); !os.IsNotExist(err) {
+		t.Fatalf("browser wrote into the project cache: %v", err)
+	}
+	if err := r.RemoveSessionScratch(project, scope.SessionID); err != nil {
+		t.Fatal(err)
 	}
 }
