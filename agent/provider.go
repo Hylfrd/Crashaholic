@@ -258,7 +258,7 @@ func (t modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		cancel(nil)
 		return nil, err
 	}
-	resp.Body = &modelBody{ReadCloser: resp.Body, ctx: ctx, cancel: cancel, timer: timer, idle: t.idle}
+	resp.Body = &modelBody{ReadCloser: resp.Body, ctx: ctx, cancel: cancel, timer: timer, idle: t.idle, probe: newUsageProbe(req, resp)}
 	return resp, nil
 }
 
@@ -266,6 +266,7 @@ func (t modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 // then renewed on each read. A healthy stream has no total time limit.
 type modelBody struct {
 	io.ReadCloser
+	probe  *usageProbe
 	ctx    context.Context
 	cancel context.CancelCauseFunc
 	timer  *time.Timer
@@ -274,6 +275,7 @@ type modelBody struct {
 
 func (b *modelBody) Read(buf []byte) (int, error) {
 	n, err := b.ReadCloser.Read(buf)
+	b.probe.read(buf[:n], err == io.EOF)
 	if cause := context.Cause(b.ctx); cause != nil {
 		return n, cause
 	}
@@ -287,6 +289,7 @@ func (b *modelBody) Read(buf []byte) (int, error) {
 
 func (b *modelBody) Close() error {
 	b.timer.Stop()
+	b.probe.read(nil, true)
 	defer b.cancel(nil)
 	return b.ReadCloser.Close()
 }

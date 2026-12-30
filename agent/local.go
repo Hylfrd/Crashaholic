@@ -99,6 +99,7 @@ func RunLocal(ctx context.Context, cfg Config, req LocalTurn) (string, error) {
 		NonStreaming:   !cfg.Stream,
 	}
 	enableToolCompaction(&opts)
+	observeCompaction(ctx, &opts)
 	if mail != nil {
 		for i, t := range opts.Tools {
 			opts.Tools[i] = &mailTool{CoreTool: t, mail: mail}

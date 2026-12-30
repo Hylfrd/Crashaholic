@@ -166,6 +166,9 @@ func (c *toolCompactor) Pre(ctx context.Context, msgs []llm.Message, last int) [
 	}
 	if used > c.threshold {
 		if reduced, changed := c.reduce(ctx, msgs); changed {
+			if event, ok := ctx.Value(compactionKey{}).(*CompactionMetrics); ok {
+				event.recordReduction(msgs, reduced)
+			}
 			msgs = reduced
 			last = 0 // same recount as Norma after a working-set change
 		}

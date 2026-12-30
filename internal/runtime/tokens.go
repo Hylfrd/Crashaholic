@@ -104,7 +104,7 @@ func initTokenUsage(db *sql.DB) error {
   last_cache_read INTEGER NOT NULL DEFAULT 0, last_cache_write INTEGER NOT NULL DEFAULT 0,
   last_duration_ms INTEGER NOT NULL DEFAULT 0, last_status TEXT NOT NULL DEFAULT '',
   last_at TEXT NOT NULL DEFAULT ''
- );`)
+ );` + modelMetricsSchema)
 	return err
 }
 
@@ -150,7 +150,13 @@ func (r *Runtime) tokenObserver(s project.Session, cfg agent.Config, turnID int6
 	var currentInput, currentOutput, currentCacheRead, currentCacheWrite int64
 	var sequence int
 	adapter := modelAdapter(cfg)
+	metrics := metricWriter{db: r.P.DB, session: s.ID, turn: turnID, window: cfg.CompactionWindow()}
 	return &agent.ModelObserver{
+		Compacted: func(event agent.CompactionMetrics) {
+			if err := metrics.compaction(event); err != nil {
+				r.mainEvent("usage_error", s, err.Error())
+			}
+		},
 		Started: func() {
 			mu.Lock()
 			currentInput, currentOutput, currentCacheRead, currentCacheWrite = 0, 0, 0, 0
@@ -219,13 +225,17 @@ func (r *Runtime) tokenObserver(s project.Session, cfg agent.Config, turnID int6
 			if miss < 0 {
 				miss = 0
 			}
-			r.appendModelUsage(ModelUsageRecord{
+			entry := ModelUsageRecord{
 				Time: now.Format(time.RFC3339Nano), Session: s.ID, Role: s.Role, Turn: turnID,
 				Request: req, Model: cfg.Model, Adapter: adapter, FlashAdapter: agent.IsDeepSeekFlash(cfg.Model),
 				InputTokens: int(in), OutputTokens: int(out), CacheReadTokens: int(read),
 				CacheWriteTokens: int(write), CacheMissTokens: int(miss),
 				DurationMS: result.Duration.Milliseconds(), Status: result.Status,
-			})
+			}
+			if err := metrics.record(entry, result.Details, now); err != nil {
+				r.mainEvent("usage_error", s, err.Error())
+			}
+			r.appendModelUsage(entry)
 		},
 	}
 }

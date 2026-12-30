@@ -8,6 +8,7 @@ import (
 
 	"github.com/Autumn-27/norma/harness"
 	"github.com/Autumn-27/norma/llm"
+	"github.com/google/uuid"
 )
 
 // ModelRequestResult describes one logical model request. Usage is the total
@@ -16,16 +17,18 @@ type ModelRequestResult struct {
 	Usage    llm.Usage
 	Duration time.Duration
 	Status   string
+	Details  *RequestMetrics
 }
 
 // ModelObserver belongs to one turn. Callbacks are optional. Started counts
 // logical requests, including continuations and context summaries. Finished
 // fires exactly once for every request that passed Started.
 type ModelObserver struct {
-	Started  func()
-	Usage    func(llm.Usage)
-	Finished func(ModelRequestResult)
-	Terminal func(harness.TerminalReason)
+	Started   func()
+	Usage     func(llm.Usage)
+	Finished  func(ModelRequestResult)
+	Compacted func(CompactionMetrics)
+	Terminal  func(harness.TerminalReason)
 }
 type modelObserverKey struct{}
 
@@ -37,13 +40,14 @@ func meterProvider(ctx context.Context, provider llm.Provider, mail *liveMail) l
 	if observer == nil {
 		observer = &ModelObserver{}
 	}
-	return &modelMeterProvider{Provider: provider, observer: observer, mail: mail}
+	return &modelMeterProvider{Provider: provider, observer: observer, mail: mail, attemptID: uuid.NewString()}
 }
 
 type modelMeterProvider struct {
 	llm.Provider
-	observer *ModelObserver
-	mail     *liveMail
+	observer  *ModelObserver
+	mail      *liveMail
+	attemptID string
 }
 
 func modelRequestStatus(err error) string {
@@ -70,6 +74,7 @@ func (p *modelMeterProvider) Complete(ctx context.Context, r llm.CompletionReque
 		p.observer.Started()
 	}
 	ack := p.mail.prepare(ctx, &r)
+	ctx, metrics := p.measure(ctx, r, started, false)
 	m, stop, usage, err := p.Provider.Complete(ctx, r)
 	if p.observer.Usage != nil {
 		p.observer.Usage(usage)
@@ -78,7 +83,8 @@ func (p *modelMeterProvider) Complete(ctx context.Context, r llm.CompletionReque
 		err = ErrIncompleteRun
 	}
 	if p.observer.Finished != nil {
-		p.observer.Finished(ModelRequestResult{Usage: usage, Duration: time.Since(started), Status: modelRequestStatus(err)})
+		metrics.complete(m, stop)
+		p.observer.Finished(ModelRequestResult{Usage: usage, Duration: time.Since(started), Status: modelRequestStatus(err), Details: metrics})
 	}
 	if err == nil && ack != nil {
 		ack()
@@ -102,6 +108,8 @@ func (p *modelMeterProvider) Stream(ctx context.Context, r llm.CompletionRequest
 			p.observer.Started()
 		}
 		var received llm.Usage
+		ack := p.mail.prepare(ctx, &r)
+		callCtx, metrics := p.measure(ctx, r, started, true)
 		finished := false
 		finish := func(err error) {
 			if finished {
@@ -109,13 +117,13 @@ func (p *modelMeterProvider) Stream(ctx context.Context, r llm.CompletionRequest
 			}
 			finished = true
 			if p.observer.Finished != nil {
-				p.observer.Finished(ModelRequestResult{Usage: received, Duration: time.Since(started), Status: modelRequestStatus(err)})
+				p.observer.Finished(ModelRequestResult{Usage: received, Duration: time.Since(started), Status: modelRequestStatus(err), Details: metrics})
 			}
 		}
-		ack := p.mail.prepare(ctx, &r)
 		terminal := false
 		var toolEvents, terminalEvents []llm.StreamEvent
-		for event, err := range p.Provider.Stream(ctx, r) {
+		for event, err := range p.Provider.Stream(callCtx, r) {
+			metrics.observe(event)
 			if delta := usageDelta(&received, event.Usage); p.observer.Usage != nil && delta != (llm.Usage{}) {
 				p.observer.Usage(delta) // Persist before yielding, including interrupted streams.
 			}

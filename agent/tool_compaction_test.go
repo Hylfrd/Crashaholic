@@ -48,7 +48,12 @@ func TestMicroToolResults(t *testing.T) {
 			if v := c.Pre(t.Context(), messages, 72000); !reflect.DeepEqual(v, messages) {
 				t.Fatal("early gate")
 			}
-			reduced := c.Pre(t.Context(), messages, 72001)
+			var metric CompactionMetrics
+			wrapped := observedCompactor{Compactor: c, emit: func(e CompactionMetrics) { metric = e }}
+			reduced := wrapped.Pre(t.Context(), messages, 72001)
+			if metric.Replaced != 5 || metric.RemovedBytes <= metric.MarkerBytes || metric.Applied || metric.Requests != 0 {
+				t.Fatalf("unexpected reduction metrics: %+v", metric)
+			}
 			for i := 0; i < 10; i++ {
 				b := reduced[2*i+1].Content[0]
 				if !reflect.DeepEqual(reduced[2*i], messages[2*i]) || b.ToolUseID != messages[2*i].Content[0].ID || !reflect.DeepEqual(b.Content[1], messages[2*i+1].Content[0].Content[1]) {
