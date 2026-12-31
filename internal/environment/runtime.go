@@ -292,7 +292,7 @@ func allowedOverlayTarget(path string) bool {
 			return false
 		}
 	}
-	for _, root := range []string{"/etc", "/usr/lib", "/usr/libexec", "/usr/share"} {
+	for _, root := range []string{"/etc", "/usr/include", "/usr/lib", "/usr/libexec", "/usr/share"} {
 		if within(root, path) {
 			return true
 		}
