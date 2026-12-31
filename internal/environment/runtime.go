@@ -52,18 +52,19 @@ type Overlay struct {
 
 // Runtime is the resolved environment used by shell and stdio MCP processes.
 type Runtime struct {
-	Dir         string
-	DataRoot    string
-	AppRoot     string
-	ScratchRoot string
-	Platform    string
-	Launcher    string
-	Sandbox     bool
-	Shell       string
-	Python      string
-	Path        []string
-	Vars        map[string]string
-	Overlays    []Overlay
+	Dir          string
+	DataRoot     string
+	AppRoot      string
+	ScratchRoot  string
+	PlatformView string
+	Platform     string
+	Launcher     string
+	Sandbox      bool
+	Shell        string
+	Python       string
+	Path         []string
+	Vars         map[string]string
+	Overlays     []Overlay
 }
 
 // Scope identifies the project boundary and the session scratch identity.
@@ -181,6 +182,10 @@ func Load(dataRoot, configured string) (*Runtime, error) {
 			return nil, err
 		}
 		r.Platform = snapshot.Profile
+		r.PlatformView, err = buildPlatformView(dataRoot, r.AppRoot, r.Overlays)
+		if err != nil {
+			return nil, err
+		}
 		for _, entry := range []string{r.Shell, r.Python} {
 			host, err := r.hostPath(entry)
 			if err != nil {
@@ -563,7 +568,16 @@ func (r *Runtime) Command(ctx context.Context, scope Scope, executable string, a
 	bwrap := []string{
 		"--die-with-parent", "--new-session",
 		"--unshare-user", "--unshare-pid", "--unshare-uts", "--unshare-ipc",
-		"--ro-bind", "/usr", "/usr",
+	}
+	if r.PlatformView == "" {
+		bwrap = append(bwrap, "--ro-bind", "/usr", "/usr")
+	} else {
+		bwrap = append(bwrap,
+			"--ro-bind", "/usr", "/platform/usr",
+			"--ro-bind", r.PlatformView, "/usr",
+		)
+	}
+	bwrap = append(bwrap,
 		"--symlink", "usr/bin", "/bin",
 		"--symlink", "usr/sbin", "/sbin",
 		"--symlink", "usr/lib", "/lib",
@@ -572,8 +586,13 @@ func (r *Runtime) Command(ctx context.Context, scope Scope, executable string, a
 		"--proc", "/proc",
 		"--dev", "/dev",
 		"--ro-bind", "/sys", "/sys",
-	}
+	)
 	for _, overlay := range r.Overlays {
+		if strings.HasPrefix(overlay.Target, "/usr/") {
+			// The generated platform view links this path directly to the
+			// application tree, avoiding mount-point creation on read-only /usr.
+			continue
+		}
 		bwrap = append(bwrap,
 			"--ro-bind", filepath.Join(r.AppRoot, filepath.FromSlash(overlay.Source)), overlay.Target,
 		)
