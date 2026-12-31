@@ -30,12 +30,6 @@ func Update(current Config, section string, edit func(*Config) error) (Config, e
 			return current, err
 		}
 		doc = next.Limits
-	case "benchmark":
-		next.Benchmark.Normalize()
-		if err := next.Benchmark.Validate(); err != nil {
-			return current, err
-		}
-		doc = next.Benchmark
 	case "agents":
 		doc = next.Agents
 	case "providers":

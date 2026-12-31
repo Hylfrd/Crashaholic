@@ -13,7 +13,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/Hylfrd/Crashaholic/internal/autonomy"
+	autop "github.com/Hylfrd/Crashaholic/internal/auto"
 	"github.com/Hylfrd/Crashaholic/internal/project"
 	rt "github.com/Hylfrd/Crashaholic/internal/runtime"
 	"github.com/Hylfrd/Crashaholic/internal/settings"
@@ -26,17 +26,16 @@ type Request struct {
 	Command                        Command
 	Uploads                        []project.Upload
 	Before, Next                   rt.Options
-	AutoSettings                   autonomy.RuntimeSettings
 	TurnID, StartedMS              int64
 	AutoMaxChallenges              int `json:"auto_max_challenges,omitempty"`
 }
 type ProjectState struct {
 	project.Info
-	Running int              `json:"running_turns"`
-	Queued  int              `json:"queued_messages"`
-	Options rt.Options       `json:"options"`
-	Auto    *autonomy.Status `json:"auto,omitempty"`
-	Error   string           `json:"error,omitempty"`
+	Running int           `json:"running_turns"`
+	Queued  int           `json:"queued_messages"`
+	Options rt.Options    `json:"options"`
+	Auto    *autop.Status `json:"auto,omitempty"`
+	Error   string        `json:"error,omitempty"`
 }
 type Status struct {
 	PID      int            `json:"pid"`
@@ -52,9 +51,8 @@ type resident struct {
 	mu        sync.Mutex
 	transfers int
 	info      project.Info
-	base      *project.Project
 	r         *rt.Runtime
-	auto      *autonomy.Runtime
+	auto      *autop.Coordinator
 	err       error
 }
 type host struct {
@@ -92,49 +90,37 @@ func newHost(ctx context.Context, root string) (*host, error) {
 }
 
 func (p *resident) start(ctx context.Context, db *project.Project, cfg settings.Config) {
-	if p.info.Mode == "auto" {
-		p.base = db
-		p.auto, p.err = openAutonomy(ctx, db, cfg)
-		if p.err != nil {
-			return
-		}
-		status, statusErr := p.auto.Status()
-		if statusErr != nil {
-			p.err = statusErr
-			return
-		}
-		if status.Phase == "prepared" || status.Phase == "running" {
-			p.err = p.auto.Start()
-		}
-		return
-	}
 	p.r, p.err = rt.OpenPaused(ctx, db, cfg, nil)
 	if p.err != nil {
-		_ = db.Close()
+		db.Close()
+		return
+	}
+	if p.info.Mode == "auto" {
+		p.auto, p.err = autop.New(ctx, p.r)
+		if p.err != nil {
+			p.r.Close()
+			db.Close()
+			p.r = nil
+			return
+		}
+		p.auto.Start()
 	}
 }
 func (p *resident) close() {
-	if p.r != nil {
-		p.r.Close()
-		_ = p.r.P.Close()
-		p.r = nil
-	}
 	if p.auto != nil {
-		_ = p.auto.Close()
+		p.auto.Close()
 		p.auto = nil
 	}
-	if p.base != nil {
-		_ = p.base.Close()
-		p.base = nil
+	if p.r != nil {
+		p.r.Close()
+		p.r.P.Close()
+		p.r = nil
 	}
 }
 
 // Apply settings to a paused, idle project on an explicit operation, never
 // by entering a view. In-flight turns retain the configuration they own.
 func (h *host) refreshIdle(p *resident) error {
-	if p.info.Mode == "auto" {
-		return nil
-	}
 	o, err := p.r.Options()
 	if err != nil || !o.Paused {
 		return err
@@ -151,6 +137,10 @@ func (h *host) refreshIdle(p *resident) error {
 	}
 	held := p.r.Held()
 	db := p.r.P
+	if p.auto != nil {
+		p.auto.Close()
+		p.auto = nil
+	}
 	p.r.Close()
 	p.start(h.ctx, db, cfg)
 	if p.err == nil && held {
@@ -173,24 +163,16 @@ func (h *host) list() ([]ProjectState, error) {
 		state := ProjectState{Info: p.info}
 		if p.err != nil {
 			state.Error = p.err.Error()
-		} else if p.info.Mode == "auto" {
-			if p.auto == nil {
-				state.Error = "automatic runtime is unavailable"
-			} else {
-				status, err := p.auto.Status()
-				if err != nil {
-					state.Error = err.Error()
-				} else {
-					state.Auto = &status
-					state.Running = status.RunningWorkers
-				}
-			}
 		} else {
 			o, err := p.r.Options()
 			if err != nil {
 				state.Error = err.Error()
 			} else {
 				state.Options = o
+				if p.auto != nil {
+					status := p.auto.Status()
+					state.Auto = &status
+				}
 				state.Running, state.Queued, err = p.r.P.TurnCounts()
 				if err != nil {
 					state.Error = err.Error()
@@ -218,12 +200,6 @@ func (h *host) create(name, mode string) (project.Info, error) {
 	p := &resident{info: db.Info}
 	h.projects[p.info.ID] = p
 	p.start(h.ctx, db, cfg)
-	if mode == "auto" && p.err != nil {
-		// Keep the project visible and inspectable. Its provider error is
-		// reported through status instead of making a created project look
-		// as though creation itself failed.
-		return p.info, nil
-	}
 	return p.info, p.err
 }
 
@@ -236,7 +212,7 @@ func (h *host) remove(id string) error {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.err != nil && p.r == nil && p.auto == nil && p.base == nil {
+	if p.err != nil {
 		return p.err
 	}
 	if p.transfers != 0 {
@@ -288,11 +264,14 @@ func (h *host) handle(q Request) (any, error) {
 	p.mu.Lock()
 	h.mu.RUnlock()
 	defer p.mu.Unlock()
-	if p.info.Mode == "auto" && p.r == nil {
-		return h.handleAuto(p, q)
-	}
 	if p.err != nil {
 		return nil, p.err
+	}
+	autoKick := q.Action == "toggle" || q.Action == "resume" || q.Action == "pause" ||
+		q.Action == "configure" ||
+		q.Action == "command" && (q.Command.Op == "resume" || q.Command.Op == "message" || q.Command.Op == "configure")
+	if autoKick && p.auto != nil {
+		defer p.auto.Wake()
 	}
 	switch q.Action {
 	case "toggle", "resume", "send", "configure", "model", "mcp":
@@ -340,6 +319,9 @@ func (h *host) handle(q Request) (any, error) {
 		}
 		state["usage"] = usage
 		state["summary"], err = r.ProjectSummary(usage)
+		if p.auto != nil {
+			state["auto"] = p.auto.Status()
+		}
 		return state, err
 	case "history":
 		return history(r, q.Command.Session)
@@ -354,6 +336,19 @@ func (h *host) handle(q Request) (any, error) {
 		return r.SendFiles(q.Command.Session, q.Command.Message, q.Uploads)
 	case "options":
 		return r.Options()
+	case "auto-policy":
+		if p.info.Mode != "auto" || p.auto == nil {
+			return nil, errors.New("仅自动项目提供自动接题设置")
+		}
+		return p.auto.Policy()
+	case "auto-configure":
+		if p.info.Mode != "auto" || p.auto == nil {
+			return nil, errors.New("仅自动项目提供自动接题设置")
+		}
+		return true, func() error {
+			_, err := p.auto.SetMaxActive(q.AutoMaxChallenges)
+			return err
+		}()
 	case "configure":
 		return true, r.SaveOptions(q.Before, q.Next)
 	case "stop_turn":

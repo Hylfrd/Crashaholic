@@ -65,11 +65,11 @@ func (a *app) home() {
 			switch status {
 			case "运行中":
 				color = green
-			case "已暂停", "已到时":
+			case "已暂停":
 				color = gold
-			case "不可用", "失败":
+			case "不可用":
 				color = red
-			case "待开始", "已完成":
+			case "待开始":
 				color = mint
 			case "未到赛程":
 				color = mint
@@ -100,8 +100,11 @@ func (a *app) home() {
 	if i := a.menu - projectOffset; i >= 0 && i < len(a.projects) {
 		p := a.projects[i]
 		if p.Mode == "auto" {
-			a.footer("↑↓ 选择  Enter 打开  Del 删除  Esc 退出界面  X 停止后台", text)
-			return
+			if p.Options.InWindow(p.Mode) {
+				pause = "手动关闭赛程"
+			} else {
+				pause = "手动启动赛程"
+			}
 		}
 	}
 	a.footer("↑↓ 选择  Enter 打开  P "+pause+"  Del 删除  Esc 退出界面  X 停止后台", text)

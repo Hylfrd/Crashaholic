@@ -1,11 +1,9 @@
 package tui
 
 import (
-	"encoding/json"
 	"fmt"
 	"strings"
 
-	"github.com/Hylfrd/Crashaholic/internal/autonomy"
 	"github.com/Hylfrd/Crashaholic/internal/contest"
 	"github.com/Hylfrd/Crashaholic/internal/project"
 	"github.com/Hylfrd/Crashaholic/internal/runtime"
@@ -16,52 +14,13 @@ import (
 type board struct {
 	Options    runtime.Options
 	Summary    runtime.ProjectUsage
-	Auto       *autoBoard
 	Phase      string
 	Name, Mode string
 	Paused     bool
 	Topics     []topic
 }
 
-func (b board) active() bool {
-	if b.Auto != nil {
-		return b.Auto.Phase == "running"
-	}
-	return b.Options.InWindow(b.Mode)
-}
-
-type autoBoard struct {
-	Provider              string
-	Phase                 string
-	Error                 string
-	DeadlineMS            int64
-	RemainingSeconds      int64
-	Score                 int
-	TotalScore            int
-	CorrectFlags          int
-	TotalFlags            int
-	HintsUsed             int
-	ActiveEnvironments    int
-	RunningWorkers        int
-	MaxEnvironments       int
-	MaxSolvers            int
-	DefaultCompletionRule string
-	DefaultHintLimit      int
-}
-
-type autoTopic struct {
-	Completed        bool
-	ProviderComplete bool
-	CompletionRule   string
-	FlagCount        int
-	CorrectFlagCount int
-	Score            int
-	TotalScore       int
-	HintLimit        int
-	HintsUsed        int
-	ContainerStatus  string
-	Addresses        []string
-}
+func (b board) active() bool { return b.Options.InWindow(b.Mode) }
 
 type topic struct {
 	Tokens                                        int64
@@ -77,7 +36,6 @@ type topic struct {
 	Sessions                                      []session
 	Environment                                   *project.EnvironmentSlot
 	Checkpoint                                    project.CommandCheckpointSummary
-	Auto                                          *autoTopic
 }
 
 type session struct {
@@ -139,19 +97,6 @@ func (b *backend) exportArtifactPath(sessionID, path string) (project.ArtifactDo
 }
 
 func (b *backend) snapshot() (board, error) {
-	var encoded json.RawMessage
-	if err := b.call(service.Request{Action: "snapshot"}, &encoded); err != nil {
-		return board{}, err
-	}
-	var header struct {
-		Project project.Info `json:"project"`
-	}
-	if err := json.Unmarshal(encoded, &header); err != nil {
-		return board{}, err
-	}
-	if header.Project.Mode == "auto" {
-		return autoSnapshot(encoded)
-	}
 	var raw struct {
 		Project    project.Info
 		Options    runtime.Options
@@ -170,7 +115,7 @@ func (b *backend) snapshot() (board, error) {
 			Checkpoint       project.CommandCheckpointSummary `json:"checkpoint"`
 		}
 	}
-	if err := json.Unmarshal(encoded, &raw); err != nil {
+	if err := b.call(service.Request{Action: "snapshot"}, &raw); err != nil {
 		return board{}, err
 	}
 	info, opts, usage := raw.Project, raw.Options, raw.Usage
@@ -252,129 +197,6 @@ func (b *backend) snapshot() (board, error) {
 	}
 	view.Phase = phase.State()
 	return view, nil
-}
-
-func autoSnapshot(encoded json.RawMessage) (board, error) {
-	var raw struct {
-		Project    project.Info
-		Auto       autonomy.Status
-		Challenges []autonomy.ChallengeProgress
-		Sessions   []autonomy.SessionRecord
-	}
-	if err := json.Unmarshal(encoded, &raw); err != nil {
-		return board{}, err
-	}
-	status := raw.Auto
-	view := board{
-		Name: raw.Project.Name, Mode: raw.Project.Mode, Phase: autoPhase(status.Phase),
-		Auto: &autoBoard{
-			Provider: status.Provider, Phase: status.Phase, Error: status.LastError,
-			DeadlineMS:       status.DeadlineMS,
-			RemainingSeconds: status.RemainingSeconds,
-			Score:            status.Score, TotalScore: status.TotalPossibleScore,
-			CorrectFlags: status.CorrectFlags, TotalFlags: status.TotalFlags,
-			HintsUsed: status.HintsUsed, ActiveEnvironments: status.ActiveEnvironments,
-			RunningWorkers:  status.RunningWorkers,
-			MaxEnvironments: status.MaxEnvironments, MaxSolvers: status.MaxSolvers,
-			DefaultCompletionRule: status.DefaultCompletionRule,
-			DefaultHintLimit:      status.DefaultHintLimit,
-		},
-	}
-	convert := func(record autonomy.SessionRecord) session {
-		return session{ID: record.ID, Role: record.Role, State: autoSessionState(record.Status), Pending: record.Pending}
-	}
-	mainSessions := []session{}
-	byChallenge := map[string][]session{}
-	for _, record := range raw.Sessions {
-		if record.Role == "main" {
-			mainSessions = append(mainSessions, convert(record))
-			continue
-		}
-		byChallenge[record.ChallengeID] = append(byChallenge[record.ChallengeID], convert(record))
-	}
-	mainID := raw.Project.MainID
-	if len(raw.Sessions) > 0 && raw.Sessions[0].Role == "main" {
-		mainID = raw.Sessions[0].ID
-	}
-	view.Topics = append(view.Topics, topic{ID: mainID, Name: "Main", Sessions: mainSessions})
-	for _, challenge := range raw.Challenges {
-		accepted := max(challenge.CorrectFlagCount, challenge.AcceptedFlags)
-		complete := autoComplete(challenge, accepted)
-		taskState := "idle"
-		switch {
-		case complete:
-			taskState = "complete"
-		case challenge.ContainerStatus == "pending":
-			taskState = "environment_starting"
-		}
-		for _, solver := range byChallenge[challenge.ExternalID] {
-			if solver.State == "running" || solver.State == "queued" {
-				taskState = "running"
-				break
-			}
-		}
-		name := challenge.Name
-		if name == "" {
-			name = challenge.ExternalID
-		}
-		category := strings.TrimSpace(challenge.Difficulty)
-		if category == "" {
-			category = status.Provider
-		}
-		view.Topics = append(view.Topics, topic{
-			ID: challenge.ExternalID, Name: name, Category: category, TaskState: taskState,
-			NoReport: true, Sessions: byChallenge[challenge.ExternalID],
-			Auto: &autoTopic{
-				Completed: complete, ProviderComplete: challenge.IsCompleted,
-				CompletionRule: challenge.CompletionRule, FlagCount: challenge.FlagCount,
-				CorrectFlagCount: accepted, Score: challenge.CumulativeScore, TotalScore: challenge.TotalScore,
-				HintLimit: challenge.HintLimit, HintsUsed: challenge.HintsUsed,
-				ContainerStatus: challenge.ContainerStatus,
-				Addresses:       append([]string(nil), challenge.Addresses...),
-			},
-		})
-	}
-	return view, nil
-}
-
-func autoComplete(challenge autonomy.ChallengeProgress, accepted int) bool {
-	known := max(accepted, challenge.CorrectFlagCount)
-	switch challenge.CompletionRule {
-	case "any":
-		return known > 0 || challenge.IsCompleted
-	case "all":
-		return challenge.FlagCount > 0 && known >= challenge.FlagCount
-	default:
-		return challenge.IsCompleted
-	}
-}
-
-func autoPhase(phase string) string {
-	switch phase {
-	case "prepared":
-		return "待开始"
-	case "running":
-		return "运行中"
-	case "completed":
-		return "已完成"
-	case "deadline":
-		return "已到时"
-	case "stopped":
-		return "已停止"
-	case "failed":
-		return "失败"
-	default:
-		return phase
-	}
-}
-
-func autoSessionState(status string) string {
-	switch status {
-	case "queued", "running", "completed", "failed":
-		return status
-	default:
-		return "idle"
-	}
 }
 
 func (b *backend) history(id, profile string, board board, expanded bool, messageFold ...map[int64]bool) ([]line, turnProgress, error) {

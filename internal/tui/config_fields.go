@@ -83,8 +83,6 @@ func (p *preferences) fields(c settings.Config) []preference {
 		return providerPreferences(c, profile)
 	case searchPage:
 		return searchPreferences(c)
-	case benchmarkPage:
-		return benchmarkPreferences(c)
 	case 3:
 		srv, ok := c.Servers[profile]
 		if !ok {
@@ -129,66 +127,6 @@ func (p *preferences) fields(c settings.Config) []preference {
 		return []preference{endpoint, token, oauth, check}
 	}
 	return nil
-}
-
-func benchmarkPreferences(c settings.Config) []preference {
-	b := c.Benchmark
-	tokenState := "未设置"
-	if b.BaseURL != "" {
-		if token, err := settings.ReadBenchmarkToken(c.Root, b.BaseURL); err != nil {
-			tokenState = "请重新设置"
-		} else if token != "" {
-			tokenState = "已安全保存"
-		}
-	}
-	return []preference{
-		{label: "Provider", section: "benchmark", value: b.Provider, options: []string{settings.BenchmarkProviderTSecBench},
-			format: func(string) string { return "TSecBench REST API" },
-			set: func(c *settings.Config, v string) error {
-				c.Benchmark.Provider = v
-				return nil
-			}},
-		{label: "服务地址", section: "benchmark", value: b.BaseURL, hint: "BENCHMARK_BASE_URL；须为 HTTPS，本机测试可用 loopback HTTP",
-			set: func(c *settings.Config, v string) error {
-				c.Benchmark.BaseURL = v
-				return nil
-			}},
-		{label: "BENCHMARK_TOKEN", display: tokenState, secret: true, hint: "输入新 Token 保存到私密凭据；留空回车清除。地址变化后需重设",
-			submit: func(a *app, v string) error {
-				if err := settings.SetBenchmarkToken(c.Root, c.Benchmark.BaseURL, v); err != nil {
-					return err
-				}
-				if strings.TrimSpace(v) == "" {
-					a.note = "评测 Token 已清除"
-				} else {
-					a.note = "评测 Token 已保存到 config/private"
-				}
-				return nil
-			}},
-		{label: "截止时间", section: "benchmark", value: b.Deadline, hint: "RFC3339，例如 2026-12-31T23:59:59+08:00；留空不设本地截止",
-			set: func(c *settings.Config, v string) error {
-				c.Benchmark.Deadline = v
-				return nil
-			}},
-		integer("环境并发上限", "benchmark", b.MaxEnvironments, 1, 20, func(c *settings.Config, v int) {
-			c.Benchmark.MaxEnvironments = v
-		}),
-		integer("Solver 并发上限", "benchmark", b.MaxSolvers, 1, 20, func(c *settings.Config, v int) {
-			c.Benchmark.MaxSolvers = v
-		}),
-		{label: "默认 Flag 完成规则", section: "benchmark", value: b.DefaultCompletionRule, options: []string{"provider", "any", "all"},
-			hint: "provider=平台完成；any=任一 Accepted；all=达到 flag_count",
-			set: func(c *settings.Config, v string) error {
-				c.Benchmark.DefaultCompletionRule = v
-				return nil
-			}},
-		integer("默认 Hint 上限", "benchmark", b.DefaultHintLimit, 0, 1000, func(c *settings.Config, v int) {
-			c.Benchmark.DefaultHintLimit = v
-		}),
-		integer("快照同步间隔", "benchmark", b.PollSeconds, 2, 3600, func(c *settings.Config, v int) {
-			c.Benchmark.PollSeconds = v
-		}),
-	}
 }
 
 func rolePreferences(c settings.Config) []preference {

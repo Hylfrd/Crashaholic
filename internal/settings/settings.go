@@ -46,7 +46,6 @@ type Model struct {
 type Config struct {
 	Root      string
 	Limits    Limits
-	Benchmark BenchmarkConfig
 	Providers map[string]Provider
 	Models    map[string]Model
 	Agents    map[string]Role
@@ -97,7 +96,6 @@ func Load(root string) (Config, error) {
 		}
 	}
 	c.Limits = Limits{Parallel: MaxParallelSessions, Solvers: 4}
-	c.Benchmark = DefaultBenchmarkConfig()
 	c.Tools, err = LoadTools(dir)
 	if err != nil {
 		return c, err
@@ -118,7 +116,7 @@ func Load(root string) (Config, error) {
 		name   string
 		target any
 	}{
-		{"settings", &c.Limits}, {"benchmark", &c.Benchmark}, {"agents", &c.Agents}, {"providers", &c.Providers}, {"models", &c.Models}, {"mcp", &c.Servers}, {"search", &c.Search},
+		{"settings", &c.Limits}, {"agents", &c.Agents}, {"providers", &c.Providers}, {"models", &c.Models}, {"mcp", &c.Servers}, {"search", &c.Search},
 	}
 	for _, file := range files {
 		path := filepath.Join(dir, "config", file.name+".toml")
@@ -128,9 +126,6 @@ func Load(root string) (Config, error) {
 	}
 	if err := c.Search.Validate(); err != nil {
 		return c, fmt.Errorf("search.toml: %w", err)
-	}
-	if err := c.Benchmark.Validate(); err != nil {
-		return c, fmt.Errorf("benchmark.toml: %w", err)
 	}
 	// Brave image search was removed. Drop its orphaned credential if an older
 	// installation left one behind; no active code reads or writes this ID.

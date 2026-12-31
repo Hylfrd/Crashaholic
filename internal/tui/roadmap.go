@@ -65,43 +65,20 @@ func (a *app) roadmap(t topic, x, w int) {
 	// Stage rail. Each segment is independent: a flag can arrive before a solver stops.
 	stages := []string{"接收", "解题", "Flag", "WP"}
 	colors := []tcell.Color{green, dim, dim, dim}
-	if t.Auto != nil {
-		stages = []string{"环境", "解题", "Flag", "Hint"}
-		colors = []tcell.Color{dim, dim, dim, dim}
-		if t.Auto.ContainerStatus == "available" || t.Auto.Completed {
-			colors[0] = green
-		} else if t.Auto.ContainerStatus == "pending" {
-			colors[0] = gold
-		}
-		if len(t.Sessions) > 0 {
-			colors[1] = mint
-			for _, session := range t.Sessions {
-				if session.State == "running" {
-					colors[1] = green
-					break
-				}
-			}
-		}
-		_, colors[2] = flagState(t)
-		if t.Auto.HintsUsed > 0 {
-			colors[3] = gold
-		}
-	} else {
-		if t.TaskState == "running" {
-			colors[1] = mint
-		}
-		if t.FlagStatus == "ACCEPTED" {
-			colors[1] = green
-		} else if t.TaskState == "blocked" || t.TaskState == "waiting_verdict" || t.TaskState == "waiting_environment" ||
-			t.TaskState == "waiting_user_environment" || t.TaskState == "waiting_user" || t.TaskState == "material_pending" ||
-			t.TaskState == "environment_starting" {
-			colors[1] = gold
-		}
-		_, colors[2] = flagState(t)
-		_, colors[3] = reportState(t)
-		if t.NoReport {
-			stages = stages[:3]
-		}
+	if t.TaskState == "running" {
+		colors[1] = mint
+	}
+	if t.FlagStatus == "ACCEPTED" {
+		colors[1] = green
+	} else if t.TaskState == "blocked" || t.TaskState == "waiting_verdict" || t.TaskState == "waiting_environment" ||
+		t.TaskState == "waiting_user_environment" || t.TaskState == "waiting_user" || t.TaskState == "material_pending" ||
+		t.TaskState == "environment_starting" {
+		colors[1] = gold
+	}
+	_, colors[2] = flagState(t)
+	_, colors[3] = reportState(t)
+	if t.NoReport {
+		stages = stages[:3]
 	}
 	for i, name := range stages {
 		left, right := x+w*i/len(stages), x+w*(i+1)/len(stages)
@@ -120,28 +97,6 @@ func (a *app) roadmap(t topic, x, w int) {
 		a.tree(t, list, x, y, w, bottom, roomy)
 	}
 	a.fill(x, bottom, w, 4, panel)
-	if t.Auto != nil {
-		f, fc := flagState(t)
-		hints := fmt.Sprintf("%d", t.Auto.HintsUsed)
-		if t.Auto.HintLimit > 0 {
-			hints += fmt.Sprintf("/%d", t.Auto.HintLimit)
-		}
-		rule := t.Auto.CompletionRule
-		if rule == "" {
-			rule = "provider"
-		}
-		a.put(x+2, bottom+1, w/2-2, "Flag  "+f, fc, panel, true)
-		a.put(x+w/2, bottom+1, w/2-2,
-			fmt.Sprintf("得分 %d/%d  Hint %s", t.Auto.Score, t.Auto.TotalScore, hints), text, panel, true)
-		env := t.Auto.ContainerStatus
-		if env == "" {
-			env = "stopped"
-		}
-		a.put(x+2, bottom+2, w-4,
-			fmt.Sprintf("完成规则 %s · 环境 %s · %d 个地址", rule, env, len(t.Auto.Addresses)),
-			text, panel, false)
-		return
-	}
 	f, fc := flagState(t)
 	wp, wc := reportState(t)
 	a.put(x+2, bottom+1, w/2-2, "Flag  "+f, fc, panel, true)
@@ -162,11 +117,7 @@ func (a *app) tree(t topic, list []branch, x, y, w, bottom int, roomy bool) {
 	visible := max(1, (bottom-y)/step)
 	a.scroll = min(a.scroll, max(0, len(list)-visible))
 	if len(list) == 0 {
-		waiting := "等待分配 Triage"
-		if t.Auto != nil {
-			waiting = "等待 AutoMain 分配 Solver"
-		}
-		a.put(x, y, w, waiting, dim, ground, false)
+		a.put(x, y, w, "等待分配 Triage", dim, ground, false)
 	}
 	for j := a.scroll; j < min(len(list), a.scroll+visible); j++ {
 		n := list[j]

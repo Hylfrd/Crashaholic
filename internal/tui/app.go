@@ -22,7 +22,6 @@ type app struct {
 	revealFold                     foldNode
 	disconnected                   bool
 	panelOptions                   *projectPanel
-	autoPanel                      *autoProjectPanel
 	modelMenu                      *sessionMenu
 	tokenMenu                      *tokenDialog
 	ctx                            context.Context
@@ -107,7 +106,7 @@ func Run(ctx context.Context, cfg settings.Config) error {
 			a.refresh()
 		case entry := <-a.preview:
 			a.preview = nil
-			if a.form != "" || a.panelOptions != nil || a.autoPanel != nil || a.modelMenu != nil || entry.Position < 0 {
+			if a.form != "" || a.panelOptions != nil || a.modelMenu != nil || entry.Position < 0 {
 				continue
 			}
 			if entry.ID != a.progress.id {
@@ -142,8 +141,7 @@ func Run(ctx context.Context, cfg settings.Config) error {
 			}
 			// The terminal owns uncommitted IME text and does not send a
 			// composition-start event. Avoid moving its cursor on timer ticks.
-			if a.form != "" || a.pendingDelete != nil || a.confirmStop || a.settings || a.toolViewer != nil ||
-				(a.panelOptions != nil && a.panelOptions.editing) || (a.autoPanel != nil && a.autoPanel.editing) {
+			if a.form != "" || a.pendingDelete != nil || a.confirmStop || a.settings || a.toolViewer != nil || (a.panelOptions != nil && a.panelOptions.editing) {
 				continue
 			}
 			if a.backend == nil {
@@ -156,8 +154,7 @@ func Run(ctx context.Context, cfg settings.Config) error {
 			}
 			previous, lines, note, progress := a.board, a.lines, a.note, a.progress
 			a.refresh()
-			if note == a.note && progress == a.progress && reflect.DeepEqual(previous, a.board) && reflect.DeepEqual(lines, a.lines) &&
-				a.panelOptions == nil && a.autoPanel == nil {
+			if note == a.note && progress == a.progress && reflect.DeepEqual(previous, a.board) && reflect.DeepEqual(lines, a.lines) && a.panelOptions == nil {
 				continue
 			}
 		case ev, ok := <-events:
@@ -226,7 +223,6 @@ func (a *app) close() {
 	a.lines = nil
 	a.messageFold = nil
 	a.tokenMenu = nil
-	a.autoPanel = nil
 	a.progress = turnProgress{}
 	a.preview = nil
 	a.historyRows = markdownCache{}
@@ -234,7 +230,6 @@ func (a *app) close() {
 func (a *app) open(name string) {
 	a.backend = &backend{client: a.client(), id: name, cfg: a.cfg}
 	a.selected, a.member, a.scroll = 0, 0, 0
-	a.autoPanel = nil
 	a.board = board{}
 	a.expandMessages = false
 	a.messageFold = nil
@@ -360,8 +355,7 @@ func (a *app) menuAction(i int) {
 		a.note = ""
 		a.hits = nil
 	default:
-		p := a.projects[i-projectOffset]
-		a.open(p.ID)
+		a.open(a.projects[i-projectOffset].ID)
 	}
 }
 func (a *app) submit() {
@@ -394,7 +388,7 @@ func (a *app) submit() {
 		if err == nil {
 			a.list()
 			a.open(p.ID)
-			if a.backend != nil {
+			if a.backend != nil && p.Mode == "auto" {
 				a.openProjectPanel()
 			}
 		}
@@ -433,10 +427,6 @@ func (a *app) key(e *tcell.EventKey) {
 	}
 	if a.panelOptions != nil {
 		a.projectKey(e)
-		return
-	}
-	if a.autoPanel != nil {
-		a.autoPanelKey(e)
 		return
 	}
 	if a.modelMenu != nil {
@@ -493,12 +483,7 @@ func (a *app) key(e *tcell.EventKey) {
 		case k == tcell.KeyDelete:
 			a.askHomeDelete(a.menu - projectOffset)
 		case (r == 'p' || r == 'P') && a.menu >= projectOffset && a.menu-projectOffset < len(a.projects):
-			selected := a.projects[a.menu-projectOffset]
-			if selected.Mode == "auto" {
-				a.note = "自动项目由服务器 deadline 管理；按 Enter 打开项目设置与预览。"
-				return
-			}
-			id := selected.ID
+			id := a.projects[a.menu-projectOffset].ID
 			if err := a.client().Call(service.Request{Action: "toggle", Project: id}, nil); err != nil {
 				a.note = err.Error()
 			}
@@ -555,7 +540,7 @@ func (a *app) key(e *tcell.EventKey) {
 		a.scroll = max(0, a.scroll-max(1, a.h-12))
 	case k == tcell.KeyEnd && s.ID != "":
 		a.scroll = 0
-	case r == 'l' && s.ID != "" && a.board.Auto == nil:
+	case r == 'l' && s.ID != "":
 		a.openModels(s)
 	case r == 'k' || r == 'K':
 		a.openTokens()
@@ -571,10 +556,6 @@ func (a *app) key(e *tcell.EventKey) {
 	case (k == tcell.KeyEnter || r == 'i') && s.ID != "":
 		a.begin("chat")
 	case r == 'p' || r == 'P':
-		if a.board.Auto != nil {
-			a.note = "自动项目由服务器 deadline 管理，不能在本地暂停或开启"
-			return
-		}
 		if err := a.backend.call(service.Request{Action: "toggle"}, nil); err != nil {
 			a.note = err.Error()
 		}
@@ -584,16 +565,6 @@ func (a *app) key(e *tcell.EventKey) {
 
 func (a *app) mouse(e *tcell.EventMouse) {
 	if (a.pendingDelete != nil || a.confirmStop) && e.Buttons() != tcell.Button1 {
-		return
-	}
-	if a.autoPanel != nil && (e.Buttons() == tcell.WheelUp || e.Buttons() == tcell.WheelDown) {
-		if !a.autoPanel.editing {
-			k := tcell.KeyDown
-			if e.Buttons() == tcell.WheelUp {
-				k = tcell.KeyUp
-			}
-			a.autoPanelKey(tcell.NewEventKey(k, 0, 0))
-		}
 		return
 	}
 	if a.panelOptions != nil && (e.Buttons() == tcell.WheelUp || e.Buttons() == tcell.WheelDown) {
