@@ -39,6 +39,7 @@ type app struct {
 	preview                        chan service.HistoryEntry
 	settings, pasted, quit         bool
 	prefs                          preferences
+	toolViewer                     *toolsViewerState
 	compose                        composer
 	clip                           chan clipResult
 	action                         chan actionResult
@@ -140,7 +141,7 @@ func Run(ctx context.Context, cfg settings.Config) error {
 			}
 			// The terminal owns uncommitted IME text and does not send a
 			// composition-start event. Avoid moving its cursor on timer ticks.
-			if a.form != "" || a.pendingDelete != nil || a.confirmStop || a.settings || (a.panelOptions != nil && a.panelOptions.editing) {
+			if a.form != "" || a.pendingDelete != nil || a.confirmStop || a.settings || a.toolViewer != nil || (a.panelOptions != nil && a.panelOptions.editing) {
 				continue
 			}
 			if a.backend == nil {
@@ -347,6 +348,8 @@ func (a *app) menuAction(i int) {
 			a.cfg = cfg
 		}
 		a.settings = true
+	case homeTools:
+		a.openToolsViewer()
 	case homeStop:
 		a.confirmStop = true
 		a.note = ""
@@ -434,6 +437,10 @@ func (a *app) key(e *tcell.EventKey) {
 		a.tokenKey(e)
 		return
 	}
+	if a.toolViewer != nil {
+		a.toolViewerKey(e)
+		return
+	}
 	if !a.pasted && a.editShortcut(e) {
 		return
 	}
@@ -501,6 +508,8 @@ func (a *app) key(e *tcell.EventKey) {
 			a.menuAction(1)
 		case r == 's' || r == 'S':
 			a.menuAction(2)
+		case r == 't' || r == 'T':
+			a.menuAction(homeTools)
 		}
 		return
 	}
@@ -570,6 +579,10 @@ func (a *app) mouse(e *tcell.EventMouse) {
 	}
 	if a.settings {
 		a.configMouse(e)
+		return
+	}
+	if a.toolViewer != nil {
+		a.toolViewerMouse(e)
 		return
 	}
 	if d := a.tokenMenu; d != nil {

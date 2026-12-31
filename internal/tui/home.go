@@ -8,12 +8,23 @@ import (
 	"github.com/Hylfrd/Crashaholic/internal/service"
 )
 
-var homeActions = [...][2]string{{"M", "新建手动项目"}, {"A", "新建自动项目"}, {"S", "设置"}, {"X", "停止后台"}}
+var homeActions = [...][2]string{
+	{"M", "新建手动项目"},
+	{"A", "新建自动项目"},
+	{"S", "设置"},
+	{"T", "工具与环境"},
+	{"X", "停止后台"},
+}
 
 const projectOffset = len(homeActions)
 const homeStop = projectOffset - 1
+const homeTools = homeStop - 1
 
 func (a *app) home() {
+	if a.toolViewer != nil {
+		a.toolsViewerView()
+		return
+	}
 	if a.settings {
 		a.configView()
 		return
