@@ -10,13 +10,14 @@ import (
 	"time"
 
 	"github.com/Hylfrd/Crashaholic/agent"
-	autop "github.com/Hylfrd/Crashaholic/internal/auto"
 	"github.com/Hylfrd/Crashaholic/internal/project"
 	rt "github.com/Hylfrd/Crashaholic/internal/runtime"
 	"github.com/Hylfrd/Crashaholic/internal/settings"
 )
 
-func TestAutomaticPolicyActionsOnlyAffectAutomaticProjects(t *testing.T) {
+func TestAutomaticProjectUsesProviderEnvironment(t *testing.T) {
+	t.Setenv(benchmarkBaseEnv, "")
+	t.Setenv(benchmarkTokenEnv, "")
 	root := t.TempDir()
 	autoProject, err := project.Create(root, "automatic", "auto")
 	if err != nil {
@@ -33,21 +34,18 @@ func TestAutomaticPolicyActionsOnlyAffectAutomaticProjects(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer h.close()
-	var policy autop.Policy
-	if err := h.handleValue(Request{Project: autoProject.Info.ID, Action: "auto-policy"}, &policy); err != nil {
+	var state Status
+	if err = h.handleValue(Request{Action: "status"}, &state); err != nil {
 		t.Fatal(err)
 	}
-	if policy.MaxActiveChallenges != 5 {
-		t.Fatalf("default automatic policy = %+v", policy)
+	var autoState ProjectState
+	for _, item := range state.Projects {
+		if item.ID == autoProject.Info.ID {
+			autoState = item
+		}
 	}
-	if _, err := h.handle(Request{Project: autoProject.Info.ID, Action: "auto-configure", AutoMaxChallenges: 3}); err != nil {
-		t.Fatal(err)
-	}
-	if err := h.handleValue(Request{Project: autoProject.Info.ID, Action: "auto-policy"}, &policy); err != nil {
-		t.Fatal(err)
-	}
-	if policy.MaxActiveChallenges != 3 {
-		t.Fatalf("updated automatic policy = %+v", policy)
+	if autoState.Error == "" || !strings.Contains(autoState.Error, benchmarkBaseEnv) {
+		t.Fatalf("automatic project error = %q", autoState.Error)
 	}
 	if _, err := h.handle(Request{Project: manualProject.Info.ID, Action: "auto-policy"}); err == nil {
 		t.Fatal("manual project exposed automatic policy")

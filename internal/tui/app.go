@@ -355,7 +355,12 @@ func (a *app) menuAction(i int) {
 		a.note = ""
 		a.hits = nil
 	default:
-		a.open(a.projects[i-projectOffset].ID)
+		p := a.projects[i-projectOffset]
+		if p.Mode == "auto" {
+			a.note = automaticStatusNote(p)
+			return
+		}
+		a.open(p.ID)
 	}
 }
 func (a *app) submit() {
@@ -387,8 +392,12 @@ func (a *app) submit() {
 		err = a.client().Call(service.Request{Action: "create", Project: value, Mode: a.form}, &p)
 		if err == nil {
 			a.list()
-			a.open(p.ID)
-			if a.backend != nil && p.Mode == "auto" {
+			if p.Mode == "auto" {
+				a.note = "自动项目已创建；首页只读显示运行状态，详细状态通过 service API 查询。"
+			} else {
+				a.open(p.ID)
+			}
+			if a.backend != nil && p.Mode != "auto" {
 				a.openProjectPanel()
 			}
 		}
@@ -483,7 +492,12 @@ func (a *app) key(e *tcell.EventKey) {
 		case k == tcell.KeyDelete:
 			a.askHomeDelete(a.menu - projectOffset)
 		case (r == 'p' || r == 'P') && a.menu >= projectOffset && a.menu-projectOffset < len(a.projects):
-			id := a.projects[a.menu-projectOffset].ID
+			selected := a.projects[a.menu-projectOffset]
+			if selected.Mode == "auto" {
+				a.note = "自动项目的生命周期由 benchmark Provider 管理；TUI 不提供暂停或开启。"
+				return
+			}
+			id := selected.ID
 			if err := a.client().Call(service.Request{Action: "toggle", Project: id}, nil); err != nil {
 				a.note = err.Error()
 			}

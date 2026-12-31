@@ -65,11 +65,11 @@ func (a *app) home() {
 			switch status {
 			case "运行中":
 				color = green
-			case "已暂停":
+			case "已暂停", "已到时":
 				color = gold
-			case "不可用":
+			case "不可用", "失败":
 				color = red
-			case "待开始":
+			case "待开始", "已完成":
 				color = mint
 			case "未到赛程":
 				color = mint
@@ -96,18 +96,32 @@ func (a *app) home() {
 		}
 		row(i+projectOffset, right, top, rw, fmt.Sprintf("%02d", i+1), p.Name, mode, p.State())
 	}
+	preferReadOnly := false
 	pause := "暂停/继续"
 	if i := a.menu - projectOffset; i >= 0 && i < len(a.projects) {
 		p := a.projects[i]
 		if p.Mode == "auto" {
-			if p.Options.InWindow(p.Mode) {
-				pause = "手动关闭赛程"
-			} else {
-				pause = "手动启动赛程"
-			}
+			preferReadOnly = true
 		}
 	}
-	a.footer("↑↓ 选择  Enter 打开  P "+pause+"  Del 删除  Esc 退出界面  X 停止后台", text)
+	if preferReadOnly {
+		a.footer("↑↓ 选择  Enter 查看状态  Del 删除  Esc 退出界面  X 停止后台", text)
+	} else {
+		a.footer("↑↓ 选择  Enter 打开  P "+pause+"  Del 删除  Esc 退出界面  X 停止后台", text)
+	}
+}
+
+func automaticStatusNote(p service.ProjectState) string {
+	if p.Auto == nil {
+		if p.Error != "" {
+			return p.Error
+		}
+		return "自动项目暂无状态"
+	}
+	s := p.Auto
+	return fmt.Sprintf("自动项目状态：%s；题目 %d/%d，Flag %d/%d，分数 %d，环境 %d，Worker %d",
+		p.State(), s.CompletedChallenges, s.ChallengeCount, s.CorrectFlags, s.TotalFlags,
+		s.Score, s.ActiveEnvironments, s.RunningWorkers)
 }
 
 func (a *app) cancelStop() {

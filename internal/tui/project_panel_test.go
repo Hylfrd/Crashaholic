@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Hylfrd/Crashaholic/internal/autonomy"
 	"github.com/Hylfrd/Crashaholic/internal/project"
 	"github.com/Hylfrd/Crashaholic/internal/runtime"
 	"github.com/Hylfrd/Crashaholic/internal/service"
@@ -211,7 +212,7 @@ func TestAutomaticProjectSettingsShowTimeFormat(t *testing.T) {
 	}
 }
 
-func TestHomeAutomaticProjectUsesScheduleLabels(t *testing.T) {
+func TestHomeAutomaticProjectUsesReadOnlyStatusLabels(t *testing.T) {
 	screen := tcell.NewSimulationScreen("UTF-8")
 	if err := screen.Init(); err != nil {
 		t.Fatal(err)
@@ -219,8 +220,8 @@ func TestHomeAutomaticProjectUsesScheduleLabels(t *testing.T) {
 	defer screen.Fini()
 	screen.SetSize(120, 20)
 	a := app{screen: screen, menu: projectOffset, projects: []service.ProjectState{{
-		Info:    project.Info{Name: "auto-demo", Mode: "auto"},
-		Options: runtime.Options{Paused: true},
+		Info: project.Info{Name: "auto-demo", Mode: "auto"},
+		Auto: &autonomy.Status{Phase: "completed", ChallengeCount: 2, CompletedChallenges: 2},
 	}}}
 	a.w, a.h = screen.Size()
 	a.draw()
@@ -233,9 +234,12 @@ func TestHomeAutomaticProjectUsesScheduleLabels(t *testing.T) {
 		}
 		text.WriteByte('\n')
 	}
-	for _, want := range []string{"自动", "未到赛程", "P 手动启动赛程"} {
+	for _, want := range []string{"自动", "已完成", "Enter 查看状态"} {
 		if !strings.Contains(text.String(), want) {
 			t.Fatalf("home missing %q:\n%s", want, text.String())
 		}
+	}
+	if strings.Contains(text.String(), "P 暂停") || strings.Contains(text.String(), "手动启动赛程") {
+		t.Fatalf("automatic project exposed legacy schedule controls:\n%s", text.String())
 	}
 }

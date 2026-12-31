@@ -150,10 +150,32 @@ func Manage(ctx context.Context, root, action string, out io.Writer) error {
 }
 
 func (p ProjectState) State() string {
+	if p.Error != "" {
+		return "不可用"
+	}
+	if p.Mode == "auto" {
+		if p.Auto == nil {
+			return "不可用"
+		}
+		switch p.Auto.Phase {
+		case "prepared":
+			return "待开始"
+		case "running":
+			return "运行中"
+		case "completed":
+			return "已完成"
+		case "deadline":
+			return "已到时"
+		case "stopped":
+			return "已停止"
+		case "failed":
+			return "失败"
+		default:
+			return p.Auto.Phase
+		}
+	}
 	o := p.Options
 	switch {
-	case p.Error != "":
-		return "不可用"
 	case p.Mode == "auto" && !o.InWindow(p.Mode):
 		return "未到赛程"
 	case o.Paused:
