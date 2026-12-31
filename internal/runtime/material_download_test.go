@@ -89,3 +89,51 @@ func TestMaterialBatchPersistsAndDispatchesReadyFiles(t *testing.T) {
 		t.Fatalf("manifest=%+v err=%v", manifest, err)
 	}
 }
+
+func TestMaterialStatusExposedOnlyForActiveBatch(t *testing.T) {
+	r := retryFixture(t, func(context.Context, agent.Config, agent.LocalTurn) (string, error) {
+		return "ok", nil
+	})
+	main, err := r.P.Session(r.P.Info.MainID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exposed := func() bool {
+		for _, available := range r.mainTools(main) {
+			if available.Name() == "material_status" {
+				return true
+			}
+		}
+		return false
+	}
+	if exposed() {
+		t.Fatal("material_status exposed without any material batch")
+	}
+	now := time.Now().UnixMilli()
+	if _, err := r.P.DB.Exec(`INSERT INTO material_batches
+ (id,server,external_id,payload,status,error,created_ms,updated_ms)
+ VALUES('batch','fixture','external','{}','pending','',?,?)`, now, now); err != nil {
+		t.Fatal(err)
+	}
+	if !exposed() {
+		t.Fatal("material_status hidden for pending batch")
+	}
+	if _, err := r.P.DB.Exec("UPDATE material_batches SET status='running' WHERE id='batch'"); err != nil {
+		t.Fatal(err)
+	}
+	if !exposed() {
+		t.Fatal("material_status hidden for running batch")
+	}
+	if _, err := r.P.DB.Exec("UPDATE material_batches SET status='failed' WHERE id='batch'"); err != nil {
+		t.Fatal(err)
+	}
+	if exposed() {
+		t.Fatal("material_status remained exposed for failed batch")
+	}
+	if _, err := r.P.DB.Exec("UPDATE material_batches SET status='complete' WHERE id='batch'"); err != nil {
+		t.Fatal(err)
+	}
+	if exposed() {
+		t.Fatal("material_status remained exposed for complete batch")
+	}
+}

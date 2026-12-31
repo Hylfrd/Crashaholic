@@ -80,6 +80,11 @@ func (r *Runtime) enqueuePriority(s project.Session, msg, key string, priority i
 		return 0, nil
 	}
 	id, _ := res.LastInsertId()
+	if s.Role == "solver" {
+		if e := r.P.QueueSolverAssignment(s.ID); e != nil {
+			return id, e
+		}
+	}
 	r.mainEvent("queued", s, s.Role)
 	pulse(r.wake)
 	return id, nil

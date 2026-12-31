@@ -154,6 +154,9 @@ func (r *Runtime) execute(ctx context.Context, s project.Session, cfg agent.Conf
 	if err := r.P.FinishTurn(s, q.id, end); err != nil {
 		r.mainEvent("storage_error", s, err.Error())
 	} else {
+		if err := r.settleSolverAssignment(s, status); err != nil {
+			r.mainEvent("storage_error", s, err.Error())
+		}
 		if isHelperRole(s.Role) {
 			if err := r.finishHelperCall(q.id, status, result); err != nil {
 				r.mainEvent("storage_error", s, err.Error())

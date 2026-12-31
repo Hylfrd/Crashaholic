@@ -90,6 +90,9 @@ func (a *app) graph(t topic, list []branch, x, y, w, h int) bool {
 			a.put(cx+width-1, cy+dy, 1, "│", c, panel, false)
 		}
 		a.put(cx+2, cy+1, width-4, memberName(t, i), white, panel, true)
+		if tag, color := routeTag(t, t.Sessions[i]); tag != "" {
+			a.put(cx+2, cy+2, width-4, tag, color, panel, false)
+		}
 		a.put(cx+2, cy+3, width-4, "● "+label, c, panel, false)
 		a.put(cx, cy+4, width, "╰"+border+"╯", c, panel, false)
 		a.hits = append(a.hits, hit{cx, cy, width, 5, func() { a.choose(a.selected, i) }})

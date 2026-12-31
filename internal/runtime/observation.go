@@ -576,7 +576,7 @@ func (r *Runtime) registrationToolsForTurn(server string, index *observationInde
 	if canRegister {
 		out = append(out, tool.Build(tool.Spec{
 			Name:        "challenge_from_observation",
-			Description: "把当前项目平台已保存的原生 MCP 返回中的一道题显式登记为项目 Challenge。spec 的 from 相对 observation 的 data；附件签名或容器地址来自另一次调用时，在该 from 对象里填 observation_ref。附件 URL 会进入持久化后台流式下载/Range 续传，立即返回 downloading 与 material_batch_id，用 material_status 查看；不占用回合等待。自动项目应尽早登记已可读取的题面/附件（environment 可先省略，difficulty 可填 easy/medium/hard），容器需求由 Triage 调用 request_environment 进入宿主调度队列；只有题面本身必须启动环境才能读取时才先启动再登记。再次用同一 external_id 登记会在原件变化时生成新版本并恢复 Triage。成功后复用现有 Triage；不要用 conversation_create 转述平台题。",
+			Description: "把当前项目平台已保存的原生 MCP 返回中的一道题显式登记为项目 Challenge。spec 的 from 相对 observation 的 data；附件签名或环境地址来自另一次调用时，在该 from 对象里填 observation_ref。附件 URL 会进入持久化后台流式下载/Range 续传，立即返回 downloading 与 material_batch_id；本轮应汇报下载中并结束，不占用回合等待。自动项目应尽早登记已可读取的题面/附件（environment 可先省略，difficulty 可填 easy/medium/hard），容器需求由 Triage 调用 request_environment 进入宿主调度队列；只有题面本身必须先启动环境才能读取时才先启动再登记。再次用同一 external_id 登记时，只有不可变原件变化才生成材料新版本；environment 只更新 primary 环境槽位。成功后复用现有 Triage；不要用 conversation_create 转述平台题。",
 			Schema:      challengeRegistrationSchema(),
 			Permissions: func(context.Context, json.RawMessage, permission.Context) permission.Decision {
 				return permission.Allowed()

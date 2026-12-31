@@ -101,9 +101,12 @@ func (r *Runtime) RequestEnvironment(sessionID, reason, staticSummary, requiredA
 	if state.Verdict == "ACCEPTED" || state.Reason == "complete" || state.Reason == "stopped" || state.Paused {
 		return nil, errors.New("题目当前不可请求环境")
 	}
-	if in, e := r.P.Input(c.ID); e == nil && len(in.Environment) > 0 {
-		_ = r.markEnvironmentReady(c, in, "")
-		return map[string]any{"challenge_id": c.ID, "version": c.Version, "status": "ready"}, nil
+	if slot, e := r.P.EnvironmentSlot(c.ID, "primary"); e == nil && slot.State == "ready" {
+		if rawErr := r.markEnvironmentReady(c, project.Input{Environment: []byte(slot.Connection)}, ""); rawErr != nil {
+			return nil, rawErr
+		}
+		return map[string]any{"challenge_id": c.ID, "version": c.Version, "status": "ready",
+			"slot": slot.Slot, "slot_revision": slot.Revision}, nil
 	}
 	reason, staticSummary, requiredAccess = limitText(reason, 2000), limitText(staticSummary, 8000), limitText(requiredAccess, 2000)
 	if reason == "" {
@@ -138,7 +141,7 @@ func (r *Runtime) RequestEnvironment(sessionID, reason, staticSummary, requiredA
 		if err = r.P.Emit("challenge_environment_waiting_user", c.ID, s.ID, reason); err != nil {
 			return nil, err
 		}
-		msg := fmt.Sprintf("[容器请求 %s v%d]\n题目 %s（本地编号 %s）的成员 %s 已完成静态分析，确认必须使用容器/远端靶机。\n必须使用环境的原因：%s\n已完成静态工作：%s\n需要的访问/资源：%s\n请 Main 在手动项目中向用户说明情况并询问连接信息或启动授权。未经用户明确给出连接信息/授权，不要自行启动容器。用户提供后，调用 provide_environment(challenge_id=%q, environment=\"用户提供的连接信息\") 写回新版本；成员会话正在等待。",
+		msg := fmt.Sprintf("[容器请求 %s v%d]\n题目 %s（本地编号 %s）的成员 %s 已完成静态分析，确认必须使用容器/远端靶机。\n必须使用环境的原因：%s\n已完成静态工作：%s\n需要的访问/资源：%s\n请 Main 在手动项目中向用户说明情况并询问连接信息或启动授权。未经用户明确给出连接信息/授权，不要自行启动容器。用户提供后，调用 provide_environment(challenge_id=%q, environment=\"用户提供的连接信息\") 更新 primary 环境槽位；这不是材料换版，也不会新建 Command，原等待会话会继续。",
 			c.Name, c.Version, c.Name, c.ID, s.ID, reason, valueOrNone(staticSummary), valueOrNone(requiredAccess), c.ID)
 		if _, err = r.enqueueMainUrgent("env", msg); err != nil {
 			return nil, err
@@ -168,7 +171,7 @@ func (r *Runtime) RequestEnvironment(sessionID, reason, staticSummary, requiredA
 
 func (r *Runtime) provideEnvironmentTool() tool.CoreTool {
 	return spec("provide_environment",
-		"手动项目专属且只在真实用户直聊回合提供：用户在对话中明确给出容器地址、连接信息或启动授权后，将 env 原文写回该题并生成新版本，自动解除等待并恢复/重新派发。环境内容应是用户提供的原文/JSON；不要自行编造或替用户启动。",
+		"手动项目专属且只在真实用户直聊回合提供：用户在对话中明确给出容器地址、连接信息或启动授权后，把 env 原文写入该题的 primary 环境槽位并恢复等待会话。环境更新不会生成新的材料版本，也不会新建 Command；不要自行编造环境或替用户启动。",
 		fields("challenge_id", "environment"), func(a args) (any, error) {
 			return r.ProvideEnvironment(a["challenge_id"], a["environment"])
 		})
@@ -185,8 +188,8 @@ func (r *Runtime) ProvideEnvironment(challengeID, environmentText string) (map[s
 	if len(environmentText) > 256<<10 {
 		return nil, errors.New("environment 内容过长")
 	}
-	raw := json.RawMessage(nil)
 	trimmed := strings.TrimSpace(environmentText)
+	var raw json.RawMessage
 	if strings.HasPrefix(trimmed, "{") && json.Valid([]byte(trimmed)) {
 		raw = json.RawMessage(trimmed)
 	} else {
@@ -209,29 +212,22 @@ func (r *Runtime) ProvideEnvironment(challengeID, environmentText string) (map[s
 	if state.Verdict == "ACCEPTED" || state.Reason == "complete" || state.Reason == "stopped" {
 		return nil, errors.New("题目已结束，不能写入环境")
 	}
-	in, err := r.P.Input(c.ID)
+	slot, changed, err := r.P.SetEnvironmentSlot(c.ID, "primary", "ready", "provided", string(raw), "", "main")
 	if err != nil {
 		return nil, err
 	}
-	// Input already contains any merged local supplements. Suppress a second
-	// overlay while publishing this explicit environment revision.
-	in.Environment = raw
-	in.SupplementsApplied = true
-	updated, _, err := r.P.Import(in)
+	if err = r.markEnvironmentReady(c, project.Input{Environment: raw}, ""); err != nil {
+		return nil, err
+	}
+	resumed, err := r.resumeEnvironmentSlot(c, slot)
 	if err != nil {
 		return nil, err
 	}
-	if err = r.intake(updated); err != nil {
-		return nil, err
-	}
-	env, err := r.readEnvironment(updated.ID, updated.Version)
-	if err == nil && env.State != "ready" {
-		// Defensive: intake normally marks ready already.
-		_ = r.markEnvironmentReady(updated, project.Input{Environment: raw}, "")
-	}
+	r.signal()
 	return map[string]any{
-		"challenge_id": updated.ID, "version": updated.Version,
-		"status": "ready",
+		"challenge_id": c.ID, "version": c.Version,
+		"status": "ready", "slot": slot.Slot, "slot_revision": slot.Revision,
+		"changed": changed, "resumed_session_id": resumed,
 	}, nil
 }
 
@@ -336,7 +332,7 @@ func (r *Runtime) EnvironmentStartFailed(server, externalID, reason string) (map
 
 func (r *Runtime) environmentReadyTool(server string) tool.CoreTool {
 	return spec("environment_ready",
-		"仅在收到宿主环境调度消息后使用：若已用 challenge_from_observation 在同一 external_id 的新版本登记 environment，可确认环境就绪。材料尚未落库时返回 pending，不要伪造 ready。",
+		"仅在收到宿主环境调度消息后使用：若已用 challenge_from_observation 在同一 external_id 登记 environment，可确认 primary 环境槽位是否就绪。槽位尚未写入时返回 pending，不要伪造 ready。",
 		fields("external_id"), func(a args) (any, error) {
 			return r.EnvironmentReady(server, a["external_id"])
 		})
@@ -350,17 +346,21 @@ func (r *Runtime) EnvironmentReady(server, externalID string) (map[string]any, e
 	if err != nil {
 		return nil, errors.New("未找到该平台题目")
 	}
-	in, err := r.P.Input(c.ID)
+	slot, err := r.P.EnvironmentSlot(c.ID, "primary")
+	if errors.Is(err, sql.ErrNoRows) {
+		return map[string]any{"challenge_id": c.ID, "status": "pending", "message": "primary 环境槽位尚未写入；请先用 challenge_from_observation 登记真实返回的环境信息。"}, nil
+	}
 	if err != nil {
 		return nil, err
 	}
-	if len(in.Environment) == 0 {
-		return map[string]any{"challenge_id": c.ID, "status": "pending", "message": "当前版本尚未登记 environment；请先用 challenge_from_observation 登记真实返回的环境信息。"}, nil
+	if slot.State != "ready" {
+		return map[string]any{"challenge_id": c.ID, "status": slot.State, "slot_revision": slot.Revision}, nil
 	}
-	if err = r.markEnvironmentReady(c, in, ""); err != nil {
+	if err = r.markEnvironmentReady(c, project.Input{Environment: []byte(slot.Connection)}, ""); err != nil {
 		return nil, err
 	}
-	return map[string]any{"challenge_id": c.ID, "version": c.Version, "status": "ready"}, nil
+	return map[string]any{"challenge_id": c.ID, "version": c.Version, "status": "ready",
+		"slot": slot.Slot, "slot_revision": slot.Revision}, nil
 }
 
 // emitTx is the runtime counterpart of project.emit for the few environment

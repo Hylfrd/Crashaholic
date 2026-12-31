@@ -3,7 +3,6 @@ package runtime
 import (
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"time"
 
@@ -17,21 +16,13 @@ func (r *Runtime) mainTools(s project.Session) []tool.CoreTool {
 	if r.P.Info.Mode == "manual" {
 		out = append(out, r.listHumanRequests())
 	}
-	out = append(out, r.submitFlagTool(s))
-	out = append(out, r.messenger(s), r.receiptTool(), r.listUploadsTool(), r.materialStatusTool(),
-		spec("read_writeup", "按行读取当前有效报告，续读传 next_offset 或 next_byte_offset 对应的行或字节位置。", pageFields(fields("challenge_id"), false), func(a args) (any, error) {
-			path, e := r.P.CurrentWriteup(a["challenge_id"])
-			if e != nil || path == "" {
-				return nil, errors.New("no current writeup")
-			}
-			f, e := os.Open(path)
-			if e != nil {
-				return nil, e
-			}
-			defer f.Close()
-			return readPage(f, a, r.Config.Tools.ReadMax)
-		}),
-	)
+	out = append(out, r.messenger(s), r.receiptTool(), r.listUploadsTool())
+	if r.submitFlagAvailable() {
+		out = append(out, r.submitFlagTool(s))
+	}
+	if r.materialStatusAvailable() {
+		out = append(out, r.materialStatusTool())
+	}
 	return out
 }
 
@@ -50,7 +41,7 @@ func (r *Runtime) mainEdits(server, userText, turnKey string) []tool.CoreTool {
 	if r.P.Info.Mode == "auto" {
 		out = append(out, r.autoScheduleTool(userText, turnKey))
 	} else {
-		out = append(out, r.answerUserHelpTool(), r.dismissUserHelpTool(), r.provideEnvironmentTool())
+		out = append(out, r.recordFlagVerdictTool(userText), r.answerUserHelpTool(), r.dismissUserHelpTool(), r.provideEnvironmentTool())
 	}
 	return out
 }
@@ -217,7 +208,9 @@ func hasConfirmationWord(text, word string) bool {
 // was created. Internal reports never acquire the operator's edit tools.
 func (r *Runtime) mainTurnTools(o Options, direct bool, userText, turnKey string) []tool.CoreTool {
 	var out []tool.CoreTool
-	out = append(out, r.grantHelperCallsTool(direct, userText, turnKey))
+	if r.helperGrantAvailable() {
+		out = append(out, r.grantHelperCallsTool(direct, userText, turnKey))
+	}
 	if direct {
 		out = append(out, r.mainEdits(o.Server, userText, turnKey)...)
 	}

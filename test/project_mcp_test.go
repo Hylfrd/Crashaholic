@@ -212,9 +212,13 @@ func TestProjectMCPUsesObservedSemantics(t *testing.T) {
 			in, err := p.Input(ch.ID)
 			check(t, err)
 			if ch.Source != "fixture" || ch.ExternalID != "17" || in.Description != "solve me" || len(in.Hints) != 1 ||
-				in.Hints[0] != "try the odd path" || fileText(t, in, "hello.txt") != "hello" ||
-				!strings.Contains(string(in.Environment), "10.0.0.9") {
+				in.Hints[0] != "try the odd path" || fileText(t, in, "hello.txt") != "hello" {
 				t.Fatal("observation values were not preserved", ch, in)
+			}
+			slot, err := p.EnvironmentSlot(ch.ID, "primary")
+			check(t, err)
+			if !strings.Contains(slot.Connection, "10.0.0.9") {
+				t.Fatal("environment slot was not preserved", slot)
 			}
 			if !strings.Contains(string(in.Manifest), "\"sha256\"") {
 				t.Fatal("verified manifest missing")
@@ -248,17 +252,17 @@ func TestProjectMCPUsesObservedSemantics(t *testing.T) {
 				"from": "/lease", "observation_ref": environmentObservation.Ref,
 			}
 			resumed := call(t, main, "challenge_from_observation", map[string]any{"observation_ref": inventory.Ref, "spec": secondSpec}, false)
-			if !strings.Contains(resumed, `"state":"queued"`) {
+			if !strings.Contains(resumed, `"state":"unchanged"`) {
 				t.Fatal(resumed)
 			}
 			other, err = p.Challenge(other.ID)
 			check(t, err)
-			otherInput, err := p.Input(other.ID)
+			otherSlot, err := p.EnvironmentSlot(other.ID, "primary")
 			check(t, err)
 			var reason string
 			check(t, p.DB.QueryRow("SELECT reason FROM challenge_control WHERE challenge_id=?", other.ID).Scan(&reason))
-			if other.Version != 2 || !strings.Contains(string(otherInput.Environment), "10.0.0.9") || reason != "" {
-				t.Fatalf("re-registration did not resume: v%d env=%s reason=%q", other.Version, otherInput.Environment, reason)
+			if other.Version != 1 || !strings.Contains(otherSlot.Connection, "10.0.0.9") || reason != "" {
+				t.Fatalf("re-registration did not resume slot: v%d slot=%+v reason=%q", other.Version, otherSlot, reason)
 			}
 			notesBefore = notes.Load()
 			// Flip the durable option without cancelling this turn's context.

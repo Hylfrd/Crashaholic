@@ -484,6 +484,17 @@ func (r *Runtime) submissionBinding(server string) (submissionBinding, bool, err
 	return b, true, nil
 }
 
+// A controlled submit path can exist only after a project MCP is selected.
+// The method binding is deliberately checked at call time: Main may need to
+// discover and bind it within the same turn before invoking submit_flag.
+func (r *Runtime) submitFlagAvailable() bool {
+	if r == nil || r.P == nil || r.P.DB == nil {
+		return false
+	}
+	o, err := r.Options()
+	return err == nil && strings.TrimSpace(o.Server) != ""
+}
+
 func (r *Runtime) submitFlagTool(s project.Session) tool.CoreTool {
 	return ctxSpec("submit_flag",
 		"提交本题候选 Flag 并核验平台回执。优先传 report_flag 返回的 flag_id；解题角色也可只传 value，由宿主先登记再去重。Runtime 使用 Main 绑定的当前平台提交接口，单题只发送一次，保存完整回执并更新 ACCEPTED/REJECTED/UNKNOWN。返回 BINDING_REQUIRED、SUBMITTING、UNKNOWN、ACCEPTED 或 REJECTED 时都不要再次提交。",

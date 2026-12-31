@@ -192,6 +192,17 @@ func TestManualUserHelpWaitAnswerAndAutoRefusal(t *testing.T) {
 	c := importCollabChallenge(t, r, "OCR 题", "")
 	unpauseHeld(t, r)
 	triage := triageFor(t, r, c.ID)
+	manualHelpExposed, manualEnvironmentExposed := false, false
+	for _, available := range r.tools(triage) {
+		manualHelpExposed = manualHelpExposed || available.Name() == "request_user_help"
+		manualEnvironmentExposed = manualEnvironmentExposed || available.Name() == "request_environment"
+	}
+	if !manualHelpExposed || !manualEnvironmentExposed {
+		t.Fatalf("manual tools: help=%v environment=%v", manualHelpExposed, manualEnvironmentExposed)
+	}
+	if !strings.Contains(r.prompt(triage), "request_user_help") {
+		t.Fatal("manual prompt omitted request_user_help")
+	}
 	// Publish a real evidence artifact from the triage work directory.
 	if err := os.WriteFile(filepath.Join(triage.WorkDir, "evidence.png"), []byte("fake png evidence"), 0600); err != nil {
 		t.Fatal(err)
@@ -251,12 +262,27 @@ func TestManualUserHelpWaitAnswerAndAutoRefusal(t *testing.T) {
 	ar, _ := openCollabRuntime(t, "auto")
 	ac := importCollabChallenge(t, ar, "auto help", "")
 	at := triageFor(t, ar, ac.ID)
+	autoHelpExposed, autoEnvironmentExposed, autoHelpMentioned := false, false, false
+	for _, available := range ar.tools(at) {
+		autoHelpExposed = autoHelpExposed || available.Name() == "request_user_help"
+		autoEnvironmentExposed = autoEnvironmentExposed || available.Name() == "request_environment"
+		autoHelpMentioned = autoHelpMentioned || strings.Contains(available.Description(), "request_user_help")
+	}
+	if autoHelpExposed || autoHelpMentioned {
+		t.Fatalf("auto tools mention request_user_help: exposed=%v mentioned=%v", autoHelpExposed, autoHelpMentioned)
+	}
+	if !autoEnvironmentExposed {
+		t.Fatal("auto project removed request_environment")
+	}
+	if strings.Contains(ar.prompt(at), "request_user_help") {
+		t.Fatal("auto prompt mentioned request_user_help")
+	}
 	if _, err := ar.RequestUserHelp(at.ID, "should fail", ""); err == nil {
 		t.Fatal("automatic project accepted request_user_help")
 	}
 }
 
-func TestManualEnvironmentWaitsThenProvideCreatesReadyVersion(t *testing.T) {
+func TestManualEnvironmentWaitsThenProvideUpdatesSlotWithoutNewVersion(t *testing.T) {
 	r, _ := openCollabRuntime(t, "manual")
 	c := importCollabChallenge(t, r, "container challenge", "")
 	unpauseHeld(t, r)
@@ -276,27 +302,36 @@ func TestManualEnvironmentWaitsThenProvideCreatesReadyVersion(t *testing.T) {
 	if task := state.taskState(c.Version, team); task != "waiting_user_environment" {
 		t.Fatalf("task state=%q", task)
 	}
-	if _, err := r.ProvideEnvironment(c.ID, "10.0.0.8:31337"); err != nil {
+	provided, err := r.ProvideEnvironment(c.ID, "10.0.0.8:31337")
+	if err != nil {
 		t.Fatal(err)
 	}
 	updated, err := r.P.Challenge(c.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if updated.Version != c.Version+1 {
-		t.Fatalf("version=%d want %d", updated.Version, c.Version+1)
+	if updated.Version != c.Version {
+		t.Fatalf("environment changed source version: got %d want %d", updated.Version, c.Version)
 	}
-	env, err := r.readEnvironment(c.ID, updated.Version)
+	env, err := r.readEnvironment(c.ID, c.Version)
 	if err != nil || env.State != "ready" {
 		t.Fatalf("environment=%+v err=%v", env, err)
 	}
-	in, err := r.P.Input(c.ID)
-	if err != nil || len(in.Environment) == 0 {
-		t.Fatalf("environment was not published to source: %v", err)
+	slot, err := r.P.EnvironmentSlot(c.ID, "primary")
+	if err != nil || slot.State != "ready" || slot.Revision != 1 {
+		t.Fatalf("slot=%+v err=%v", slot, err)
 	}
 	var raw map[string]any
-	if err := json.Unmarshal(in.Environment, &raw); err != nil || raw["details"] != "10.0.0.8:31337" {
-		t.Fatalf("environment json=%s err=%v", in.Environment, err)
+	if err := json.Unmarshal([]byte(slot.Connection), &raw); err != nil || raw["details"] != "10.0.0.8:31337" {
+		t.Fatalf("environment json=%s err=%v", slot.Connection, err)
+	}
+	if provided["resumed_session_id"] != triage.ID || provided["slot_revision"] != 1 {
+		t.Fatalf("provide result=%+v", provided)
+	}
+	var resumed int
+	if err := r.P.DB.QueryRow(`SELECT count(*) FROM turns WHERE session_id=? AND request_key=?`,
+		triage.ID, "environment-ready:"+c.ID+":1:"+triage.ID).Scan(&resumed); err != nil || resumed != 1 {
+		t.Fatalf("resume turns=%d err=%v", resumed, err)
 	}
 }
 

@@ -177,6 +177,62 @@ func TestHelperQuotaLimitGrantAndReplay(t *testing.T) {
 	}
 }
 
+func TestHelperGrantToolOnlyExposedForOpenRequest(t *testing.T) {
+	r := retryFixture(t, func(_ context.Context, _ agent.Config, _ agent.LocalTurn) (string, error) {
+		return "ok", nil
+	})
+	c, triage := helperTestChallenge(t, r)
+	caller, err := r.P.NewSession(c.ID, triage.ID, "solver")
+	if err != nil {
+		t.Fatal(err)
+	}
+	exposed := func() bool {
+		for _, available := range r.mainTurnTools(Options{}, true, "同意追加两次", "user:grant") {
+			if available.Name() == "grant_helper_calls" {
+				return true
+			}
+		}
+		return false
+	}
+	if exposed() {
+		t.Fatal("grant tool exposed before any quota request")
+	}
+	for i := 0; i < helperBaseQuota("solver"); i++ {
+		got, err := r.AskHelper(caller.ID, helperGPTHelper, "question")
+		if err != nil || got["status"] != "queued" {
+			t.Fatalf("call %d: %+v err=%v", i, got, err)
+		}
+	}
+	if exposed() {
+		t.Fatal("grant tool exposed at quota without a blocked request")
+	}
+	blocked, err := r.AskHelper(caller.ID, helperGPTHelper, "needs another call")
+	if err != nil {
+		t.Fatal(err)
+	}
+	requestID, _ := blocked["request_id"].(string)
+	if blocked["status"] != "limit_reached" || requestID == "" {
+		t.Fatalf("over quota = %+v", blocked)
+	}
+	if !exposed() {
+		t.Fatal("grant tool hidden for waiting quota request")
+	}
+	first, err := r.GrantHelperCalls(requestID, 2, "request", false, "internal quota notice", "helper-limit")
+	if err != nil || first["status"] != "confirmation_required" {
+		t.Fatalf("request grant: %+v err=%v", first, err)
+	}
+	if !exposed() {
+		t.Fatal("grant tool hidden while waiting for user confirmation")
+	}
+	granted, err := r.GrantHelperCalls(requestID, 2, "user_confirmed", true, "同意追加两次", "user:grant")
+	if err != nil || granted["status"] != "granted" {
+		t.Fatalf("confirmed grant: %+v err=%v", granted, err)
+	}
+	if exposed() {
+		t.Fatal("grant tool remained exposed after request was granted")
+	}
+}
+
 func TestHelperPolicyRefusalDoesNotRetry(t *testing.T) {
 	var attempts atomic.Int32
 	r := retryFixture(t, func(_ context.Context, _ agent.Config, turn agent.LocalTurn) (string, error) {

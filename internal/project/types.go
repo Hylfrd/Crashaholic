@@ -18,11 +18,13 @@ type Info struct {
 }
 
 type Project struct {
-	Info Info
-	Dir  string
-	DB   *sql.DB
-	lock *os.File
-	mu   sync.Mutex // serialize version allocation and publication of files
+	Info      Info
+	Dir       string
+	DB        *sql.DB
+	lock      *os.File
+	mu        sync.Mutex // serialize version allocation and publication of files
+	stateOnce sync.Once
+	stateErr  error
 }
 
 type Input struct {

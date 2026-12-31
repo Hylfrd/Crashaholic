@@ -115,6 +115,32 @@ func (r *Runtime) dispatch() error {
 			}
 		}
 		if err == nil && s.ChallengeID != "" {
+			if s.Role == "solver" {
+				assignment, assignmentErr := r.P.SolverAssignmentBySession(s.ID)
+				if assignmentErr == nil {
+					exclusiveOwner, ownerErr := r.P.ActiveExclusiveAssignment(s.ChallengeID)
+					if ownerErr != nil {
+						return ownerErr
+					}
+					// Once an exclusive assignment is queued, no new parallel
+					// Solver starts. Other already-running turns finish first.
+					if exclusiveOwner != "" && exclusiveOwner != s.ID {
+						continue
+					}
+					if assignment.Mode == "exclusive" {
+						otherActive := false
+						for _, v := range r.active {
+							if v.session.ChallengeID == s.ChallengeID && v.session.Role == "solver" && v.session.ID != s.ID {
+								otherActive = true
+								break
+							}
+						}
+						if otherActive {
+							continue
+						}
+					}
+				}
+			}
 			if isHelperRole(s.Role) && !r.helperRoleEnabled(s.Role) {
 				if e := r.releaseQueuedHelperCall(q.id, "disabled", helperLabel(s.Role)+" 已关闭，本次未执行且不消耗调用次数。"); e != nil {
 					return e
@@ -176,6 +202,11 @@ func (r *Runtime) dispatch() error {
 		}
 		if !claimed {
 			continue
+		}
+		if s.Role == "solver" {
+			if err := r.P.SetSolverAssignmentState(s.ID, "running"); err != nil {
+				return err
+			}
 		}
 		if isHelperRole(s.Role) {
 			if err := r.startHelperCall(q.id); err != nil {

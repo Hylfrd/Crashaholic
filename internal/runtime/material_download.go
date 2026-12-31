@@ -423,6 +423,21 @@ func (r *Runtime) finishMaterialBatchError(batchID, message string) {
 	_ = r.P.Emit("material_failed", "", r.P.Info.MainID, message)
 }
 
+// Track only background work that still needs observation. Terminal batches
+// are announced through material_ready/material_failed and remain available
+// through project_events.
+func (r *Runtime) materialStatusAvailable() bool {
+	if r == nil || r.P == nil || r.P.DB == nil {
+		return false
+	}
+	var available int
+	if err := r.P.DB.QueryRow(`SELECT EXISTS(
+ SELECT 1 FROM material_batches WHERE status IN ('pending','running'))`).Scan(&available); err != nil {
+		return false
+	}
+	return available != 0
+}
+
 func (r *Runtime) materialStatusTool() tool.CoreTool {
 	return spec("material_status", "查看平台题附件后台下载/登记任务的进度。可在 challenge_from_observation 返回 downloading 后的后续轮查看。", []field{{name: "batch_id", optional: true}}, func(a args) (any, error) {
 		id := strings.TrimSpace(a["batch_id"])

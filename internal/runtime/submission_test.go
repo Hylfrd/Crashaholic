@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Hylfrd/Crashaholic/internal/contest"
+	"github.com/Hylfrd/Crashaholic/internal/project"
 )
 
 func TestSubmissionVerdictNeverGuessesUnboundFields(t *testing.T) {
@@ -82,4 +83,38 @@ func TestSubmissionSessionPoolDeduplicatesConcurrentOpen(t *testing.T) {
 		t.Fatal("discarded session was reused")
 	}
 	dLease.release(true)
+}
+
+func TestSubmitFlagOnlyAvailableWithSelectedProjectMCP(t *testing.T) {
+	r := retryFixture(t, nil)
+	_, triage := helperTestChallenge(t, r)
+	main, err := r.P.Session(r.P.Info.MainID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exposed := func(s project.Session) bool {
+		for _, available := range r.tools(s) {
+			if available.Name() == "submit_flag" {
+				return true
+			}
+		}
+		return false
+	}
+	if exposed(main) || exposed(triage) {
+		t.Fatal("submit_flag exposed without a selected project MCP")
+	}
+	if _, err := r.P.DB.Exec("UPDATE options SET server='fixture' WHERE id=1"); err != nil {
+		t.Fatal(err)
+	}
+	if !exposed(main) || !exposed(triage) {
+		t.Fatal("submit_flag hidden after a project MCP was selected")
+	}
+	if _, err := r.P.DB.Exec(`INSERT INTO submission_bindings
+ (server,method,flag_path,challenge_path,constants,verdict_path,accepted_values,rejected_values,updated_ms)
+ VALUES('fixture','contest_submit','/flag','/challenge','{}','','[]','[]',1)`); err != nil {
+		t.Fatal(err)
+	}
+	if !exposed(main) || !exposed(triage) {
+		t.Fatal("submit_flag hidden after submission method binding")
+	}
 }

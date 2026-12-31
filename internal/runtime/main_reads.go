@@ -22,7 +22,6 @@ func (r *Runtime) mainReads() []tool.CoreTool {
 	files := []field{{name: "challenge_id"}, choice("area", "source", "shared"), {name: "path"}}
 	return []tool.CoreTool{
 		spec("project_status", "项目开关、运行窗口、题目与队列计数。题目详情用 conversation_get。", nil, r.summary),
-		spec("project_usage", "项目或单题累计 Token。", []field{optionalID}, r.usageSummary),
 		spec("conversation_list", "分页列出本地题目、版本及判定，非远端目录。", paging(), r.listConversations),
 		spec("conversation_get", "核对单题、开关、版本、平台关联和报告状态。", fields("challenge_id"), r.conversationGet),
 		spec("session_list", "按题列出成员及运行状态。", paging(field{name: "challenge_id"}), r.sessionList),
@@ -50,18 +49,6 @@ func (r *Runtime) summary(args) (any, error) {
  count(*) FILTER(WHERE status='ACCEPTED'),count(*) FILTER(WHERE status='DELIVERED'),count(*) FILTER(WHERE status='UNKNOWN'),
  (SELECT coalesce(max(id),0) FROM events) FROM current_flags`).Scan(&total, &running, &queued, &accepted, &delivered, &unknown, &last)
 	return map[string]any{"inbox_unread": unread, "name": r.P.Info.Name, "mode": r.P.Info.Mode, "options": o, "in_window": o.InWindow(r.P.Info.Mode), "conversations": total, "running_turns": running, "queued_turns": queued, "accepted": accepted, "delivered_local": delivered, "unknown": unknown, "latest_event": last}, err
-}
-
-func (r *Runtime) usageSummary(a args) (any, error) {
-	var total, n int64
-	id := a["challenge_id"]
-	if id != "" {
-		if _, e := r.P.Challenge(id); e != nil {
-			return nil, e
-		}
-	}
-	err := r.P.DB.QueryRow(`SELECT count(*),coalesce(sum(t.total),0) FROM sessions s LEFT JOIN session_tokens t ON s.id=t.session_id WHERE ?='' OR s.challenge_id=?`, id, id).Scan(&n, &total)
-	return map[string]int64{"sessions": n, "tokens": total}, err
 }
 
 func (r *Runtime) conversationGet(a args) (any, error) {

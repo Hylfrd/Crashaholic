@@ -185,7 +185,7 @@ func (r *Runtime) ProcessEnvironments(snapshot AutoWorkSnapshot) error {
 		if err = r.P.Emit("challenge_environment_starting", q.ChallengeID, "", leaseID); err != nil {
 			return err
 		}
-		msg := fmt.Sprintf("[环境调度租约 %s]\n调度器已把环境名额分配给题目 %s（external_id=%s，本地编号 %s，v%d，难度优先级 %d）。\n请求原因：%s\n需要访问：%s\n请使用本轮真实可用的平台 MCP 工具，只为这道题启动/获取容器环境；读取实际返回，成功后按同一 external_id 用 challenge_from_observation 登记 environment（真实返回，不要转述），Runtime 会在材料版本落库后标记环境就绪。\n若平台明确显示配额仍满或环境暂时无法启动，调用 environment_start_failed(external_id=%q, reason=\"真实原因\")。不要自行换题、不要为其他题启动环境、不要重复启动同一租约。",
+		msg := fmt.Sprintf("[环境调度租约 %s]\n调度器已把环境名额分配给题目 %s（external_id=%s，本地编号 %s，v%d，难度优先级 %d）。\n请求原因：%s\n需要访问：%s\n请使用本轮真实可用的平台 MCP 工具，只为这道题启动/获取容器环境；读取实际返回，成功后按同一 external_id 用 challenge_from_observation 登记 environment（真实返回，不要转述），Runtime 只更新 primary 环境槽位，不改变材料版本。\n若平台明确显示配额仍满或环境暂时无法启动，调用 environment_start_failed(external_id=%q, reason=\"真实原因\")。不要自行换题、不要为其他题启动环境、不要重复启动同一租约。",
 			leaseID, q.Name, q.ExternalID, q.ChallengeID, q.Version, q.Priority,
 			valueOrNone(q.Reason), valueOrNone(q.Required), q.ExternalID)
 		main, serr := r.P.Session(r.P.Info.MainID)

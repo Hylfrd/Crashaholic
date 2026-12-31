@@ -314,6 +314,22 @@ func (r *Runtime) helperLimitRequest(requestID string) (id, helperRole, callerID
 	return
 }
 
+// The Main grant tool is useful only while a caller is waiting for a quota
+// decision. Once the request is granted, its persisted status removes the tool
+// from the next turn automatically. A missing table or query error fails
+// closed: without a validated request ID the tool could not grant anything.
+func (r *Runtime) helperGrantAvailable() bool {
+	if r == nil || r.P == nil || r.P.DB == nil {
+		return false
+	}
+	var available int
+	if err := r.P.DB.QueryRow(`SELECT EXISTS(
+ SELECT 1 FROM helper_limit_requests WHERE status IN ('waiting','confirming'))`).Scan(&available); err != nil {
+		return false
+	}
+	return available != 0
+}
+
 func (r *Runtime) grantHelperRequest(requestID string, extra int) (string, int64, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

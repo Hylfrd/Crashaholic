@@ -34,12 +34,15 @@ type topic struct {
 	Reviewable                                    bool
 	Unlinked                                      bool
 	Sessions                                      []session
+	Environment                                   *project.EnvironmentSlot
+	Checkpoint                                    project.CommandCheckpointSummary
 }
 
 type session struct {
 	runtime.SessionTokens
 	ID, Role, State string
 	Pending         int
+	ExecutionMode   string
 }
 
 type line struct {
@@ -105,9 +108,11 @@ func (b *backend) snapshot() (board, error) {
 			Challenge        project.Challenge
 			TaskState        string `json:"task_state"`
 			Sessions         []runtime.SessionState
-			ModelCalls       int64  `json:"model_calls"`
-			WriteupState     string `json:"writeup_state"`
-			SubmissionStatus string `json:"submission_status"`
+			ModelCalls       int64                            `json:"model_calls"`
+			WriteupState     string                           `json:"writeup_state"`
+			SubmissionStatus string                           `json:"submission_status"`
+			EnvironmentSlot  *project.EnvironmentSlot         `json:"environment_slot"`
+			Checkpoint       project.CommandCheckpointSummary `json:"checkpoint"`
 		}
 	}
 	if err := b.call(service.Request{Action: "snapshot"}, &raw); err != nil {
@@ -138,7 +143,8 @@ func (b *backend) snapshot() (board, error) {
 			if u.Active != "" {
 				u.Window = cfg.WindowK(s.Role) * 1000
 			}
-			out[i] = session{SessionTokens: u, ID: s.ID, Role: s.Role, State: s.State, Pending: s.Pending}
+			out[i] = session{SessionTokens: u, ID: s.ID, Role: s.Role, State: s.State, Pending: s.Pending,
+				ExecutionMode: s.ExecutionMode}
 		}
 		return out
 	}
@@ -183,7 +189,7 @@ func (b *backend) snapshot() (board, error) {
 			ID: c.ID, Name: c.Name, Category: c.Category, Flag: f.Value, FlagStatus: f.Status,
 			Reviewable: reviewable, Unlinked: item.SubmissionStatus == "unlinked",
 			Calls: item.ModelCalls, Writeup: item.WriteupState, TaskState: item.TaskState,
-			Sessions: team(states),
+			Sessions: team(states), Environment: item.EnvironmentSlot, Checkpoint: item.Checkpoint,
 		})
 	}
 	if view.Summary.Sessions == 0 && len(usage) > 0 {

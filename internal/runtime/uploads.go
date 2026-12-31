@@ -64,6 +64,10 @@ func (r *Runtime) runTurn(ctx context.Context, cfg agent.Config, turn agent.Loca
 		closeTools := r.attachExtensions(ctx, s, &turn, key)
 		defer closeTools()
 	}
+	if s.ChallengeID != "" {
+		turn.Tools = append(turn.Tools, r.readEnvironmentSlotTool(s))
+	}
+	turn.Tools = append(turn.Tools, r.checkpointTools(s)...)
 	// Direct URL reading is independent from search. The project switch only
 	// grants search and image-search tools.
 	turn.Tools = append(turn.Tools, r.webFetch(), r.readWebFetchTool())

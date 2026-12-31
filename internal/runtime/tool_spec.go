@@ -143,8 +143,8 @@ func ctxSpec(name, desc string, params []field, run func(context.Context, args) 
 	// Only explicitly reviewed, independent reads may share a scheduling slot.
 	var read bool
 	switch name {
-	case "web_search", "web_fetch", "image_search", "list_files", "read_file", "read_writeup", "read_attachment", "list_uploads", "material_status", "project_status", "team_status", "inbox",
-		"discover_contest", "project_events", "project_usage", "conversation_list", "conversation_get", "session_list", "session_status", "session_history", "delivery_history":
+	case "web_search", "web_fetch", "image_search", "list_files", "read_file", "read_attachment", "list_uploads", "material_status", "project_status", "team_status", "inbox",
+		"discover_contest", "project_events", "conversation_list", "conversation_get", "session_list", "session_status", "session_history", "delivery_history":
 		read = true
 	}
 	return tool.Build(tool.Spec{Name: name, Description: desc, Schema: schemaFor(params),

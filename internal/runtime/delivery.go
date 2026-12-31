@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
@@ -37,20 +38,21 @@ func (r *Runtime) Inbox(after int64) ([]project.Event, error) {
 }
 
 type SessionState struct {
-	ID           string `json:"id"`
-	Role         string `json:"role"`
-	Parent       string `json:"parent_id,omitempty"`
-	Version      int    `json:"source_version"`
-	State        string `json:"state"`
-	Result       string `json:"result,omitempty"`
-	Pending      int    `json:"pending"`
-	SolverLimit  int    `json:"solver_limit,omitempty"`
-	InitialScope string `json:"initial_scope,omitempty"`
-	CurrentScope string `json:"current_scope,omitempty"`
-	ConfirmedID  string `json:"confirmed_id,omitempty"`
-	PendingScope string `json:"pending_scope,omitempty"`
-	ProposalID   string `json:"proposal_id,omitempty"`
-	finishedMS   int64
+	ID            string `json:"id"`
+	Role          string `json:"role"`
+	Parent        string `json:"parent_id,omitempty"`
+	Version       int    `json:"source_version"`
+	State         string `json:"state"`
+	Result        string `json:"result,omitempty"`
+	Pending       int    `json:"pending"`
+	SolverLimit   int    `json:"solver_limit,omitempty"`
+	InitialScope  string `json:"initial_scope,omitempty"`
+	CurrentScope  string `json:"current_scope,omitempty"`
+	ConfirmedID   string `json:"confirmed_id,omitempty"`
+	PendingScope  string `json:"pending_scope,omitempty"`
+	ProposalID    string `json:"proposal_id,omitempty"`
+	ExecutionMode string `json:"execution_mode,omitempty"`
+	finishedMS    int64
 }
 
 // A short, explicitly shared title survives later turns. Never expose the
@@ -194,6 +196,19 @@ func (r *Runtime) conversationState(c project.Challenge, opts Options) (map[stri
 	if err != nil {
 		return nil, err
 	}
+	assignments, err := r.P.SolverAssignments(c.ID)
+	if err != nil {
+		return nil, err
+	}
+	bySession := make(map[string]project.SolverAssignment, len(assignments))
+	for _, assignment := range assignments {
+		bySession[assignment.SessionID] = assignment
+	}
+	for i := range team {
+		if assignment, ok := bySession[team[i].ID]; ok {
+			team[i].ExecutionMode = assignment.Mode
+		}
+	}
 	path, err := r.P.CurrentWriteup(c.ID)
 	if err != nil {
 		return nil, err
@@ -230,6 +245,16 @@ func (r *Runtime) conversationState(c project.Challenge, opts Options) (map[stri
 		wp = "invalidated"
 	}
 	item := map[string]any{"control": state, "task_state": state.taskState(c.Version, team), "challenge": c, "sessions": team, "writeup": path, "writeup_state": wp, "model_calls": calls}
+	if slot, slotErr := r.P.EnvironmentSlot(c.ID, "primary"); slotErr == nil {
+		item["environment_slot"] = slot
+	} else if !errors.Is(slotErr, sql.ErrNoRows) {
+		return nil, slotErr
+	}
+	checkpoint, err := r.P.CommandCheckpointSummary(c.ID)
+	if err != nil {
+		return nil, err
+	}
+	item["checkpoint"] = checkpoint
 	if env, envErr := r.readEnvironment(c.ID, c.Version); envErr == nil {
 		item["environment"] = env
 		base, _ := item["task_state"].(string)
@@ -259,6 +284,13 @@ func (r *Runtime) conversationState(c project.Challenge, opts Options) (map[stri
 }
 
 func (r *Runtime) Delegate(id, role, msg string) (project.Session, error) {
+	return r.DelegateMode(id, role, msg, "parallel")
+}
+
+// DelegateMode creates one child session. Solver assignments carry only the
+// minimal scheduling distinction: parallel shares the normal solver pool;
+// exclusive receives a challenge-wide single-writer window.
+func (r *Runtime) DelegateMode(id, role, msg, mode string) (project.Session, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	var child project.Session
@@ -271,6 +303,13 @@ func (r *Runtime) Delegate(id, role, msg string) (project.Session, error) {
 	}
 	if !(parent.Role == "triage" && (role == "command" || role == "solver") || parent.Role == "command" && role == "solver") {
 		return child, errors.New("invalid delegation")
+	}
+	mode = strings.TrimSpace(mode)
+	if mode == "" {
+		mode = "parallel"
+	}
+	if role != "solver" && mode != "parallel" {
+		return child, errors.New("only a Solver assignment can request exclusive execution")
 	}
 	state, e := r.control(parent.ChallengeID)
 	if e != nil {
@@ -305,8 +344,14 @@ func (r *Runtime) Delegate(id, role, msg string) (project.Session, error) {
 	key := "command:" + uuid.NewString()
 	if role == "solver" {
 		key = "assignment:" + child.ID
+		if _, e = r.P.CreateSolverAssignment(parent.ChallengeID, child.ID, parent.ID, parent.Version, mode); e != nil {
+			return child, e
+		}
 	}
 	_, e = r.enqueue(child, "[委派来源 "+parent.ID+"，题目 "+c.ID+"]\n"+msg, key)
+	if e != nil && role == "solver" {
+		_ = r.P.SetSolverAssignmentState(child.ID, "cancelled")
+	}
 	return child, e
 }
 

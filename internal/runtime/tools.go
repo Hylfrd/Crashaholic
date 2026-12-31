@@ -14,13 +14,17 @@ func (r *Runtime) tools(s project.Session) []tool.CoreTool {
 	if s.Role == "main" {
 		return r.mainTools(s)
 	}
+	publishDescription := "将自己的文件以不可覆盖的快照共享给同题其他会话。返回 path（共享路径）、artifact_id 和 markdown 链接文本。"
+	if r.P.Info.Mode == "manual" {
+		publishDescription = "将自己的文件以不可覆盖的快照共享给同题其他会话。返回 path（共享路径）、artifact_id（可作 request_user_help 证据或 Markdown artifact:<id> 下载链接）和 markdown 链接文本。"
+	}
 	fileArgs := []field{choice("area", "source", "work", "shared"), {name: "path"}}
 	out := []tool.CoreTool{
 		r.messenger(s),
 		spec("list_files", "按名称分页列出目录。path 相对所选 area 的根目录，根目录用 .；不要在前面再拼 area 名或 v001/ 版次目录（source 根下直接写附件名或子目录）。有后续时将 next_offset 传给 offset。", pageFields(fileArgs, true), func(a args) (any, error) { return r.file(s, a, "list") }),
 		spec("read_file", "按行读取，首行为 1。path 相对所选 area 的根目录，不要再拼 area 名或 v001/ 版次目录（例如 source 附件直接写 filename.bin）。续页传 next_offset，长行或二进制改传 next_byte_offset 给 byte_offset。二进制默认只预览，指定 base64 可按字节读取。", pageFields(fileArgs, false), func(a args) (any, error) { return r.file(s, a, "read") }),
 		spec("write_file", "保存自己工作区内的文本文件", fields("path", "text"), func(a args) (any, error) { a["area"] = "work"; return r.file(s, a, "write") }),
-		spec("publish_file", "将自己的文件以不可覆盖的快照共享给同题其他会话。返回 path（共享路径）、artifact_id（可作 request_user_help 证据或 Markdown artifact:<id> 下载链接）和 markdown 链接文本。", fields("path"), func(a args) (any, error) {
+		spec("publish_file", publishDescription, fields("path"), func(a args) (any, error) {
 			if !validPath(a["path"]) {
 				return nil, errors.New("invalid path")
 			}
@@ -43,8 +47,8 @@ func (r *Runtime) tools(s project.Session) []tool.CoreTool {
 		if s.Role == "triage" {
 			roles = append(roles, "command")
 		}
-		out = append(out, spec("delegate_agent", "委派一项工作，返回 session_id 表示已排队。每次派 solver 都新建会话，追加要求用 send_message。task 首行用「方向：简短标题」（同题可见，最多 64 字），另起行写范围、验收和交接条件。", []field{choice("role", roles...), {name: "task"}}, func(a args) (any, error) {
-			child, e := r.Delegate(s.ID, a["role"], a["task"])
+		out = append(out, spec("delegate_agent", "委派一项工作，返回 session_id 表示已排队。每次派 solver 都新建会话，追加要求用 send_message。task 首行用「方向：简短标题」（同题可见，最多 64 字），另起行写范围、验收和交接条件。execution_mode 只用于 Solver：parallel（默认）适合离线、只读和独立实现；exclusive 用于会修改共享远端、消耗一次性机会或执行最终利用的任务，由运行时在本题授予独占执行窗口。", []field{choice("role", roles...), {name: "task"}, {name: "execution_mode", choices: []string{"parallel", "exclusive"}, optional: true, description: "Solver 执行方式；省略时为 parallel。"}}, func(a args) (any, error) {
+			child, e := r.DelegateMode(s.ID, a["role"], a["task"], a["execution_mode"])
 			return map[string]string{"session_id": child.ID}, e
 		}))
 	}
@@ -52,7 +56,10 @@ func (r *Runtime) tools(s project.Session) []tool.CoreTool {
 		out = append(out, ctxSpec("confirm_assignment", "确认本会话最新改派。先核对 team_status 的 proposal_id，处理好旧任务再确认。", fields("proposal_id"), func(ctx context.Context, a args) (any, error) { return r.confirmScope(ctx, s, a) }))
 	}
 	if s.Role == "triage" || s.Role == "command" || s.Role == "solver" {
-		out = append(out, r.requestUserHelpTool(s), r.requestEnvironmentTool(s))
+		if r.P.Info.Mode == "manual" {
+			out = append(out, r.requestUserHelpTool(s))
+		}
+		out = append(out, r.requestEnvironmentTool(s))
 	}
 	if s.Role == "triage" || s.Role == "command" || s.Role == "solver" || isHelperRole(s.Role) {
 		out = append(out, spec("report_flag", "把实际发现的候选 Flag 原样登记给 Main；任何解题角色都可使用。返回 flag_id 只表示已登记，不代表平台通过。", fields("value"), func(a args) (any, error) {
@@ -62,7 +69,9 @@ func (r *Runtime) tools(s project.Session) []tool.CoreTool {
 		out = append(out, spec("wait_for_environment", "确认本题必须使用容器或远程靶机，但平台当前没有可用环境配额时调用。本题会进入“等待环境”状态并停止重复唤醒；环境可用后由 Main 或用户恢复。不要用它表示普通失败、缺少材料或已经完成的工作。", []field{{name: "reason", optional: true, description: "可核对的环境缺口或配额占用情况。"}}, func(a args) (any, error) {
 			return r.WaitForEnvironment(s.ID, a["reason"])
 		}))
-		out = append(out, r.submitFlagTool(s))
+		if r.submitFlagAvailable() {
+			out = append(out, r.submitFlagTool(s))
+		}
 	}
 	if s.Role == "writeup" {
 		out = append(out, spec("report_evidence", "读取本题本版的共享快照索引、成员已保存的结论及正式判定。不唤醒成员。", nil, func(args) (any, error) { return r.reportEvidence(s) }))

@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/gdamore/tcell/v2"
+	rw "github.com/mattn/go-runewidth"
 )
 
 // Follow recorded parent IDs instead of assuming Command always exists.
@@ -139,7 +140,13 @@ func (a *app) tree(t topic, list []branch, x, y, w, bottom int, roomy bool) {
 		a.put(x+1, y, indent, n.prefix, edge, ground, false)
 		left := x + 1 + indent
 		a.put(left, y, 2, symbol, c, ground, true)
-		a.put(left+2, y, w-indent-17, memberName(t, i), white, ground, true)
+		name := memberName(t, i)
+		if tag, color := routeTag(t, s); tag != "" {
+			a.put(left+2, y, w-indent-17, name, white, ground, true)
+			a.put(left+2+rw.StringWidth(name)+1, y, max(0, w-indent-18-rw.StringWidth(name)), tag, color, ground, false)
+		} else {
+			a.put(left+2, y, w-indent-17, name, white, ground, true)
+		}
 		a.put(x+w-13, y, 13, label, c, ground, true)
 		if step > 1 {
 			for k := 1; k < step; k++ {
