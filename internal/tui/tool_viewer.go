@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"unicode"
 
 	"github.com/Hylfrd/Crashaholic/internal/environment"
 	"github.com/Hylfrd/Crashaholic/internal/settings"
@@ -21,10 +22,17 @@ var toolsViewerTabs = []string{"工具列表", "Skills", "环境"}
 
 type toolsViewerState struct {
 	category, row int
+	detail        bool
+	detailScroll  int
 }
 
 type viewerEnvironmentRow struct {
-	label, value string
+	label, value, detail string
+}
+
+type viewerDetailLine struct {
+	text  string
+	label bool
 }
 
 func (a *app) openToolsViewer() {
@@ -52,22 +60,26 @@ func toolsViewerCount(cfg settings.Config, category int) int {
 
 func viewerEnvironmentRows(runtime *environment.Runtime) []viewerEnvironmentRow {
 	if runtime == nil {
-		return []viewerEnvironmentRow{{label: "状态", value: "未配置固定运行环境"}}
+		return []viewerEnvironmentRow{{label: "状态", value: "未配置固定运行环境", detail: "未配置固定运行环境"}}
 	}
 	sandbox := "未启用"
 	if runtime.Sandbox {
 		sandbox = "启用"
 	}
+	pathValue := "—"
+	if len(runtime.Path) > 0 {
+		pathValue = fmt.Sprintf("%d 个目录", len(runtime.Path))
+	}
 	return []viewerEnvironmentRow{
-		{label: "平台档案", value: valueOrDash(runtime.Platform)},
-		{label: "数据根目录", value: valueOrDash(runtime.DataRoot)},
-		{label: "应用根目录", value: valueOrDash(runtime.AppRoot)},
-		{label: "运行目录", value: valueOrDash(runtime.Dir)},
-		{label: "Shell", value: valueOrDash(runtime.Shell)},
-		{label: "Python", value: valueOrDash(runtime.Python)},
-		{label: "沙盒启动器", value: valueOrDash(runtime.Launcher)},
-		{label: "沙盒", value: sandbox},
-		{label: "PATH", value: valueOrDash(strings.Join(runtime.Path, " : "))},
+		{label: "平台档案", value: valueOrDash(runtime.Platform), detail: valueOrDash(runtime.Platform)},
+		{label: "数据根目录", value: valueOrDash(runtime.DataRoot), detail: valueOrDash(runtime.DataRoot)},
+		{label: "应用根目录", value: valueOrDash(runtime.AppRoot), detail: valueOrDash(runtime.AppRoot)},
+		{label: "运行目录", value: valueOrDash(runtime.Dir), detail: valueOrDash(runtime.Dir)},
+		{label: "Shell", value: valueOrDash(runtime.Shell), detail: valueOrDash(runtime.Shell)},
+		{label: "Python", value: valueOrDash(runtime.Python), detail: valueOrDash(runtime.Python)},
+		{label: "沙盒启动器", value: valueOrDash(runtime.Launcher), detail: valueOrDash(runtime.Launcher)},
+		{label: "沙盒", value: sandbox, detail: sandbox},
+		{label: "PATH", value: pathValue, detail: valueOrDash(strings.Join(runtime.Path, "\n"))},
 	}
 }
 
@@ -83,6 +95,10 @@ func (a *app) toolsViewerView() {
 	w := min(120, a.w-4)
 	x := (a.w - w) / 2
 	a.top("工具与环境", "只读")
+	if state.detail {
+		a.toolsViewerDetail(x, w)
+		return
+	}
 	for i, label := range toolsViewerTabs {
 		left, right := x+i*w/len(toolsViewerTabs), x+(i+1)*w/len(toolsViewerTabs)
 		bg, fg := panel, text
@@ -99,13 +115,34 @@ func (a *app) toolsViewerView() {
 	} else {
 		a.toolsViewerTable(x, 4, w)
 	}
-	a.footer("只读 · ←→/Tab 切页 · ↑↓/Home/End/PgUp/PgDn 浏览 · Esc 返回", text)
+	a.footer("←→ 切页   Enter 查看   Esc 返回", text)
 }
 
 func (a *app) selectToolsViewerTab(category int) {
 	state := a.toolViewer
 	state.category = (category + len(toolsViewerTabs)) % len(toolsViewerTabs)
 	state.row = 0
+	state.detail = false
+	state.detailScroll = 0
+	a.note = ""
+}
+
+func (a *app) openToolsViewerDetail() {
+	state := a.toolViewer
+	n := toolsViewerCount(a.cfg, state.category)
+	if n == 0 {
+		return
+	}
+	state.row = max(0, min(state.row, n-1))
+	state.detail = true
+	state.detailScroll = 0
+	a.note = ""
+}
+
+func (a *app) closeToolsViewerDetail() {
+	state := a.toolViewer
+	state.detail = false
+	state.detailScroll = 0
 	a.note = ""
 }
 
@@ -215,6 +252,29 @@ func (a *app) toolsViewerEnvironment(x, y, w int) {
 func (a *app) toolViewerKey(ev *tcell.EventKey) {
 	state := a.toolViewer
 	key := ev.Key()
+	if state.detail {
+		switch key {
+		case tcell.KeyEscape:
+			a.closeToolsViewerDetail()
+		case tcell.KeyCtrlC:
+			a.quit = true
+		case tcell.KeyUp:
+			state.detailScroll--
+		case tcell.KeyDown:
+			state.detailScroll++
+		case tcell.KeyHome:
+			state.detailScroll = 0
+		case tcell.KeyEnd:
+			state.detailScroll = a.toolsViewerDetailMaxScroll()
+		case tcell.KeyPgUp:
+			state.detailScroll -= max(1, a.h-8)
+		case tcell.KeyPgDn:
+			state.detailScroll += max(1, a.h-8)
+		}
+		state.detailScroll = max(0, min(state.detailScroll, a.toolsViewerDetailMaxScroll()))
+		a.note = ""
+		return
+	}
 	switch key {
 	case tcell.KeyEscape:
 		a.closeToolsViewer()
@@ -227,6 +287,9 @@ func (a *app) toolViewerKey(ev *tcell.EventKey) {
 		return
 	case tcell.KeyLeft, tcell.KeyBacktab:
 		a.selectToolsViewerTab(state.category - 1)
+		return
+	case tcell.KeyEnter:
+		a.openToolsViewerDetail()
 		return
 	}
 	n := toolsViewerCount(a.cfg, state.category)
@@ -248,6 +311,206 @@ func (a *app) toolViewerKey(ev *tcell.EventKey) {
 	}
 	state.row = max(0, min(n-1, state.row))
 	a.note = ""
+}
+
+func (a *app) toolsViewerDetailMaxScroll() int {
+	w := min(120, a.w-4)
+	lines := a.toolsViewerDetailLines(w)
+	visible := max(1, a.h-5)
+	return max(0, len(lines)-visible)
+}
+
+func (a *app) toolsViewerDetailTitle() string {
+	state := a.toolViewer
+	switch state.category {
+	case viewerSkills:
+		if state.row < 0 || state.row >= len(a.cfg.Tools.Manuals) {
+			return "Skill"
+		}
+		path := a.cfg.Tools.Manuals[state.row]
+		if guide, err := a.cfg.ReadGuide(path); err == nil {
+			return "Skill · " + guide.Name
+		}
+		return "Skill · " + filepath.Base(filepath.Dir(path))
+	case viewerEnvironment:
+		items := viewerEnvironmentRows(a.cfg.Tools.Runtime)
+		if state.row < 0 || state.row >= len(items) {
+			return "环境"
+		}
+		return "环境 · " + items[state.row].label
+	default:
+		if state.row < 0 || state.row >= len(a.cfg.Tools.List) {
+			return "工具"
+		}
+		return "工具 · " + a.cfg.Tools.List[state.row].Name
+	}
+}
+
+func (a *app) toolsViewerDetail(x, w int) {
+	state := a.toolViewer
+	lines := a.toolsViewerDetailLines(w)
+	visible := max(1, a.h-5)
+	state.detailScroll = max(0, min(state.detailScroll, max(0, len(lines)-visible)))
+	a.put(x, 2, w-24, "详情 · "+a.toolsViewerDetailTitle(), white, ground, true)
+	if len(lines) > 0 {
+		end := min(len(lines), state.detailScroll+visible)
+		a.put(x+w-21, 2, 21, fmt.Sprintf("%d–%d / %d", state.detailScroll+1, end, len(lines)), dim, ground, false)
+	}
+	a.rule(x, 3, w)
+	if len(lines) == 0 {
+		a.put(x+2, 5, w-4, "暂无详细内容", dim, ground, false)
+	} else {
+		for i := state.detailScroll; i < min(len(lines), state.detailScroll+visible); i++ {
+			line := lines[i]
+			fg, bold := text, false
+			if line.label {
+				fg, bold = mint, true
+			}
+			a.put(x+2, 4+i-state.detailScroll, w-4, line.text, fg, ground, bold)
+		}
+	}
+	a.footer("↑↓ 滚动   Esc 返回", text)
+}
+
+func (a *app) toolsViewerDetailLines(width int) []viewerDetailLine {
+	state := a.toolViewer
+	var lines []viewerDetailLine
+	switch state.category {
+	case viewerSkills:
+		if state.row < 0 || state.row >= len(a.cfg.Tools.Manuals) {
+			return nil
+		}
+		path := a.cfg.Tools.Manuals[state.row]
+		resolved := a.cfg.GuidePath(path)
+		if resolved != path {
+			lines = appendViewerDetailField(lines, "配置值", path, width)
+		}
+		lines = appendViewerDetailField(lines, "完整路径", resolved, width)
+		guide, err := a.cfg.ReadGuide(path)
+		if err != nil {
+			lines = appendViewerDetailField(lines, "读取错误", err.Error(), width)
+			break
+		}
+		lines = appendViewerDetailField(lines, "名称", guide.Name, width)
+		lines = appendViewerDetailField(lines, "描述", guide.Description, width)
+		lines = appendViewerDetailField(lines, "正文", guide.Instructions, width)
+	case viewerEnvironment:
+		items := viewerEnvironmentRows(a.cfg.Tools.Runtime)
+		if state.row < 0 || state.row >= len(items) {
+			return nil
+		}
+		item := items[state.row]
+		lines = appendViewerDetailField(lines, "设置项", item.label, width)
+		if item.label == "PATH" {
+			count := 0
+			if a.cfg.Tools.Runtime != nil {
+				count = len(a.cfg.Tools.Runtime.Path)
+			}
+			lines = appendViewerDetailField(lines, "目录数量", fmt.Sprintf("%d", count), width)
+			lines = appendViewerDetailField(lines, "完整 PATH", item.detail, width)
+		} else {
+			lines = appendViewerDetailField(lines, "当前值", item.detail, width)
+		}
+	default:
+		if state.row < 0 || state.row >= len(a.cfg.Tools.List) {
+			return nil
+		}
+		tool := a.cfg.Tools.List[state.row]
+		lines = appendViewerDetailField(lines, "类型", tool.Kind, width)
+		lines = appendViewerDetailField(lines, "名称", tool.Name, width)
+		switch tool.Kind {
+		case "CLI":
+			lines = appendViewerDetailField(lines, "命令路径", tool.Path, width)
+			if len(tool.Members) > 0 {
+				lines = appendViewerDetailField(lines, "其他入口", strings.Join(tool.Members, "\n"), width)
+			}
+		case "Python":
+			lines = appendViewerDetailField(lines, "模块", tool.Path, width)
+			if tool.Python != "" {
+				lines = appendViewerDetailField(lines, "解释器", tool.Python, width)
+			}
+		case "MCP":
+			serviceLabel := "服务程序"
+			if strings.HasPrefix(tool.Path, "http://") || strings.HasPrefix(tool.Path, "https://") {
+				serviceLabel = "服务地址"
+			}
+			lines = appendViewerDetailField(lines, serviceLabel, tool.Path, width)
+			if len(tool.Args) > 0 {
+				lines = appendViewerDetailField(lines, "启动参数", strings.Join(tool.Args, "\n"), width)
+			}
+			if len(tool.Allow) > 0 {
+				lines = appendViewerDetailField(lines, "允许的方法", strings.Join(tool.Allow, "\n"), width)
+			}
+			if tool.TokenEnv != "" {
+				lines = appendViewerDetailField(lines, "令牌变量", tool.TokenEnv, width)
+			}
+			if tool.Exposure != "" {
+				lines = appendViewerDetailField(lines, "展示方式", tool.Exposure, width)
+			}
+			if tool.Lifetime != "" {
+				lines = appendViewerDetailField(lines, "进程生命周期", tool.Lifetime, width)
+			}
+		}
+		lines = appendViewerDetailField(lines, "用途", tool.Summary, width)
+		if tool.Guide != "" {
+			lines = appendViewerDetailField(lines, "绑定 Skill", a.cfg.GuidePath(tool.Guide), width)
+			if guide, err := a.cfg.ReadGuide(tool.Guide); err == nil {
+				lines = appendViewerDetailField(lines, "Skill 名称", guide.Name, width)
+				lines = appendViewerDetailField(lines, "Skill 描述", guide.Description, width)
+				lines = appendViewerDetailField(lines, "Skill 正文", guide.Instructions, width)
+			} else {
+				lines = appendViewerDetailField(lines, "Skill 读取错误", err.Error(), width)
+			}
+		}
+	}
+	for len(lines) > 0 && strings.TrimSpace(lines[len(lines)-1].text) == "" {
+		lines = lines[:len(lines)-1]
+	}
+	return lines
+}
+
+func appendViewerDetailField(lines []viewerDetailLine, label, value string, width int) []viewerDetailLine {
+	lines = append(lines, viewerDetailLine{text: label, label: true})
+	if strings.TrimSpace(value) == "" {
+		value = "—"
+	}
+	for _, line := range wrapViewerText(value, max(1, width-6)) {
+		lines = append(lines, viewerDetailLine{text: "  " + line})
+	}
+	return append(lines, viewerDetailLine{})
+}
+
+func wrapViewerText(text string, width int) []string {
+	width = max(1, width)
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	text = strings.ReplaceAll(text, "\r", "\n")
+	text = strings.ReplaceAll(text, "\t", "    ")
+	text = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) && r != '\n' {
+			return ' '
+		}
+		return r
+	}, text)
+	var lines []string
+	for _, paragraph := range strings.Split(text, "\n") {
+		var line strings.Builder
+		used := 0
+		for _, r := range paragraph {
+			cell := rw.RuneWidth(r)
+			if cell < 0 {
+				cell = 0
+			}
+			if used > 0 && used+cell > width {
+				lines = append(lines, line.String())
+				line.Reset()
+				used = 0
+			}
+			line.WriteRune(r)
+			used += cell
+		}
+		lines = append(lines, line.String())
+	}
+	return lines
 }
 
 func (a *app) toolViewerMouse(ev *tcell.EventMouse) {
