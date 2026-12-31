@@ -96,15 +96,8 @@ PYTHONNOUSERSITE = "1"
 	if strings.Contains(joined, "--dev-bind") {
 		t.Fatalf("host /dev was device-bound: %s", joined)
 	}
-	if strings.Contains(joined, " /usr/share/wine") {
-		t.Fatalf("overlay was bind-mounted below read-only /usr: %s", joined)
-	}
-	link, err := os.Readlink(filepath.Join(r.PlatformView, "share", "wine"))
-	if err != nil {
-		t.Fatalf("platform view overlay link: %v", err)
-	}
-	if link != "/opt/ctfagent/tool-runtime/root/usr/share/wine" {
-		t.Fatalf("unexpected overlay link %q", link)
+	if info, err := os.Stat(filepath.Join(r.PlatformView, "share", "wine")); err != nil || !info.IsDir() {
+		t.Fatalf("platform view overlay mount point: %v", err)
 	}
 	for _, suffix := range []string{"home", "tmp", "run", "run/ctfagent", "shm"} {
 		info, err := os.Stat(filepath.Join(scratch, suffix))

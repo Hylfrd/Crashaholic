@@ -292,7 +292,7 @@ func allowedOverlayTarget(path string) bool {
 			return false
 		}
 	}
-	for _, root := range []string{"/etc", "/usr/include", "/usr/lib", "/usr/libexec", "/usr/share"} {
+	for _, root := range []string{"/etc", "/usr/bin", "/usr/include", "/usr/lib", "/usr/libexec", "/usr/share"} {
 		if within(root, path) {
 			return true
 		}
@@ -464,6 +464,15 @@ func (r *Runtime) prepareScratch(scope Scope) (string, error) {
 			return "", fmt.Errorf("session scratch directory %s is invalid", dir)
 		}
 	}
+	for _, dir := range []string{".X11-unix", ".ICE-unix"} {
+		x11 := filepath.Join(path, "tmp", dir)
+		if err := os.MkdirAll(x11, 0700); err != nil {
+			return "", err
+		}
+		if err := os.Chmod(x11, 0o1777); err != nil {
+			return "", err
+		}
+	}
 	return path, nil
 }
 
@@ -589,8 +598,8 @@ func (r *Runtime) Command(ctx context.Context, scope Scope, executable string, a
 	)
 	for _, overlay := range r.Overlays {
 		if strings.HasPrefix(overlay.Target, "/usr/") {
-			// The generated platform view links this path directly to the
-			// application tree, avoiding mount-point creation on read-only /usr.
+			// The generated platform view contains hard-linked application
+			// overlay trees at these canonical paths.
 			continue
 		}
 		bwrap = append(bwrap,

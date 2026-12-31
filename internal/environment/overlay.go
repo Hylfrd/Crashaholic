@@ -11,23 +11,28 @@ import (
 )
 
 // buildPlatformView creates a read-only merge view for overlay mount points.
-// bubblewrap cannot create a mount-point directory below a read-only /usr, so
-// the view contains real directories only along overlay ancestor paths. Every
-// other platform entry is a symlink to /platform/usr.
+// bubblewrap cannot create mount-point directories below a read-only /usr, so
+// the view contains real directories along overlay ancestor paths. Every other
+// platform entry is a symlink to /platform/usr. Callers bind-mount overlay
+// sources over the pre-created directories in this view.
 func buildPlatformView(dataRoot, appRoot string, overlays []Overlay) (string, error) {
 	targets := make([]string, 0, len(overlays))
 	realDirs := map[string]bool{"usr": true}
-	targetLinks := make(map[string]string)
+	targetSources := make(map[string]string)
 	for _, overlay := range overlays {
 		if !strings.HasPrefix(overlay.Target, "/usr/") {
 			continue
 		}
 		relative := strings.TrimPrefix(overlay.Target, "/")
 		source := filepath.Join(appRoot, filepath.FromSlash(overlay.Source))
-		if _, err := os.Stat(source); err != nil {
+		info, err := os.Stat(source)
+		if err != nil {
 			return "", fmt.Errorf("overlay source %s: %w", overlay.Source, err)
 		}
-		targetLinks[relative] = "/opt/ctfagent/" + overlay.Source
+		if info.IsDir() {
+			realDirs[relative] = true
+		}
+		targetSources[relative] = source
 		targets = append(targets, relative)
 		for parent := filepath.ToSlash(filepath.Dir(relative)); parent != "." && parent != "/"; parent = filepath.ToSlash(filepath.Dir(parent)) {
 			realDirs[parent] = true
@@ -55,7 +60,8 @@ func buildPlatformView(dataRoot, appRoot string, overlays []Overlay) (string, er
 
 	hash := sha256.New()
 	for _, target := range targets {
-		fmt.Fprintf(hash, "target:%s:%s\n", target, targetLinks[target])
+		info, _ := os.Stat(targetSources[target])
+		fmt.Fprintf(hash, "target:%s:%s:%d:%d\n", target, targetSources[target], info.Size(), info.ModTime().UnixNano())
 	}
 	for _, dir := range directories {
 		fmt.Fprintf(hash, "dir:%s\n", dir)
@@ -90,6 +96,11 @@ func buildPlatformView(dataRoot, appRoot string, overlays []Overlay) (string, er
 		if err := os.MkdirAll(destination, 0700); err != nil {
 			return "", err
 		}
+		if targetSources[dir] != "" {
+			// This complete directory is application-owned and materialized
+			// below. Do not seed it with entries from the platform copy.
+			continue
+		}
 		host := filepath.Join("/", filepath.FromSlash(dir))
 		entries, err := os.ReadDir(host)
 		if errors.Is(err, os.ErrNotExist) {
@@ -100,7 +111,7 @@ func buildPlatformView(dataRoot, appRoot string, overlays []Overlay) (string, er
 		}
 		for _, entry := range entries {
 			child := dir + "/" + entry.Name()
-			if realDirs[child] || targetLinks[child] != "" {
+			if realDirs[child] || targetSources[child] != "" {
 				continue
 			}
 			if err := os.Symlink("/platform/"+child, filepath.Join(destination, entry.Name())); err != nil {
@@ -108,12 +119,8 @@ func buildPlatformView(dataRoot, appRoot string, overlays []Overlay) (string, er
 			}
 		}
 	}
-	for target, linkTarget := range targetLinks {
-		path := filepath.Join(temp, filepath.FromSlash(target))
-		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-			return "", err
-		}
-		if err := os.Symlink(linkTarget, path); err != nil {
+	for target, source := range targetSources {
+		if err := materializeOverlay(source, filepath.Join(temp, filepath.FromSlash(target))); err != nil {
 			return "", err
 		}
 	}
@@ -124,4 +131,60 @@ func buildPlatformView(dataRoot, appRoot string, overlays []Overlay) (string, er
 		return "", err
 	}
 	return filepath.Join(final, "usr"), nil
+}
+
+func materializeOverlay(source, destination string) error {
+	info, err := os.Lstat(source)
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		target, err := os.Readlink(source)
+		if err != nil {
+			return err
+		}
+		if err := os.MkdirAll(filepath.Dir(destination), 0700); err != nil {
+			return err
+		}
+		return os.Symlink(target, destination)
+	}
+	if info.IsDir() {
+		if err := os.MkdirAll(destination, info.Mode().Perm()); err != nil {
+			return err
+		}
+		entries, err := os.ReadDir(source)
+		if err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			if err := materializeOverlay(filepath.Join(source, entry.Name()), filepath.Join(destination, entry.Name())); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("overlay source %s is not a regular file, directory, or symlink", source)
+	}
+	if err := os.MkdirAll(filepath.Dir(destination), 0700); err != nil {
+		return err
+	}
+	if err := os.Link(source, destination); err == nil {
+		return nil
+	}
+	file, err := os.Open(source)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	out, err := os.OpenFile(destination, os.O_CREATE|os.O_EXCL|os.O_WRONLY, info.Mode().Perm())
+	if err != nil {
+		return err
+	}
+	_, copyErr := out.ReadFrom(file)
+	closeErr := out.Close()
+	if copyErr != nil {
+		return copyErr
+	}
+	return closeErr
 }
