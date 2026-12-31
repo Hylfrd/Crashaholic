@@ -21,9 +21,14 @@ import (
 const (
 	manifestName = "runtime.toml"
 	maxManifest  = 1 << 20
-	manifestVer  = 2
+	manifestVer  = 3
 	appMount     = "/opt/ctfagent"
 )
+
+type overlayManifest struct {
+	Source string `toml:"source"`
+	Target string `toml:"target"`
+}
 
 type manifest struct {
 	Version  int               `toml:"version"`
@@ -35,6 +40,14 @@ type manifest struct {
 	Python   string            `toml:"python"`
 	Path     []string          `toml:"path"`
 	Vars     map[string]string `toml:"vars,omitempty"`
+	Overlays []overlayManifest `toml:"overlay,omitempty"`
+}
+
+// Overlay exposes one validated application directory or file at a fixed
+// read-only system path inside the sandbox.
+type Overlay struct {
+	Source string
+	Target string
 }
 
 // Runtime is the resolved environment used by shell and stdio MCP processes.
@@ -50,6 +63,7 @@ type Runtime struct {
 	Python      string
 	Path        []string
 	Vars        map[string]string
+	Overlays    []Overlay
 }
 
 // Scope identifies the project boundary and the session scratch identity.
@@ -109,6 +123,15 @@ func Load(dataRoot, configured string) (*Runtime, error) {
 		Shell: raw.Shell, Python: raw.Python,
 		Path: append([]string(nil), raw.Path...), Vars: make(map[string]string, len(raw.Vars)),
 	}
+	for _, overlay := range raw.Overlays {
+		source := strings.TrimSpace(overlay.Source)
+		target := strings.TrimSpace(overlay.Target)
+		if !filepath.IsLocal(source) || source == "." || filepath.Clean(source) != source ||
+			!filepath.IsAbs(target) || filepath.Clean(target) != target || !allowedOverlayTarget(target) {
+			return nil, fmt.Errorf("runtime overlay %q -> %q is invalid", source, target)
+		}
+		r.Overlays = append(r.Overlays, Overlay{Source: source, Target: target})
+	}
 	for key, value := range raw.Vars {
 		if !validEnvKey(key) || strings.ContainsRune(value, 0) {
 			return nil, fmt.Errorf("runtime environment variable %q is invalid", key)
@@ -139,6 +162,19 @@ func Load(dataRoot, configured string) (*Runtime, error) {
 		}
 		if info, err := os.Lstat(r.AppRoot); err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 			return nil, errors.New("sandbox application root is invalid")
+		}
+		for _, overlay := range r.Overlays {
+			host := filepath.Join(r.AppRoot, filepath.FromSlash(overlay.Source))
+			if !within(r.AppRoot, host) {
+				return nil, fmt.Errorf("runtime overlay %q escapes the application root", overlay.Source)
+			}
+			if _, err := os.Lstat(host); err != nil {
+				return nil, fmt.Errorf("runtime overlay %q: %w", overlay.Source, err)
+			}
+			real, err := filepath.EvalSymlinks(host)
+			if err != nil || !within(r.AppRoot, real) {
+				return nil, fmt.Errorf("runtime overlay %q resolves outside the application root", overlay.Source)
+			}
 		}
 		snapshot, err := detectPlatform(dataRoot, raw.Platform, r.AppRoot)
 		if err != nil {
@@ -233,6 +269,26 @@ func allowedSystemPath(path string) bool {
 	}
 	for _, root := range []string{"/usr", "/bin", "/sbin", "/lib", "/lib64"} {
 		if path == root || within(root, path) {
+			return true
+		}
+	}
+	return false
+}
+
+func allowedOverlayTarget(path string) bool {
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return false
+	}
+	for _, exact := range []string{
+		"/etc", "/usr", "/usr/bin", "/usr/sbin", "/usr/lib",
+		"/usr/lib/x86_64-linux-gnu", "/usr/libexec", "/usr/share",
+	} {
+		if path == exact {
+			return false
+		}
+	}
+	for _, root := range []string{"/etc", "/usr/lib", "/usr/libexec", "/usr/share"} {
+		if within(root, path) {
 			return true
 		}
 	}
@@ -516,6 +572,11 @@ func (r *Runtime) Command(ctx context.Context, scope Scope, executable string, a
 		"--proc", "/proc",
 		"--dev", "/dev",
 		"--ro-bind", "/sys", "/sys",
+	}
+	for _, overlay := range r.Overlays {
+		bwrap = append(bwrap,
+			"--ro-bind", filepath.Join(r.AppRoot, filepath.FromSlash(overlay.Source)), overlay.Target,
+		)
 	}
 	for _, source := range []string{"/etc/alternatives", "/etc/ssl", "/etc/ca-certificates"} {
 		bwrap = append(bwrap, "--ro-bind-try", source, source)

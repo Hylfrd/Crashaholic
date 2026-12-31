@@ -37,10 +37,13 @@ func TestLoadSandboxAndBuildArguments(t *testing.T) {
 	root := t.TempDir()
 	envDir := filepath.Join(root, "environment", "linux-amd64")
 	executable(t, filepath.Join(envDir, "app", "python", "bin", "python3"))
+	if err := os.MkdirAll(filepath.Join(envDir, "app", "tool-runtime", "root", "usr", "share", "wine"), 0700); err != nil {
+		t.Fatal(err)
+	}
 	launcher := filepath.Join(root, "bwrap")
 	executable(t, launcher)
 	writeManifest(t, envDir, `
-version = 2
+version = 3
 platform = "ubuntu-24.04-amd64"
 app = "app"
 launcher = "`+launcher+`"
@@ -48,6 +51,10 @@ sandbox = true
 shell = "/bin/bash"
 python = "/opt/ctfagent/python/bin/python3"
 path = ["/opt/ctfagent/python/bin", "/usr/bin", "/bin"]
+
+[[overlay]]
+source = "tool-runtime/root/usr/share/wine"
+target = "/usr/share/wine"
 
 [vars]
 LANG = "C.UTF-8"
@@ -72,6 +79,7 @@ PYTHONNOUSERSITE = "1"
 	for _, want := range []string{
 		"--ro-bind /usr /usr",
 		"--ro-bind " + r.AppRoot + " /opt/ctfagent",
+		"--ro-bind " + filepath.Join(r.AppRoot, "tool-runtime", "root", "usr", "share", "wine") + " /usr/share/wine",
 		"--dev /dev",
 		"--bind " + filepath.Join(scratch, "home") + " /home/ctfagent",
 		"--bind " + filepath.Join(scratch, "tmp") + " /tmp",
@@ -107,7 +115,7 @@ func TestEnvironmentDoesNotInheritHostValues(t *testing.T) {
 	root := t.TempDir()
 	envDir := filepath.Join(root, "environment", "linux-amd64")
 	writeManifest(t, envDir, `
-version = 2
+version = 3
 sandbox = false
 shell = "/bin/sh"
 python = "/bin/sh"
@@ -149,7 +157,7 @@ path = ["/bin"]
 		t.Fatal("legacy rootfs manifest accepted")
 	}
 	writeManifest(t, envDir, `
-version = 2
+version = 3
 platform = "ubuntu-24.04-amd64"
 app = "../escape"
 launcher = "/bin/true"
@@ -160,6 +168,26 @@ path = ["/bin", "/usr/bin"]
 `)
 	if _, err := Load(root, "environment/linux-amd64"); err == nil {
 		t.Fatal("escaping app root accepted")
+	}
+	if err := os.MkdirAll(filepath.Join(envDir, "app", "bad-overlay"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	writeManifest(t, envDir, `
+version = 3
+platform = "ubuntu-24.04-amd64"
+app = "app"
+launcher = "/bin/true"
+sandbox = true
+shell = "/bin/bash"
+python = "/bin/sh"
+path = ["/bin", "/usr/bin"]
+
+[[overlay]]
+source = "bad-overlay"
+target = "/usr"
+`)
+	if _, err := Load(root, "environment/linux-amd64"); err == nil {
+		t.Fatal("unsafe broad overlay accepted")
 	}
 }
 
