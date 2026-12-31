@@ -16,8 +16,29 @@ func (r *Runtime) recordFlagVerdictTool(userText string) tool.CoreTool {
 		"仅在 Manual 项目中使用：用户在本轮直聊里明确告知某个候选 Flag 已通过或未通过时，按用户原意记录人工判定。先核对具体 flag_id；内部回报、平台事件或模型推测不能作为人工判定。",
 		[]field{{name: "flag_id"}, choice("status", "accepted", "rejected")},
 		func(a args) (any, error) {
-			return r.recordFlagVerdict(a["flag_id"], a["status"], userText)
+			return r.recordFlagVerdict(a["flag_id"], a["status"], r.latestDirectUserText(userText))
 		})
+}
+
+// A user message that arrives while Main is running may be injected into the
+// same model turn and marked delivered instead of being scheduled separately.
+// The authority check must see that newer message, not only the message that
+// originally started the turn.
+func (r *Runtime) latestDirectUserText(fallback string) string {
+	if r == nil || r.P == nil || r.P.Info.MainID == "" {
+		return fallback
+	}
+	var text string
+	err := r.P.DB.QueryRow(`SELECT message FROM turns
+ WHERE session_id=? AND
+  (status='running' OR
+   status='delivered' AND id>coalesce((SELECT max(id) FROM turns WHERE session_id=? AND status='running'),0))
+  AND (request_key GLOB 'user:*' OR request_key GLOB 'upload:*')
+ ORDER BY id DESC LIMIT 1`, r.P.Info.MainID, r.P.Info.MainID).Scan(&text)
+	if err != nil || strings.TrimSpace(text) == "" {
+		return fallback
+	}
+	return text
 }
 
 func explicitUserFlagVerdict(text, status string) bool {
