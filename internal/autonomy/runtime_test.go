@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/Autumn-27/norma/tool"
+	"github.com/Hylfrd/Crashaholic/agent"
 	"github.com/Hylfrd/Crashaholic/internal/settings"
 )
 
@@ -204,6 +206,52 @@ func TestEnvironmentStartRetriesTransientProviderFailures(t *testing.T) {
 	}
 }
 
+func TestRuntimeDefaultsAndProjectConfiguration(t *testing.T) {
+	provider := &fakeProvider{challenges: []ChallengeSnapshot{
+		{ExternalID: "one", Name: "one", FlagCount: 2},
+		{ExternalID: "two", Name: "two", FlagCount: 1},
+	}}
+	runtime := openFakeRuntime(t, provider, nil, Options{
+		MaxEnvironments: 2, MaxSolvers: 3,
+		DefaultCompletionRule: "all", DefaultHintLimit: 2,
+	})
+	if _, err := runtime.syncOnce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	one, err := runtime.store.challenge("one")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if one.CompletionRule != "all" || one.HintLimit != 2 {
+		t.Fatalf("default policy not applied: %+v", one)
+	}
+	configured, err := runtime.Configure(RuntimeSettings{
+		DeadlineMS: time.Now().Add(time.Hour).UnixMilli(), MaxEnvironments: 3, MaxSolvers: 5,
+		DefaultCompletionRule: "provider", DefaultHintLimit: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if configured.MaxEnvironments != 3 || configured.MaxSolvers != 5 ||
+		configured.DefaultCompletionRule != "provider" || configured.DefaultHintLimit != 1 {
+		t.Fatalf("configured = %+v", configured)
+	}
+	two, err := runtime.store.challenge("two")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if two.CompletionRule != "provider" || two.HintLimit != 1 {
+		t.Fatalf("challenge policy was not updated: %+v", two)
+	}
+	status, err := runtime.Status()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.MaxEnvironments != 3 || status.MaxSolvers != 5 || status.DefaultHintLimit != 1 {
+		t.Fatalf("status limits = %+v", status)
+	}
+}
+
 func TestAutonomousMainAndSolverCompleteLoop(t *testing.T) {
 	provider := &fakeProvider{challenges: []ChallengeSnapshot{{
 		ExternalID: "web-one", Name: "web-one", Description: "find the flag",
@@ -299,6 +347,222 @@ func TestAutonomousMainAndSolverCompleteLoop(t *testing.T) {
 	if err = runtime.Close(); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestMainHistoryTracksInputPreviewToolsAndReply(t *testing.T) {
+	provider := &fakeProvider{}
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var calls atomic.Int32
+	runner := RunnerFunc(func(ctx context.Context, req TurnRequest) (string, error) {
+		call := calls.Add(1)
+		if call == 1 {
+			req.Emit("visible_delta", "inspecting the target")
+			req.OnTool(agent.ToolActivity{
+				CallID: "call-1", Name: "bash", Status: "running",
+				Instruction: `curl http://target`,
+			})
+			close(started)
+			select {
+			case <-ctx.Done():
+				return "", ctx.Err()
+			case <-release:
+			}
+			req.OnTool(agent.ToolActivity{
+				CallID: "call-1", Name: "bash", Status: "completed",
+				Instruction: `curl http://target`, Result: "HTTP 200",
+			})
+			return "first response", nil
+		}
+		return "operator directive queued", nil
+	})
+	runtime := openFakeRuntime(t, provider, runner, Options{})
+	if err := runtime.Start(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Main did not enter its first turn")
+	}
+	mainID := runtime.mainID()
+	preview, err := runtime.Preview(mainID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if preview.ID == 0 || preview.Tool != "bash" || !strings.Contains(preview.Text, "inspecting") {
+		t.Fatalf("running preview = %+v", preview)
+	}
+	history, err := runtime.History(mainID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(history) != 1 || history[0].Status != "running" ||
+		history[0].Source != "system" || len(history[0].Activities) != 1 ||
+		history[0].Activities[0].Status != "running" {
+		t.Fatalf("running history = %+v", history)
+	}
+	close(release)
+	waitForAutonomy(t, func() bool {
+		rows, err := runtime.History(mainID)
+		return err == nil && len(rows) == 1 && rows[0].Status == "completed"
+	})
+	history, err = runtime.History(mainID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if history[0].Result != "first response" || len(history[0].Activities) != 1 ||
+		history[0].Activities[0].Status != "completed" ||
+		history[0].Activities[0].Result != "HTTP 200" {
+		t.Fatalf("completed history = %+v", history[0])
+	}
+	if err = runtime.SendMainMessage("prioritize the medium challenge"); err != nil {
+		t.Fatal(err)
+	}
+	waitForAutonomy(t, func() bool {
+		rows, err := runtime.History(mainID)
+		return err == nil && len(rows) == 2 && rows[1].Status == "completed"
+	})
+	history, err = runtime.History(mainID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if history[1].Source != "user" || history[1].Message != "prioritize the medium challenge" {
+		t.Fatalf("operator turn = %+v", history[1])
+	}
+	sessions, err := runtime.ViewSessions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sessions) != 1 || sessions[0].Role != "main" || sessions[0].ID != mainID {
+		t.Fatalf("view sessions = %+v", sessions)
+	}
+}
+
+func TestSolverHistoryUsesIndependentSessionAndPreview(t *testing.T) {
+	provider := &fakeProvider{challenges: []ChallengeSnapshot{{
+		ExternalID: "web", Name: "web", Description: "inspect me", FlagCount: 1,
+	}}}
+	solverStarted := make(chan string, 1)
+	release := make(chan struct{})
+	runner := RunnerFunc(func(ctx context.Context, req TurnRequest) (string, error) {
+		if req.Role != "solver" {
+			return "main turn complete", nil
+		}
+		req.Emit("visible_delta", "checking headers")
+		req.OnTool(agent.ToolActivity{
+			CallID: "solver-tool", Name: "read_file", Status: "running",
+			Instruction: `{"path":"notes.txt"}`,
+		})
+		solverStarted <- req.ID
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-release:
+		}
+		req.OnTool(agent.ToolActivity{
+			CallID: "solver-tool", Name: "read_file", Status: "completed",
+			Instruction: `{"path":"notes.txt"}`, Result: "header found",
+		})
+		return "solver report", nil
+	})
+	runtime := openFakeRuntime(t, provider, runner, Options{MaxSolvers: 1})
+	if _, err := runtime.syncOnce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := runtime.Start(); err != nil {
+		t.Fatal(err)
+	}
+	session, err := runtime.DelegateSolver(t.Context(), "web", "inspect response headers")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var solverID string
+	select {
+	case solverID = <-solverStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Solver did not start")
+	}
+	if solverID != session.ID {
+		t.Fatalf("solver ID = %q, queued session = %q", solverID, session.ID)
+	}
+	preview, err := runtime.Preview(session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if preview.ID == 0 || preview.Tool != "read_file" || !strings.Contains(preview.Text, "checking headers") {
+		t.Fatalf("solver preview = %+v", preview)
+	}
+	rows, err := runtime.History(session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].Status != "running" || rows[0].Role != "solver" ||
+		rows[0].ChallengeID != "web" || len(rows[0].Activities) != 1 {
+		t.Fatalf("solver running history = %+v", rows)
+	}
+	close(release)
+	waitForAutonomy(t, func() bool {
+		rows, err := runtime.History(session.ID)
+		return err == nil && len(rows) == 1 && rows[0].Status == "completed"
+	})
+	rows, err = runtime.History(session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rows[0].Result != "solver report" || rows[0].Activities[0].Result != "header found" {
+		t.Fatalf("solver completed history = %+v", rows[0])
+	}
+	sessions, err := runtime.ViewSessions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sessions) != 2 || sessions[0].Role != "main" || sessions[1].ID != session.ID ||
+		sessions[1].Role != "solver" || sessions[1].Status != "completed" {
+		t.Fatalf("view sessions = %+v", sessions)
+	}
+}
+
+func TestQueuedAndFailedTurnsRemainInspectable(t *testing.T) {
+	provider := &fakeProvider{}
+	runner := RunnerFunc(func(context.Context, TurnRequest) (string, error) {
+		return "", errors.New("model backend unavailable")
+	})
+	runtime := openFakeRuntime(t, provider, runner, Options{})
+	turn, err := runtime.queueMainMessage("inspect the run", "system")
+	if err != nil {
+		t.Fatal(err)
+	}
+	queued, err := runtime.History(runtime.mainID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(queued) != 1 || queued[0].Status != "queued" || queued[0].ID != turn.ID {
+		t.Fatalf("queued history = %+v", queued)
+	}
+	if err = runtime.runMainTurn(turn.ID, turn.Message); err == nil {
+		t.Fatal("failing runner was reported as successful")
+	}
+	failed, err := runtime.History(runtime.mainID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(failed) != 1 || failed[0].Status != "failed" ||
+		!strings.Contains(failed[0].Error, "model backend unavailable") {
+		t.Fatalf("failed history = %+v", failed)
+	}
+}
+
+func waitForAutonomy(t *testing.T, condition func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if condition() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("timed out waiting for autonomous state")
 }
 
 func findTool(tools []tool.CoreTool, name string) tool.CoreTool {

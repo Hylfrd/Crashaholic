@@ -19,12 +19,14 @@ import (
 )
 
 type Options struct {
-	ProviderName    string
-	Deadline        time.Time
-	MaxEnvironments int
-	MaxSolvers      int
-	PollInterval    time.Duration
-	Runner          TurnRunner
+	ProviderName          string
+	Deadline              time.Time
+	MaxEnvironments       int
+	MaxSolvers            int
+	PollInterval          time.Duration
+	DefaultCompletionRule string
+	DefaultHintLimit      int
+	Runner                TurnRunner
 }
 
 type TurnRequest struct {
@@ -36,6 +38,8 @@ type TurnRequest struct {
 	WorkDir       string
 	TranscriptDir string
 	Tools         []tool.CoreTool
+	OnTool        func(agent.ToolActivity)
+	Emit          func(kind, detail string)
 }
 
 // TurnRunner is the narrow boundary shared with the low-level model/tool
@@ -64,6 +68,7 @@ func (l localTurnRunner) Run(ctx context.Context, req TurnRequest) (string, erro
 		ID: req.ID, Role: req.Role,
 		WorkDir: req.WorkDir, TranscriptDir: req.TranscriptDir,
 		Prompt: req.Prompt, Message: req.Message, Tools: req.Tools,
+		OnTool: req.OnTool, Emit: req.Emit,
 	})
 }
 
@@ -77,7 +82,7 @@ type Runtime struct {
 
 	mu         sync.RWMutex
 	providerMu sync.Mutex
-	wake       chan string
+	wake       chan int64
 	ctx        context.Context
 	cancel     context.CancelFunc
 	wg         sync.WaitGroup
@@ -86,22 +91,28 @@ type Runtime struct {
 }
 
 type Status struct {
-	Provider            string `json:"provider"`
-	Phase               string `json:"phase"`
-	StartedMS           int64  `json:"started_ms"`
-	DeadlineMS          int64  `json:"deadline_ms,omitempty"`
-	FinishedMS          int64  `json:"finished_ms,omitempty"`
-	LastSyncMS          int64  `json:"last_sync_ms,omitempty"`
-	LastError           string `json:"last_error,omitempty"`
-	ChallengeCount      int    `json:"challenge_count"`
-	CompletedChallenges int    `json:"completed_challenges"`
-	CorrectFlags        int    `json:"correct_flags"`
-	TotalFlags          int    `json:"total_flags"`
-	Score               int    `json:"score"`
-	TotalPossibleScore  int    `json:"total_possible_score"`
-	HintsUsed           int    `json:"hints_used"`
-	ActiveEnvironments  int    `json:"active_environments"`
-	RunningWorkers      int    `json:"running_workers"`
+	Provider              string `json:"provider"`
+	Phase                 string `json:"phase"`
+	StartedMS             int64  `json:"started_ms"`
+	DeadlineMS            int64  `json:"deadline_ms,omitempty"`
+	NowMS                 int64  `json:"now_ms"`
+	RemainingSeconds      int64  `json:"remaining_seconds,omitempty"`
+	FinishedMS            int64  `json:"finished_ms,omitempty"`
+	LastSyncMS            int64  `json:"last_sync_ms,omitempty"`
+	LastError             string `json:"last_error,omitempty"`
+	ChallengeCount        int    `json:"challenge_count"`
+	CompletedChallenges   int    `json:"completed_challenges"`
+	CorrectFlags          int    `json:"correct_flags"`
+	TotalFlags            int    `json:"total_flags"`
+	Score                 int    `json:"score"`
+	TotalPossibleScore    int    `json:"total_possible_score"`
+	HintsUsed             int    `json:"hints_used"`
+	ActiveEnvironments    int    `json:"active_environments"`
+	RunningWorkers        int    `json:"running_workers"`
+	MaxEnvironments       int    `json:"max_environments"`
+	MaxSolvers            int    `json:"max_solvers"`
+	DefaultCompletionRule string `json:"default_completion_rule"`
+	DefaultHintLimit      int    `json:"default_hint_limit"`
 }
 
 func Open(parent context.Context, dir string, cfg settings.Config, provider Provider, opts Options) (*Runtime, error) {
@@ -127,6 +138,15 @@ func Open(parent context.Context, dir string, cfg settings.Config, provider Prov
 	if opts.PollInterval <= 0 {
 		opts.PollInterval = 20 * time.Second
 	}
+	if opts.DefaultCompletionRule == "" {
+		opts.DefaultCompletionRule = "provider"
+	}
+	if !validCompletionRule(opts.DefaultCompletionRule) {
+		return nil, errors.New("default completion rule must be provider, any, or all")
+	}
+	if opts.DefaultHintLimit < 0 {
+		return nil, errors.New("default hint limit must not be negative")
+	}
 	st, err := openStore(dir)
 	if err != nil {
 		return nil, err
@@ -135,13 +155,25 @@ func Open(parent context.Context, dir string, cfg settings.Config, provider Prov
 		st.close()
 		return nil, err
 	}
+	saved, err := st.initSettings(storedSettings{
+		MaxEnvironments: opts.MaxEnvironments, MaxSolvers: opts.MaxSolvers,
+		DefaultCompletionRule: opts.DefaultCompletionRule, DefaultHintLimit: opts.DefaultHintLimit,
+	})
+	if err != nil {
+		st.close()
+		return nil, err
+	}
+	opts.MaxEnvironments = saved.MaxEnvironments
+	opts.MaxSolvers = saved.MaxSolvers
+	opts.DefaultCompletionRule = saved.DefaultCompletionRule
+	opts.DefaultHintLimit = saved.DefaultHintLimit
 	ctx, cancel := context.WithCancel(parent)
 	runner := opts.Runner
 	if runner == nil {
 		runner = localTurnRunner{settings: cfg}
 	}
 	r := &Runtime{dir: dir, store: st, provider: provider, cfg: cfg, opts: opts,
-		runner: runner, wake: make(chan string, 32), ctx: ctx, cancel: cancel}
+		runner: runner, wake: make(chan int64, 256), ctx: ctx, cancel: cancel}
 	return r, nil
 }
 
@@ -163,7 +195,12 @@ func (r *Runtime) Start() error {
 	_, _ = r.store.recordEvent("run_started", "", "", "autonomous run started")
 	r.wg.Add(1)
 	go r.loop()
-	r.notify("Autonomous run started. Reconcile the benchmark state and act without waiting for user input.")
+	if queued, err := r.store.queuedTurnIDs("main"); err == nil {
+		for _, id := range queued {
+			r.signalTurn(id)
+		}
+	}
+	_, _ = r.queueMainMessage("Autonomous run started. Reconcile the benchmark state and act without waiting for user input.", "system")
 	return nil
 }
 
@@ -201,7 +238,12 @@ func (r *Runtime) loop() {
 		select {
 		case <-r.ctx.Done():
 			return
-		case message := <-r.wake:
+		case turnID := <-r.wake:
+			turn, err := r.store.turn(turnID)
+			if err != nil || turn.Status != "queued" {
+				continue
+			}
+			message := turn.Message
 			if changed, err := r.syncOnce(r.ctx); err == nil && changed {
 				message += "\nProvider snapshot changed before this turn."
 			}
@@ -209,7 +251,7 @@ func (r *Runtime) loop() {
 				r.terminate("deadline", "benchmark deadline reached", false)
 				return
 			}
-			if err := r.runMain(message); err != nil {
+			if err := r.runMainTurn(turnID, message); err != nil {
 				lastMainError = time.Now()
 				_ = r.store.setPhase("running", err.Error(), false)
 				_, _ = r.store.recordEvent("main_failed", "", r.mainID(), err.Error())
@@ -236,6 +278,11 @@ func (r *Runtime) loop() {
 				lastMainError = time.Time{}
 				r.enqueue("[periodic autonomous review]\n" + r.stateDigest())
 			}
+			if queued, queueErr := r.store.queuedTurnIDs("main"); queueErr == nil {
+				for _, id := range queued {
+					r.signalTurn(id)
+				}
+			}
 		}
 	}
 }
@@ -245,14 +292,25 @@ func (r *Runtime) terminate(phase, detail string, success bool) {
 	_, _ = r.store.recordEvent("run_finished", "", "", phase)
 }
 
-func (r *Runtime) notify(message string) {
+func (r *Runtime) signalTurn(id int64) {
 	select {
-	case r.wake <- message:
+	case r.wake <- id:
 	default:
 	}
 }
 
-func (r *Runtime) enqueue(message string) { r.notify(message) }
+func (r *Runtime) queueMainMessage(message, source string) (TurnView, error) {
+	turn, err := r.store.queueTurn(r.mainID(), "main", "", source, message)
+	if err != nil {
+		return TurnView{}, err
+	}
+	r.signalTurn(turn.ID)
+	return turn, nil
+}
+
+func (r *Runtime) enqueue(message string) {
+	_, _ = r.queueMainMessage(message, "system")
+}
 
 func (r *Runtime) deadlinePassed() bool {
 	_, _, _, deadline, _, _, _, err := r.store.runMeta()
@@ -332,8 +390,9 @@ func (r *Runtime) updateSnapshot(snapshot RunSnapshot) (bool, error) {
 			changed = true
 		}
 		_, err = tx.Exec(`INSERT INTO auto_challenges(external_id,name,description,difficulty,level,
- total_score,cumulative_score,flag_count,correct_flag_count,is_completed,container_status,addresses,created_ms,updated_ms)
- VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+ total_score,cumulative_score,flag_count,correct_flag_count,is_completed,container_status,addresses,
+ completion_rule,hint_limit,created_ms,updated_ms)
+ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
  ON CONFLICT(external_id) DO UPDATE SET name=excluded.name,description=excluded.description,
  difficulty=excluded.difficulty,level=excluded.level,total_score=excluded.total_score,
  cumulative_score=excluded.cumulative_score,flag_count=excluded.flag_count,
@@ -341,7 +400,7 @@ func (r *Runtime) updateSnapshot(snapshot RunSnapshot) (bool, error) {
  container_status=excluded.container_status,addresses=excluded.addresses,updated_ms=excluded.updated_ms`,
 			in.ExternalID, in.Name, in.Description, in.Difficulty, in.Level, in.TotalScore,
 			in.CumulativeScore, in.FlagCount, in.CorrectFlagCount, boolInt(in.IsCompleted),
-			in.ContainerStatus, addresses, now, now)
+			in.ContainerStatus, addresses, r.opts.DefaultCompletionRule, r.opts.DefaultHintLimit, now, now)
 		if err != nil {
 			return false, err
 		}
@@ -434,7 +493,13 @@ func (r *Runtime) Status() (Status, error) {
 		return Status{}, err
 	}
 	status := Status{Provider: provider, Phase: phase, StartedMS: started, DeadlineMS: deadline,
-		FinishedMS: finished, LastSyncMS: lastSync, LastError: lastError}
+		NowMS: time.Now().UnixMilli(), FinishedMS: finished, LastSyncMS: lastSync, LastError: lastError}
+	if deadline > 0 {
+		remaining := deadline - status.NowMS
+		if remaining > 0 {
+			status.RemainingSeconds = (remaining + 999) / 1000
+		}
+	}
 	for _, c := range challenges {
 		status.ChallengeCount++
 		if r.effectiveComplete(c) {
@@ -449,7 +514,71 @@ func (r *Runtime) Status() (Status, error) {
 	active, _ := r.store.activeEnvironments()
 	status.ActiveEnvironments = len(active)
 	status.RunningWorkers, _ = r.store.runningSessions()
+	r.mu.RLock()
+	status.MaxEnvironments = r.opts.MaxEnvironments
+	status.MaxSolvers = r.opts.MaxSolvers
+	status.DefaultCompletionRule = r.opts.DefaultCompletionRule
+	status.DefaultHintLimit = r.opts.DefaultHintLimit
+	r.mu.RUnlock()
 	return status, nil
+}
+
+type RuntimeSettings struct {
+	DeadlineMS            int64  `json:"deadline_ms,omitempty"`
+	MaxEnvironments       int    `json:"max_environments"`
+	MaxSolvers            int    `json:"max_solvers"`
+	DefaultCompletionRule string `json:"default_completion_rule"`
+	DefaultHintLimit      int    `json:"default_hint_limit"`
+}
+
+func (r *Runtime) Settings() (RuntimeSettings, error) {
+	saved, err := r.store.settings()
+	if err != nil {
+		return RuntimeSettings{}, err
+	}
+	_, _, _, deadline, _, _, _, err := r.store.runMeta()
+	if err != nil {
+		return RuntimeSettings{}, err
+	}
+	return RuntimeSettings{
+		DeadlineMS: deadline, MaxEnvironments: saved.MaxEnvironments, MaxSolvers: saved.MaxSolvers,
+		DefaultCompletionRule: saved.DefaultCompletionRule, DefaultHintLimit: saved.DefaultHintLimit,
+	}, nil
+}
+
+func (r *Runtime) Configure(settings RuntimeSettings) (RuntimeSettings, error) {
+	if settings.MaxEnvironments < 1 || settings.MaxEnvironments > 100 {
+		return RuntimeSettings{}, errors.New("max environments must be between 1 and 100")
+	}
+	if settings.MaxSolvers < 1 || settings.MaxSolvers > 100 {
+		return RuntimeSettings{}, errors.New("max solvers must be between 1 and 100")
+	}
+	if !validCompletionRule(settings.DefaultCompletionRule) {
+		return RuntimeSettings{}, errors.New("completion rule must be provider, any, or all")
+	}
+	if settings.DefaultHintLimit < 0 || settings.DefaultHintLimit > 10000 {
+		return RuntimeSettings{}, errors.New("default hint limit is out of range")
+	}
+	if settings.DeadlineMS < 0 {
+		return RuntimeSettings{}, errors.New("deadline must not be negative")
+	}
+	saved := storedSettings{
+		MaxEnvironments: settings.MaxEnvironments, MaxSolvers: settings.MaxSolvers,
+		DefaultCompletionRule: settings.DefaultCompletionRule, DefaultHintLimit: settings.DefaultHintLimit,
+	}
+	if err := r.store.saveSettings(saved, settings.DeadlineMS, true); err != nil {
+		return RuntimeSettings{}, err
+	}
+	r.mu.Lock()
+	r.opts.MaxEnvironments = saved.MaxEnvironments
+	r.opts.MaxSolvers = saved.MaxSolvers
+	r.opts.DefaultCompletionRule = saved.DefaultCompletionRule
+	r.opts.DefaultHintLimit = saved.DefaultHintLimit
+	r.mu.Unlock()
+	_, _ = r.store.recordEvent("runtime_configured", "", r.mainID(),
+		fmt.Sprintf("max_env=%d max_solvers=%d rule=%s hint_limit=%d",
+			saved.MaxEnvironments, saved.MaxSolvers, saved.DefaultCompletionRule, saved.DefaultHintLimit))
+	return r.Settings()
 }
 
 func (r *Runtime) Challenges() ([]ChallengeProgress, error) {
@@ -462,6 +591,40 @@ func (r *Runtime) Events(after int64) ([]Event, error) { return r.store.events(a
 
 func (r *Runtime) Cursor() (int64, error) { return r.store.cursor() }
 
+// ViewSessions returns the AutoMain identity plus every concrete Solver
+// session. Main is durable even before its first queued turn is created.
+func (r *Runtime) ViewSessions() ([]SessionRecord, error) {
+	main, err := r.store.mainRecord(r.mainID())
+	if err != nil {
+		return nil, err
+	}
+	solvers, err := r.store.sessions()
+	if err != nil {
+		return nil, err
+	}
+	for i := range solvers {
+		_ = r.store.db.QueryRow(`SELECT count(*) FROM auto_turns WHERE session_id=? AND status='queued'`, solvers[i].ID).
+			Scan(&solvers[i].Pending)
+	}
+	return append([]SessionRecord{main}, solvers...), nil
+}
+
+// History returns durable Main or Solver turns with their tool activities in
+// chronological order.
+func (r *Runtime) History(sessionID string) ([]TurnView, error) {
+	return r.store.history(strings.TrimSpace(sessionID), 200)
+}
+
+// Preview returns the currently running turn for one Main or Solver session.
+// A zero ID means that session has no running turn.
+func (r *Runtime) Preview(sessionID string) (TurnPreview, error) {
+	return r.store.preview(strings.TrimSpace(sessionID))
+}
+
+func (r *Runtime) SendMainMessage(message string) error {
+	return r.SendMessage(message)
+}
+
 func (r *Runtime) SendMessage(message string) error {
 	r.mu.RLock()
 	started, closed := r.started, r.closed
@@ -473,10 +636,8 @@ func (r *Runtime) SendMessage(message string) error {
 	if message == "" {
 		return errors.New("message is empty")
 	}
-	return func() error {
-		r.notify(message)
-		return nil
-	}()
+	_, err := r.queueMainMessage(message, "user")
+	return err
 }
 
 func (r *Runtime) stateDigest() string {

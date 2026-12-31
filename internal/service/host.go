@@ -26,6 +26,7 @@ type Request struct {
 	Command                        Command
 	Uploads                        []project.Upload
 	Before, Next                   rt.Options
+	AutoSettings                   autonomy.RuntimeSettings
 	TurnID, StartedMS              int64
 	AutoMaxChallenges              int `json:"auto_max_challenges,omitempty"`
 }

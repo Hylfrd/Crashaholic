@@ -37,6 +37,16 @@ func grouped(b board) board {
 }
 
 func flagState(t topic) (string, tcell.Color) {
+	if t.Auto != nil {
+		switch {
+		case t.Auto.Completed:
+			return "全部完成", green
+		case t.Auto.CorrectFlagCount > 0:
+			return fmt.Sprintf("已解 %d/%d", t.Auto.CorrectFlagCount, t.Auto.FlagCount), mint
+		default:
+			return fmt.Sprintf("Flag 0/%d", t.Auto.FlagCount), dim
+		}
+	}
 	switch t.FlagStatus {
 	case "DELIVERED":
 		if t.Unlinked {
@@ -60,6 +70,9 @@ func flagState(t topic) (string, tcell.Color) {
 	return "等待中", dim
 }
 func reportState(t topic) (string, tcell.Color) {
+	if t.Auto != nil {
+		return "未启用", dim
+	}
 	if t.NoReport {
 		return "未启用", dim
 	}
@@ -84,6 +97,22 @@ type statusSpan struct {
 }
 
 func stage(t topic) []statusSpan {
+	if t.Auto != nil {
+		running := 0
+		for _, session := range t.Sessions {
+			if session.State == "running" {
+				running++
+			}
+		}
+		if running > 0 {
+			return []statusSpan{{text: fmt.Sprintf("Solver × %d  运行中", running), color: mint}}
+		}
+		if t.Auto.ContainerStatus == "pending" {
+			return []statusSpan{{text: "环境启动中", color: gold}}
+		}
+		f, c := flagState(t)
+		return []statusSpan{{text: f, color: c}}
+	}
 	switch t.TaskState {
 	case "complete", "waiting_verdict":
 		f, c := flagState(t)
@@ -199,6 +228,10 @@ func (a *app) navigation() {
 
 func (a *app) dashboard() {
 	b := a.board
+	if b.Auto != nil {
+		a.drawAutoDashboard()
+		return
+	}
 	accepted, local, reports := 0, 0, 0
 	for _, t := range b.Topics {
 		switch t.FlagStatus {
@@ -304,6 +337,90 @@ func (a *app) dashboard() {
 	}
 }
 
+func (a *app) drawAutoDashboard() {
+	b := a.board
+	auto := b.Auto
+	if auto.Phase == "unavailable" {
+		badge := "不可用 · 在设置 → 自动评测中完成配置"
+		if auto.Error != "" && a.note == "" {
+			a.note = auto.Error
+		}
+		a.top(b.Name, badge)
+		a.navigation()
+		x := a.side() + 2
+		a.put(x, 4, a.w-x-2, "自动评测尚未配置", gold, ground, true)
+		a.put(x, 6, a.w-x-2, auto.Error, text, ground, false)
+		a.put(x, 8, a.w-x-2, "按 S 打开自动评测设置；配置 Provider、服务地址、Token 和截止时间后重启后台。", dim, ground, false)
+		a.footer("Esc 返回首页   S 自动评测设置", text)
+		return
+	}
+	badge := fmt.Sprintf("%s  %d/%d 分  Flag %d/%d  Hint %d",
+		b.Phase, auto.Score, auto.TotalScore, auto.CorrectFlags, auto.TotalFlags, auto.HintsUsed)
+	if auto.RemainingSeconds > 0 {
+		badge += fmt.Sprintf("  剩余 %dh%02dm", auto.RemainingSeconds/3600, auto.RemainingSeconds%3600/60)
+	}
+	if auto.ActiveEnvironments > 0 {
+		badge += fmt.Sprintf("  环境 %d", auto.ActiveEnvironments)
+		if auto.MaxEnvironments > 0 {
+			badge = strings.Replace(badge, fmt.Sprintf("环境 %d", auto.ActiveEnvironments),
+				fmt.Sprintf("环境 %d/%d", auto.ActiveEnvironments, auto.MaxEnvironments), 1)
+		}
+	} else if auto.MaxEnvironments > 0 {
+		badge += fmt.Sprintf("  环境 0/%d", auto.MaxEnvironments)
+	}
+	if auto.MaxSolvers > 0 {
+		badge += fmt.Sprintf("  Solver %d/%d", auto.RunningWorkers, auto.MaxSolvers)
+	}
+	a.top(b.Name, badge)
+	a.navigation()
+	t, s := a.current()
+	x := a.side() + 2
+	w := a.w - x - 2
+	wide := a.w >= 110
+	if wide {
+		w -= 26
+		a.team(t, s)
+	}
+	title := "Main"
+	if a.selected > 0 {
+		title = t.Name + "   /   " + t.Category
+	}
+	a.put(x, 2, w-13, title, white, ground, true)
+	if a.member >= 0 {
+		label, c := state(s.State)
+		a.put(x+w-10, 2, 10, label, c, ground, true)
+	}
+	a.rule(x, 3, w)
+	if a.member < 0 {
+		a.roadmap(t, x, w)
+	} else {
+		a.messages(t, s, x, w)
+	}
+	action, back := "输入", "返回"
+	if a.member < 0 {
+		action = "进入会话"
+	} else if a.selected > 0 {
+		back = "概览"
+	}
+	hint := "↑↓ 题目   ←→ 会话   Enter " + action + "   Esc " + back
+	if a.w >= 88 {
+		hint += "   S 项目设置"
+	} else {
+		hint = "↑↓ 题目  ←→ 会话  Enter " + action + "  S 设置  Esc " + back
+	}
+	if a.form == "chat" {
+		hint = "Enter 发送   Ctrl+Enter 换行   Ctrl+G 粘贴   Esc 取消"
+	}
+	if a.sending != nil {
+		a.screen.HideCursor()
+		a.footer(activityIcon()+" 正在发送给 "+memberName(t, a.member)+"…", mint)
+	} else if s.ID != "" && a.form == "" {
+		a.sessionFooter("", back)
+	} else {
+		a.footer(hint, text)
+	}
+}
+
 func (a *app) sessionFooter(pause, back string) {
 	tools, messages := "T 展开工具", "H 展开消息"
 	if a.historyRows.openGroups > 0 {
@@ -329,6 +446,10 @@ func (a *app) sessionFooter(pause, back string) {
 	room := a.w - x - 1
 	hint := "Enter 输入  P " + pause + "  S 设置  Esc " + back
 	full := "↑↓ 题目  ←→ 会话  Enter 输入  L 模型  K Token  P " + pause + "  S 项目设置  Esc " + back
+	if pause == "" {
+		hint = "Enter 输入  S 设置  Esc " + back
+		full = "↑↓ 题目  ←→ 会话  Enter 输入  K 指标  S 项目设置  Esc " + back
+	}
 	if rw.StringWidth(full) <= room {
 		hint = full
 	} else {

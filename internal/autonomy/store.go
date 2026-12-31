@@ -45,6 +45,13 @@ CREATE TABLE IF NOT EXISTS auto_challenges(
  created_ms INTEGER NOT NULL,
  updated_ms INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS auto_settings(
+ id INTEGER PRIMARY KEY CHECK(id=1),
+ max_environments INTEGER NOT NULL,
+ max_solvers INTEGER NOT NULL,
+ default_completion_rule TEXT NOT NULL,
+ default_hint_limit INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS auto_submissions(
  id TEXT PRIMARY KEY,
  challenge_id TEXT NOT NULL REFERENCES auto_challenges(external_id),
@@ -107,6 +114,42 @@ CREATE TABLE IF NOT EXISTS auto_sessions(
 );
 CREATE INDEX IF NOT EXISTS auto_sessions_status
  ON auto_sessions(status,created_ms,id);
+CREATE TABLE IF NOT EXISTS auto_turns(
+ id INTEGER PRIMARY KEY,
+ session_id TEXT NOT NULL,
+ role TEXT NOT NULL,
+ challenge_id TEXT NOT NULL DEFAULT '',
+ source TEXT NOT NULL DEFAULT 'system',
+ message TEXT NOT NULL,
+ status TEXT NOT NULL,
+ result TEXT NOT NULL DEFAULT '',
+ error TEXT NOT NULL DEFAULT '',
+ preview TEXT NOT NULL DEFAULT '',
+ tool_name TEXT NOT NULL DEFAULT '',
+ tool_detail TEXT NOT NULL DEFAULT '',
+ created_ms INTEGER NOT NULL,
+ started_ms INTEGER NOT NULL DEFAULT 0,
+ finished_ms INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS auto_turns_session
+ ON auto_turns(session_id,id);
+CREATE INDEX IF NOT EXISTS auto_turns_status
+ ON auto_turns(status,id);
+CREATE TABLE IF NOT EXISTS auto_activities(
+ id INTEGER PRIMARY KEY,
+ turn_id INTEGER NOT NULL REFERENCES auto_turns(id) ON DELETE CASCADE,
+ session_id TEXT NOT NULL,
+ call_id TEXT NOT NULL,
+ name TEXT NOT NULL,
+ status TEXT NOT NULL,
+ instruction TEXT NOT NULL DEFAULT '',
+ result TEXT NOT NULL DEFAULT '',
+ created_ms INTEGER NOT NULL,
+ updated_ms INTEGER NOT NULL,
+ UNIQUE(turn_id,call_id)
+);
+CREATE INDEX IF NOT EXISTS auto_activities_turn
+ ON auto_activities(turn_id,id);
 CREATE TABLE IF NOT EXISTS auto_events(
  id INTEGER PRIMARY KEY,
  kind TEXT NOT NULL,
@@ -173,13 +216,60 @@ type SessionRecord struct {
 	ID          string `json:"id"`
 	Role        string `json:"role"`
 	ChallengeID string `json:"challenge_id,omitempty"`
+	TurnID      int64  `json:"turn_id,omitempty"`
 	Task        string `json:"task,omitempty"`
 	Status      string `json:"status"`
+	Pending     int    `json:"pending,omitempty"`
 	Result      string `json:"result,omitempty"`
 	Error       string `json:"error,omitempty"`
 	CreatedMS   int64  `json:"created_ms"`
 	StartedMS   int64  `json:"started_ms,omitempty"`
 	FinishedMS  int64  `json:"finished_ms,omitempty"`
+}
+
+// TurnView is the durable history unit consumed by a TUI projection. It keeps
+// input messages, model replies, tool activity, failures, and live previews
+// separate from the old interactive runtime's session schema.
+type TurnView struct {
+	ID          int64          `json:"id"`
+	SessionID   string         `json:"session_id"`
+	Role        string         `json:"role"`
+	ChallengeID string         `json:"challenge_id,omitempty"`
+	Source      string         `json:"source"`
+	Message     string         `json:"message"`
+	Status      string         `json:"status"`
+	Result      string         `json:"result,omitempty"`
+	Error       string         `json:"error,omitempty"`
+	Preview     string         `json:"preview,omitempty"`
+	ToolName    string         `json:"tool_name,omitempty"`
+	ToolDetail  string         `json:"tool_detail,omitempty"`
+	CreatedMS   int64          `json:"created_ms"`
+	StartedMS   int64          `json:"started_ms,omitempty"`
+	FinishedMS  int64          `json:"finished_ms,omitempty"`
+	Activities  []ToolActivity `json:"activities,omitempty"`
+}
+
+type ToolActivity struct {
+	ID          int64  `json:"id"`
+	TurnID      int64  `json:"turn_id"`
+	SessionID   string `json:"session_id"`
+	CallID      string `json:"call_id"`
+	Name        string `json:"name"`
+	Status      string `json:"status"`
+	Instruction string `json:"instruction,omitempty"`
+	Result      string `json:"result,omitempty"`
+	CreatedMS   int64  `json:"created_ms"`
+	UpdatedMS   int64  `json:"updated_ms"`
+}
+
+type TurnPreview struct {
+	ID         int64  `json:"id"`
+	SessionID  string `json:"session_id"`
+	StartedMS  int64  `json:"started_ms,omitempty"`
+	Text       string `json:"text,omitempty"`
+	Tool       string `json:"tool,omitempty"`
+	Detail     string `json:"detail,omitempty"`
+	Activities int    `json:"activities"`
 }
 
 type Event struct {
@@ -236,6 +326,55 @@ func (s *store) initRun(provider string, deadline time.Time, phase string) error
  ON CONFLICT(id) DO UPDATE SET provider=excluded.provider,
   deadline_ms=CASE WHEN excluded.deadline_ms>0 THEN excluded.deadline_ms ELSE auto_run.deadline_ms END`, provider, phase, nowMS(), deadlineMS)
 	return err
+}
+
+type storedSettings struct {
+	MaxEnvironments       int
+	MaxSolvers            int
+	DefaultCompletionRule string
+	DefaultHintLimit      int
+}
+
+func (s *store) initSettings(v storedSettings) (storedSettings, error) {
+	if _, err := s.db.Exec(`INSERT OR IGNORE INTO auto_settings
+ (id,max_environments,max_solvers,default_completion_rule,default_hint_limit)
+ VALUES(1,?,?,?,?)`, v.MaxEnvironments, v.MaxSolvers, v.DefaultCompletionRule, v.DefaultHintLimit); err != nil {
+		return storedSettings{}, err
+	}
+	return s.settings()
+}
+
+func (s *store) settings() (storedSettings, error) {
+	var v storedSettings
+	err := s.db.QueryRow(`SELECT max_environments,max_solvers,default_completion_rule,default_hint_limit
+ FROM auto_settings WHERE id=1`).Scan(&v.MaxEnvironments, &v.MaxSolvers, &v.DefaultCompletionRule, &v.DefaultHintLimit)
+	return v, err
+}
+
+func (s *store) saveSettings(v storedSettings, deadlineMS int64, applyChallenges bool) error {
+	if !validCompletionRule(v.DefaultCompletionRule) || v.MaxEnvironments < 1 || v.MaxSolvers < 1 || v.DefaultHintLimit < 0 {
+		return errors.New("invalid autonomous runtime settings")
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.Exec(`UPDATE auto_settings SET max_environments=?,max_solvers=?,
+ default_completion_rule=?,default_hint_limit=? WHERE id=1`,
+		v.MaxEnvironments, v.MaxSolvers, v.DefaultCompletionRule, v.DefaultHintLimit); err != nil {
+		return err
+	}
+	if _, err = tx.Exec(`UPDATE auto_run SET deadline_ms=? WHERE id=1`, deadlineMS); err != nil {
+		return err
+	}
+	if applyChallenges {
+		if _, err = tx.Exec(`UPDATE auto_challenges SET completion_rule=?,hint_limit=?,updated_ms=?`,
+			v.DefaultCompletionRule, v.DefaultHintLimit, nowMS()); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *store) setPhase(phase, lastError string, finished bool) error {
@@ -574,9 +713,11 @@ func (s *store) createSession(id, role, challengeID, task string) (SessionRecord
 
 func (s *store) session(id string) (SessionRecord, error) {
 	var out SessionRecord
-	err := s.db.QueryRow(`SELECT id,role,challenge_id,task,status,result,error,created_ms,started_ms,finished_ms
- FROM auto_sessions WHERE id=?`, id).Scan(&out.ID, &out.Role, &out.ChallengeID, &out.Task, &out.Status,
-		&out.Result, &out.Error, &out.CreatedMS, &out.StartedMS, &out.FinishedMS)
+	err := s.db.QueryRow(`SELECT id,role,challenge_id,
+ coalesce((SELECT max(t.id) FROM auto_turns t WHERE t.session_id=auto_sessions.id),0),
+ task,status,result,error,created_ms,started_ms,finished_ms
+ FROM auto_sessions WHERE id=?`, id).Scan(&out.ID, &out.Role, &out.ChallengeID, &out.TurnID,
+		&out.Task, &out.Status, &out.Result, &out.Error, &out.CreatedMS, &out.StartedMS, &out.FinishedMS)
 	return out, err
 }
 
@@ -596,7 +737,9 @@ func (s *store) finishSession(id, result string, runErr error) error {
 }
 
 func (s *store) sessions() ([]SessionRecord, error) {
-	rows, err := s.db.Query(`SELECT id,role,challenge_id,task,status,result,error,created_ms,started_ms,finished_ms
+	rows, err := s.db.Query(`SELECT id,role,challenge_id,
+ coalesce((SELECT max(t.id) FROM auto_turns t WHERE t.session_id=auto_sessions.id),0),
+ task,status,result,error,created_ms,started_ms,finished_ms
  FROM auto_sessions ORDER BY created_ms,id`)
 	if err != nil {
 		return nil, err
@@ -605,7 +748,7 @@ func (s *store) sessions() ([]SessionRecord, error) {
 	out := []SessionRecord{}
 	for rows.Next() {
 		var v SessionRecord
-		if err = rows.Scan(&v.ID, &v.Role, &v.ChallengeID, &v.Task, &v.Status, &v.Result, &v.Error,
+		if err = rows.Scan(&v.ID, &v.Role, &v.ChallengeID, &v.TurnID, &v.Task, &v.Status, &v.Result, &v.Error,
 			&v.CreatedMS, &v.StartedMS, &v.FinishedMS); err != nil {
 			return nil, err
 		}

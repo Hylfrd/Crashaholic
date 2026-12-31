@@ -234,7 +234,7 @@ func TestHomeAutomaticProjectUsesReadOnlyStatusLabels(t *testing.T) {
 		}
 		text.WriteByte('\n')
 	}
-	for _, want := range []string{"自动", "已完成", "Enter 查看状态"} {
+	for _, want := range []string{"自动", "已完成", "Enter 打开"} {
 		if !strings.Contains(text.String(), want) {
 			t.Fatalf("home missing %q:\n%s", want, text.String())
 		}

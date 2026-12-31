@@ -38,6 +38,10 @@ const (
 )
 
 func (a *app) openProjectPanel() {
+	if a.board.Mode == "auto" {
+		a.openAutoProjectPanel()
+		return
+	}
 	var o runtime.Options
 	err := a.backend.call(service.Request{Action: "options"}, &o)
 	if err != nil {
@@ -319,6 +323,10 @@ func (a *app) projectKey(e *tcell.EventKey) {
 }
 
 func (a *app) drawProjectPanel() {
+	if a.autoPanel != nil {
+		a.drawAutoProjectPanel()
+		return
+	}
 	p := a.panelOptions
 	o := p.next
 	a.hits = nil

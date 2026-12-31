@@ -96,32 +96,15 @@ func (a *app) home() {
 		}
 		row(i+projectOffset, right, top, rw, fmt.Sprintf("%02d", i+1), p.Name, mode, p.State())
 	}
-	preferReadOnly := false
 	pause := "暂停/继续"
 	if i := a.menu - projectOffset; i >= 0 && i < len(a.projects) {
 		p := a.projects[i]
 		if p.Mode == "auto" {
-			preferReadOnly = true
+			a.footer("↑↓ 选择  Enter 打开  Del 删除  Esc 退出界面  X 停止后台", text)
+			return
 		}
 	}
-	if preferReadOnly {
-		a.footer("↑↓ 选择  Enter 查看状态  Del 删除  Esc 退出界面  X 停止后台", text)
-	} else {
-		a.footer("↑↓ 选择  Enter 打开  P "+pause+"  Del 删除  Esc 退出界面  X 停止后台", text)
-	}
-}
-
-func automaticStatusNote(p service.ProjectState) string {
-	if p.Auto == nil {
-		if p.Error != "" {
-			return p.Error
-		}
-		return "自动项目暂无状态"
-	}
-	s := p.Auto
-	return fmt.Sprintf("自动项目状态：%s；题目 %d/%d，Flag %d/%d，分数 %d，环境 %d，Worker %d",
-		p.State(), s.CompletedChallenges, s.ChallengeCount, s.CorrectFlags, s.TotalFlags,
-		s.Score, s.ActiveEnvironments, s.RunningWorkers)
+	a.footer("↑↓ 选择  Enter 打开  P "+pause+"  Del 删除  Esc 退出界面  X 停止后台", text)
 }
 
 func (a *app) cancelStop() {

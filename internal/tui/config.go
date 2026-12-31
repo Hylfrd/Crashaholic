@@ -21,10 +21,13 @@ type preferences struct {
 	auth      contestAuthorization
 }
 
-const searchPage = 5
+const (
+	searchPage    = 5
+	benchmarkPage = 6
+)
 
-var prefTabs = []string{"运行", "角色", "模型", "比赛 MCP", "提供商", "搜索"}
-var prefOrder = []int{0, providerPage, 1, 3, searchPage}
+var prefTabs = []string{"运行", "角色", "模型", "比赛 MCP", "提供商", "搜索", "自动评测"}
+var prefOrder = []int{0, providerPage, 1, 3, searchPage, benchmarkPage}
 
 func (p *preferences) tab() int {
 	return p.page
@@ -97,12 +100,16 @@ func (a *app) configView() {
 				}
 			case searchPage:
 				title = "网络搜索"
+			case benchmarkPage:
+				title = "自动评测"
 			}
 			a.put(x, y, titleWidth, title, white, ground, true)
 		} else if p.page == providerPage {
 			a.put(x, y, w, "按 N 添加提供商 · 预设或自定义模型 API", mint, ground, true)
 		} else if p.page == 3 {
 			a.put(x, y, w, "直接粘贴比赛 MCP JSON，或按 N 添加服务", text, ground, false)
+		} else if p.page == benchmarkPage {
+			a.put(x, y, w, "TSecBench 接入 · 凭据单独保存在 config/private", text, ground, false)
 		} else {
 			a.put(x, y, w, "运行设置", white, ground, true)
 		}

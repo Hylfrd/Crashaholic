@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Hylfrd/Crashaholic/agent"
 	"github.com/Hylfrd/Crashaholic/internal/autonomy"
 	"github.com/Hylfrd/Crashaholic/internal/project"
 	"github.com/Hylfrd/Crashaholic/internal/settings"
@@ -14,6 +15,82 @@ type serviceProvider struct{}
 
 func (serviceProvider) Capabilities() autonomy.Capabilities {
 	return autonomy.Capabilities{MultipleFlags: true, Hints: true, Environments: true, Scoring: true}
+}
+
+func TestAutomaticHistoryAndPreviewExposeLiveMainTurn(t *testing.T) {
+	root := t.TempDir()
+	cfg, err := settings.Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := project.Create(root, "preview", "auto")
+	if err != nil {
+		t.Fatal(err)
+	}
+	entered := make(chan struct{}, 1)
+	release := make(chan struct{})
+	runtime, err := autonomy.Open(t.Context(), db.Dir, cfg, serviceProvider{}, autonomy.Options{
+		ProviderName: "fixture", PollInterval: time.Hour,
+		Runner: autonomy.RunnerFunc(func(ctx context.Context, req autonomy.TurnRequest) (string, error) {
+			if req.Emit != nil {
+				req.Emit("visible_delta", "正在核对公开状态")
+			}
+			if req.OnTool != nil {
+				req.OnTool(agent.ToolActivity{
+					CallID: "call-1", Name: "auto_status", Status: "running",
+					Instruction: `{"scope":"global"}`, Result: "",
+				})
+			}
+			entered <- struct{}{}
+			select {
+			case <-ctx.Done():
+				return "", ctx.Err()
+			case <-release:
+				return "自主决策完成", nil
+			}
+		}),
+	})
+	if err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	if err = runtime.Start(); err != nil {
+		_ = runtime.Close()
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	h := &host{ctx: t.Context(), root: root, projects: map[string]*resident{
+		db.Info.ID: {info: db.Info, base: db, auto: runtime},
+	}}
+	defer h.close()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("AutoMain did not start")
+	}
+	var rows []HistoryEntry
+	if err = h.handleValue(Request{Project: db.Info.ID, Action: "history",
+		Command: Command{Session: "main"}}, &rows); err != nil {
+		t.Fatal(err)
+	}
+	foundTool := false
+	for _, row := range rows {
+		if row.Position == 4 && row.Text == "auto_status" && row.Instruction != "" {
+			foundTool = true
+		}
+	}
+	if !foundTool {
+		t.Fatalf("history did not expose tool activity: %+v", rows)
+	}
+	var preview HistoryEntry
+	if err = h.handleValue(Request{Project: db.Info.ID, Action: "preview",
+		Command: Command{Session: "main"}}, &preview); err != nil {
+		t.Fatal(err)
+	}
+	if preview.Position != 3 || preview.Text != "正在核对公开状态" || preview.Detail != "auto_status" {
+		t.Fatalf("preview = %+v", preview)
+	}
+	close(release)
 }
 
 func (serviceProvider) Snapshot(context.Context) (autonomy.RunSnapshot, error) {
@@ -112,6 +189,22 @@ func TestAutomaticProjectRoutesToAutonomyRuntime(t *testing.T) {
 	if snapshot["auto"] == nil || snapshot["challenges"] == nil {
 		t.Fatalf("missing autonomy snapshot: %+v", snapshot)
 	}
+	var settings autonomy.RuntimeSettings
+	if err = h.handleValue(Request{Project: db.Info.ID, Action: "auto-settings"}, &settings); err != nil {
+		t.Fatal(err)
+	}
+	settings.MaxEnvironments = 2
+	settings.MaxSolvers = 3
+	settings.DefaultCompletionRule = "all"
+	settings.DefaultHintLimit = 1
+	var configured autonomy.RuntimeSettings
+	if err = h.handleValue(Request{Project: db.Info.ID, Action: "auto-configure-settings", AutoSettings: settings}, &configured); err != nil {
+		t.Fatal(err)
+	}
+	if configured.MaxEnvironments != 2 || configured.MaxSolvers != 3 ||
+		configured.DefaultCompletionRule != "all" || configured.DefaultHintLimit != 1 {
+		t.Fatalf("configured settings = %+v", configured)
+	}
 	if _, err = h.handle(Request{Project: db.Info.ID, Action: "toggle"}); err == nil {
 		t.Fatal("legacy schedule toggle was accepted by the autonomy runtime")
 	}
@@ -135,11 +228,14 @@ func TestAutomaticStatusAPIWorksWithoutProviderConfiguration(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer h.close()
-	var snapshot map[string]any
+	var snapshot struct {
+		Project project.Info    `json:"project"`
+		Auto    autonomy.Status `json:"auto"`
+	}
 	if err = h.handleValue(Request{Action: "snapshot", Project: projectID}, &snapshot); err != nil {
 		t.Fatal(err)
 	}
-	if snapshot["phase"] != "unavailable" || snapshot["error"] == nil {
+	if snapshot.Auto.Phase != "unavailable" || snapshot.Auto.LastError == "" {
 		t.Fatalf("unavailable snapshot = %+v", snapshot)
 	}
 	var opened Opened

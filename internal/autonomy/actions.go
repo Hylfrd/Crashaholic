@@ -245,6 +245,11 @@ func (r *Runtime) DelegateSolver(ctx context.Context, challengeID, task string) 
 	if err != nil {
 		return SessionRecord{}, err
 	}
+	turn, err := r.store.queueTurn(id, "solver", challengeID, "system", task)
+	if err != nil {
+		return SessionRecord{}, err
+	}
+	session.TurnID = turn.ID
 	r.wg.Add(1)
 	go r.runSolver(id)
 	_, _ = r.store.recordEvent("solver_queued", challengeID, id, task)
@@ -260,15 +265,22 @@ func (r *Runtime) runSolver(id string) {
 	if err = r.store.startSession(id); err != nil {
 		return
 	}
+	if session.TurnID > 0 {
+		if err = r.store.startTurn(session.TurnID); err != nil {
+			return
+		}
+	}
 	work, transcript, source, shared := r.solverDirs(id)
 	if err = errors.Join(os.MkdirAll(work, 0700), os.MkdirAll(transcript, 0700),
 		os.MkdirAll(source, 0700), os.MkdirAll(shared, 0700)); err != nil {
+		_ = r.store.finishTurn(session.TurnID, "", err)
 		_ = r.store.finishSession(id, "", err)
 		r.enqueue("[solver failed]\n" + err.Error())
 		return
 	}
 	challenge, err := r.store.challenge(session.ChallengeID)
 	if err != nil {
+		_ = r.store.finishTurn(session.TurnID, "", err)
 		_ = r.store.finishSession(id, "", err)
 		return
 	}
@@ -281,12 +293,15 @@ func (r *Runtime) runSolver(id string) {
 		false, func(_ context.Context, args map[string]any) (any, error) {
 			return r.ReportCandidate(session.ChallengeID, stringArg(args, "value"), stringArg(args, "evidence"))
 		}))
-	_, runErr := r.runner.Run(r.ctx, TurnRequest{
+	onTool, emit := r.turnCallbacks(session.TurnID, id)
+	result, runErr := r.runner.Run(r.ctx, TurnRequest{
 		ID: id, Role: "solver", ChallengeID: session.ChallengeID,
 		Prompt: autonomySolverPrompt(challenge, env), Message: session.Task,
 		WorkDir: work, TranscriptDir: transcript, Tools: tools,
+		OnTool: onTool, Emit: emit,
 	})
-	_ = r.store.finishSession(id, "", runErr)
+	_ = r.store.finishTurn(session.TurnID, result, runErr)
+	_ = r.store.finishSession(id, result, runErr)
 	kind := "solver_finished"
 	if runErr != nil {
 		kind = "solver_failed"
@@ -296,15 +311,22 @@ func (r *Runtime) runSolver(id string) {
 		strings.TrimPrefix(kind, "solver_"), id, session.ChallengeID))
 }
 
-func (r *Runtime) runMain(message string) error {
+func (r *Runtime) runMainTurn(turnID int64, message string) error {
 	work, transcript, err := r.ensureMainWorkspace()
 	if err != nil {
+		_ = r.store.finishTurn(turnID, "", err)
 		return err
 	}
-	_, err = r.runner.Run(r.ctx, TurnRequest{
+	if err = r.store.startTurn(turnID); err != nil {
+		return err
+	}
+	onTool, emit := r.turnCallbacks(turnID, r.mainID())
+	result, err := r.runner.Run(r.ctx, TurnRequest{
 		ID: r.mainID(), Role: "main", Prompt: autonomyMainPrompt(), Message: message,
 		WorkDir: work, TranscriptDir: transcript, Tools: r.mainTools(),
+		OnTool: onTool, Emit: emit,
 	})
+	_ = r.store.finishTurn(turnID, result, err)
 	return err
 }
 
