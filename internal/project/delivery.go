@@ -57,6 +57,17 @@ func (p *Project) CurrentFlags() ([]Flag, error) {
 	return p.readFlags("SELECT * FROM current_flags ORDER BY challenge_id")
 }
 
+// CurrentFlagsFor returns every candidate tied to the challenge's current
+// revision. Multiple accepted and in-flight Flags may coexist.
+func (p *Project) CurrentFlagsFor(challengeID string) ([]Flag, error) {
+	return p.readFlags(`SELECT f.id,coalesce((SELECT fs.session_id FROM flag_sources fs
+ WHERE fs.flag_id=f.id AND fs.version=c.version ORDER BY fs.rowid LIMIT 1),''),
+ f.challenge_id,f.value,f.status,f.receipt
+ FROM challenges c JOIN flags f ON f.challenge_id=c.id
+ WHERE c.id=? AND EXISTS(SELECT 1 FROM flag_sources fs WHERE fs.flag_id=f.id AND fs.version=c.version)
+ ORDER BY f.rowid`, challengeID)
+}
+
 // Only receipts already in flight survive a revision change. These rows
 // remain queryable but never drive a new submission, report or handoff.
 func (p *Project) DeliveryFlags() ([]Flag, error) {
@@ -65,8 +76,8 @@ func (p *Project) DeliveryFlags() ([]Flag, error) {
  AND id NOT IN (SELECT id FROM current_flags) ORDER BY challenge_id`)
 }
 
-func (p *Project) readFlags(query string) ([]Flag, error) {
-	rows, err := p.DB.Query(query)
+func (p *Project) readFlags(query string, args ...any) ([]Flag, error) {
+	rows, err := p.DB.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -104,40 +115,18 @@ func (p *Project) ReportFlag(sessionID, value string) (Flag, bool, error) {
 		return f, false, fmt.Errorf("材料已换版：本会话 v%d，当前 v%d，未登记旧版结果", version, current)
 	}
 	var conflict bool
-	if p.Info.Mode == "auto" {
-		err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM flags WHERE challenge_id=?
- AND NOT EXISTS(SELECT 1 FROM flag_sources fs WHERE fs.flag_id=flags.id AND fs.version=?)
- AND (status IN ('UNKNOWN','SUBMITTING') OR (value=? AND status='REJECTED')))`,
-			cid, current, value).Scan(&conflict)
-	} else {
-		err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM flags WHERE challenge_id=?
- AND id NOT IN (SELECT id FROM current_flags)
- AND (status IN ('UNKNOWN','SUBMITTING') OR (value=? AND status IN ('ACCEPTED','REJECTED')))
- AND NOT EXISTS(SELECT 1 FROM flag_sources fs WHERE fs.flag_id=flags.id AND fs.version=?))`, cid, value, current).Scan(&conflict)
-	}
+	err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM flags f WHERE f.challenge_id=? AND f.value=?
+ AND NOT EXISTS(SELECT 1 FROM flag_sources fs WHERE fs.flag_id=f.id AND fs.version=?)
+ AND (f.status IN ('UNKNOWN','SUBMITTING') OR f.status IN ('ACCEPTED','REJECTED')))`,
+		cid, value, current).Scan(&conflict)
 	if err != nil {
 		return f, false, err
 	}
 	if conflict {
 		return f, false, errors.New("旧版尚有未决回执或该候选已有历史判定，不能作为新版提交")
 	}
-	// The immediate transaction serializes this check with concurrent reports.
-	// Even a late duplicate of a rejected value keeps its provenance, but
-	// cannot become current again.
-	var occupied bool
-	if p.Info.Mode == "auto" {
-		err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM flags WHERE challenge_id=?
- AND status IN ('FOUND','DELIVERED','SUBMITTING','UNKNOWN') AND value<>?)`, cid, value).Scan(&occupied)
-	} else {
-		err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM current_flags WHERE challenge_id=? AND status<>'REJECTED')
- AND NOT EXISTS(SELECT 1 FROM flags WHERE challenge_id=? AND value=?)`, cid, cid, value).Scan(&occupied)
-	}
-	if err != nil {
-		return f, false, err
-	}
-	if occupied {
-		return f, false, errors.New("challenge already has a candidate awaiting confirmation or accepted")
-	}
+	// Different values may coexist for multi-Flag challenges. Deduplication is
+	// by value, while Runtime's submit_flag state machine protects side effects.
 	res, err := tx.Exec("INSERT INTO flags(id,session_id,challenge_id,value) VALUES(?,?,?,?) ON CONFLICT(challenge_id,value) DO NOTHING", uuid.NewString(), sessionID, cid, value)
 	if err != nil {
 		return f, false, err

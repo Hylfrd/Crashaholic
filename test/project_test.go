@@ -134,61 +134,62 @@ func TestDeleteOnlySelectedClosedProject(t *testing.T) {
 	}
 }
 
-func TestSingleCandidateUntilRejection(t *testing.T) {
-	p, err := project.Create(t.TempDir(), "single", "manual")
-	check(t, err)
-	defer p.Close()
-	c, _, err := p.Import(project.Input{Name: "sample"})
-	check(t, err)
-	a, err := p.NewSession(c.ID, "", "solver")
-	check(t, err)
-	b, err := p.NewSession(c.ID, "", "solver")
-	check(t, err)
-	results := make(chan project.Flag, 2)
-	for _, s := range []project.Session{a, b} {
-		go func() {
-			f, _, _ := p.ReportFlag(s.ID, s.ID)
-			results <- f
-		}()
-	}
-	first, second := <-results, <-results
-	if (first.ID == "") == (second.ID == "") {
-		t.Fatalf("expected exactly one current candidate, got %v and %v", first, second)
-	}
-	if first.ID == "" {
-		first = second
-	}
-	check(t, p.SetFlagStatus(first.ID, "SUBMITTING", ""))
-	check(t, p.SetFlagStatus(first.ID, "UNKNOWN", "connection lost"))
-	if _, _, err := p.ReportFlag(a.ID, "new"); err == nil {
-		t.Fatal("unknown receipt was replaced")
-	}
-	check(t, p.SetFlagStatus(first.ID, "REJECTED", "wrong"))
-	current, err := p.CurrentFlags()
-	check(t, err)
-	if len(current) != 1 || current[0].Status != "REJECTED" {
-		t.Fatalf("missing verdict %v", current)
-	}
-	next, fresh, err := p.ReportFlag(a.ID, "new")
-	check(t, err)
-	if !fresh || next.ID == first.ID {
-		t.Fatal("no new attempt")
-	}
-	old, fresh, err := p.ReportFlag(b.ID, first.Value)
-	check(t, err)
-	if fresh || old.ID != first.ID || old.Status != "REJECTED" {
-		t.Fatal("repeated rejected candidate reactivated")
-	}
-	check(t, p.SetFlagStatus(next.ID, "ACCEPTED", "ok"))
-	if _, _, err := p.ReportFlag(b.ID, "third"); err == nil {
-		t.Fatal("accepted answer was replaced")
-	}
-	current, err = p.CurrentFlags()
-	check(t, err)
-	history, err := p.Flags()
-	check(t, err)
-	if len(current) != 1 || current[0].ID != next.ID || len(history) != 2 {
-		t.Fatalf("current %v history %v", current, history)
+func TestMultipleCandidatesUntilResolved(t *testing.T) {
+	for _, mode := range []string{"manual", "auto"} {
+		t.Run(mode, func(t *testing.T) {
+			p, err := project.Create(t.TempDir(), "multiple-"+mode, mode)
+			check(t, err)
+			defer p.Close()
+			c, _, err := p.Import(project.Input{Name: "sample"})
+			check(t, err)
+			a, err := p.NewSession(c.ID, "", "solver")
+			check(t, err)
+			b, err := p.NewSession(c.ID, "", "solver")
+			check(t, err)
+			first, fresh, err := p.ReportFlag(a.ID, "first")
+			if err != nil || !fresh {
+				t.Fatalf("first report fresh=%v err=%v", fresh, err)
+			}
+			check(t, p.SetFlagStatus(first.ID, "SUBMITTING", ""))
+			check(t, p.SetFlagStatus(first.ID, "UNKNOWN", "connection lost"))
+			// A pending value does not block different candidates.
+			second, fresh, err := p.ReportFlag(b.ID, "second")
+			if err != nil || !fresh {
+				t.Fatalf("second report fresh=%v err=%v", fresh, err)
+			}
+			check(t, p.SetFlagStatus(first.ID, "REJECTED", "wrong"))
+			current, err := p.CurrentFlagsFor(c.ID)
+			check(t, err)
+			if len(current) != 2 {
+				t.Fatalf("current flags=%v", current)
+			}
+			next, fresh, err := p.ReportFlag(a.ID, "third")
+			if err != nil || !fresh || next.ID == first.ID {
+				t.Fatalf("third report=%+v fresh=%v err=%v", next, fresh, err)
+			}
+			old, fresh, err := p.ReportFlag(b.ID, first.Value)
+			check(t, err)
+			if fresh || old.ID != first.ID || old.Status != "REJECTED" {
+				t.Fatalf("repeated rejected candidate=%+v fresh=%v", old, fresh)
+			}
+			check(t, p.SetFlagStatus(second.ID, "ACCEPTED", "ok"))
+			afterAccept, fresh, err := p.ReportFlag(b.ID, "fourth")
+			if err != nil || !fresh || afterAccept.ID == second.ID {
+				t.Fatalf("candidate after accepted=%+v fresh=%v err=%v", afterAccept, fresh, err)
+			}
+			check(t, p.SetFlagStatus(next.ID, "ACCEPTED", "ok"))
+			count, err := p.AcceptedFlagCount(c.ID, c.Version)
+			if err != nil || count != 2 {
+				t.Fatalf("accepted=%d err=%v", count, err)
+			}
+			current, err = p.CurrentFlagsFor(c.ID)
+			check(t, err)
+			history, err := p.Flags()
+			check(t, err)
+			if len(current) != 4 || len(history) != 4 {
+				t.Fatalf("current=%v history=%v", current, history)
+			}
+		})
 	}
 }
 

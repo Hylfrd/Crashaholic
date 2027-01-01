@@ -1,6 +1,10 @@
 package tui
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/Hylfrd/Crashaholic/internal/project"
+)
 
 func TestAcceptedFlagAndRunningWriteupUseDistinctColors(t *testing.T) {
 	item := topic{TaskState: "complete", FlagStatus: "ACCEPTED", Writeup: "running"}
@@ -30,5 +34,22 @@ func TestWaitingEnvironmentHasDedicatedState(t *testing.T) {
 	parts := stage(topic{TaskState: "waiting_environment"})
 	if len(parts) != 1 || parts[0].text != "等待环境" || parts[0].color != gold {
 		t.Fatalf("waiting environment stage=%+v", parts)
+	}
+}
+
+func TestMultipleFlagsAndHintUsageShareTheTopicStatus(t *testing.T) {
+	item := topic{
+		TaskState: "running", FlagStatus: "ACCEPTED", AcceptedFlags: 2,
+		FlagProgress: &project.FlagProgress{FlagCount: 3, CorrectFlagCount: 1},
+		HintsUsed:    1, HintLimit: 2,
+	}
+	parts := stage(item)
+	if len(parts) < 2 || parts[0].text != "Flag 已通过 1/3" || parts[1].text != "  提示 1/2" {
+		t.Fatalf("multi-flag stage=%+v", parts)
+	}
+	item.FlagProgress = nil
+	label, color := flagState(item)
+	if label != "已通过 2" || color != mint {
+		t.Fatalf("accepted count=%q color=%v", label, color)
 	}
 }

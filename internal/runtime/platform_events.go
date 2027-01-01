@@ -33,7 +33,7 @@ func (r *Runtime) platformEventsLoop() {
 	defer r.wg.Done()
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
-	var client *contest.Client
+	var client platformSession
 	var clientServer string
 	backoff := time.Second
 	closeClient := func() {
@@ -68,7 +68,7 @@ func (r *Runtime) platformEventsLoop() {
 		}
 		if client == nil {
 			ctx, cancel := context.WithTimeout(r.ctx, 15*time.Second)
-			client, err = r.openContest(ctx, opts.Server)
+			client, err = r.openPlatform(ctx, opts.Server)
 			var discovery contest.Discovery
 			if err == nil {
 				discovery, err = client.Discover(ctx)

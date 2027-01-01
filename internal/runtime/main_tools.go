@@ -20,6 +20,9 @@ func (r *Runtime) mainTools(s project.Session) []tool.CoreTool {
 	if r.submitFlagAvailable() {
 		out = append(out, r.submitFlagTool(s))
 	}
+	if r.redeemHintAvailable() {
+		out = append(out, r.redeemHintTool())
+	}
 	if r.materialStatusAvailable() {
 		out = append(out, r.materialStatusTool())
 	}
@@ -208,9 +211,6 @@ func hasConfirmationWord(text, word string) bool {
 // was created. Internal reports never acquire the operator's edit tools.
 func (r *Runtime) mainTurnTools(o Options, direct bool, userText, turnKey string) []tool.CoreTool {
 	var out []tool.CoreTool
-	if r.P.Info.Mode == "auto" {
-		out = append(out, r.mainAutoTools()...)
-	}
 	if r.helperGrantAvailable() {
 		out = append(out, r.grantHelperCallsTool(direct, userText, turnKey))
 	}

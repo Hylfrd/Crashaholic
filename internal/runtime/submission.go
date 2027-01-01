@@ -32,7 +32,7 @@ const (
 
 type submissionSession struct {
 	key       string
-	client    *contest.Client
+	client    platformSession
 	discovery contest.Discovery
 	inUse     int
 	lastUsed  time.Time
@@ -62,13 +62,13 @@ func newSubmissionSessionPool(ttl time.Duration, capacity int) *submissionSessio
 	}
 }
 
-var runtimeSubmissionSessions = newSubmissionSessionPool(submissionSessionTTL, submissionSessionCapacity)
+var runtimePlatformSessions = newSubmissionSessionPool(submissionSessionTTL, submissionSessionCapacity)
 
 // acquire returns a leased session. Multiple callers may share an entry;
 // contest.Client serializes wire RPCs and closes only after the last user has
 // released it. The loading map prevents a burst of submissions from opening
 // duplicate MCP sessions during the same handshake.
-func (p *submissionSessionPool) acquire(ctx context.Context, key string, open func() (*contest.Client, contest.Discovery, error)) (*submissionSession, *submissionSessionLease, error) {
+func (p *submissionSessionPool) acquire(ctx context.Context, key string, open func() (platformSession, contest.Discovery, error)) (*submissionSession, *submissionSessionLease, error) {
 	for {
 		p.mu.Lock()
 		now := p.now()
@@ -202,7 +202,7 @@ func (p *submissionSessionPool) expire(entry *submissionSession) {
 // leases are marked broken and their final release closes the transport.
 func (p *submissionSessionPool) closePrefix(prefix string) {
 	p.mu.Lock()
-	var closeNow []*contest.Client
+	var closeNow []platformSession
 	for key, entry := range p.entries {
 		if !strings.HasPrefix(key, prefix) {
 			continue
@@ -573,8 +573,8 @@ func (r *Runtime) submitFlag(ctx context.Context, s project.Session, a args) (an
 		return nil, err
 	}
 	key := r.submissionSessionKey(o.Server)
-	session, lease, err := runtimeSubmissionSessions.acquire(ctx, key, func() (*contest.Client, contest.Discovery, error) {
-		client, openErr := r.openContest(ctx, o.Server)
+	session, lease, err := runtimePlatformSessions.acquire(ctx, key, func() (platformSession, contest.Discovery, error) {
+		client, openErr := r.openPlatform(ctx, o.Server)
 		if openErr != nil {
 			return nil, contest.Discovery{}, fmt.Errorf("平台连接失败，尚未提交：%w", openErr)
 		}
@@ -655,12 +655,18 @@ func (r *Runtime) finishSubmission(f project.Flag, receipt contest.Receipt, data
 	if err := r.P.RecordReceipt(f.ID, f.Status, f.Receipt, receipt.ObservationRef, nil); err != nil {
 		return nil, err
 	}
-	if err := r.applyAutoSubmissionProgress(f, f.Status, data); err != nil {
+	if err := r.applySubmissionProgress(f, f.Status, data); err != nil {
 		return nil, err
 	}
 	pulse(r.network)
 	out := submissionState(f, false)
 	out["submitted"] = receipt.Unresolved == ""
+	if progress, progressErr := r.P.FlagProgress(f.ChallengeID, challengeVersion(r, f.ChallengeID)); progressErr == nil {
+		out["progress"] = progress
+	}
+	if complete, completeErr := r.challengeComplete(f.ChallengeID); completeErr == nil {
+		out["challenge_completed"] = complete
+	}
 	return out, nil
 }
 
@@ -684,12 +690,8 @@ func (r *Runtime) currentSessionFlag(s project.Session, flagID string) (project.
 	var f project.Flag
 	var version int
 	query := `SELECT f.id,f.session_id,f.challenge_id,f.value,f.status,f.receipt,c.version
- FROM current_flags f JOIN challenges c ON c.id=f.challenge_id WHERE f.id=?`
-	if r.P.Info.Mode == "auto" {
-		query = `SELECT f.id,f.session_id,f.challenge_id,f.value,f.status,f.receipt,c.version
  FROM flags f JOIN challenges c ON c.id=f.challenge_id
  JOIN flag_sources fs ON fs.flag_id=f.id AND fs.version=c.version WHERE f.id=?`
-	}
 	err := r.P.DB.QueryRow(query, flagID).Scan(
 		&f.ID, &f.SessionID, &f.ChallengeID, &f.Value, &f.Status, &f.Receipt, &version,
 	)
@@ -702,6 +704,14 @@ func (r *Runtime) currentSessionFlag(s project.Session, flagID string) (project.
 		}
 	}
 	return f, nil
+}
+
+func challengeVersion(r *Runtime, challengeID string) int {
+	c, err := r.P.Challenge(challengeID)
+	if err != nil {
+		return 0
+	}
+	return c.Version
 }
 
 func buildSubmissionArguments(binding submissionBinding, c project.Challenge, flag string) (map[string]any, json.RawMessage, error) {

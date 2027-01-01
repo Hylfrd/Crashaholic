@@ -368,7 +368,7 @@ func (r *Runtime) downloadMaterialFile(batchID, server string, row materialDownl
 }
 
 func (r *Runtime) transferMaterial(ctx context.Context, batchID, server string, row materialDownloadRow) error {
-	client, err := r.openContest(ctx, server)
+	client, err := r.openPlatform(ctx, server)
 	if err != nil {
 		return fmt.Errorf("平台连接失败：%w", err)
 	}

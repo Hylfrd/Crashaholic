@@ -75,7 +75,7 @@ func (r *Runtime) Discover(ctx context.Context) (contest.Discovery, error) {
 	if o.Server == "" {
 		return contest.Discovery{}, errors.New("select a server first")
 	}
-	c, err := r.openContest(ctx, o.Server)
+	c, err := r.openPlatform(ctx, o.Server)
 	if err != nil {
 		return contest.Discovery{}, err
 	}

@@ -184,3 +184,34 @@ func TestAutomaticProjectRejectsUserVerdictRecording(t *testing.T) {
 		t.Fatal("automatic project accepted a manual verdict")
 	}
 }
+
+func TestManualMultiFlagAcceptanceContinuesUntilExplicitCompletion(t *testing.T) {
+	r, _ := openCollabRuntime(t, "manual")
+	c := importCollabChallenge(t, r, "manual multi flag", "")
+	unpauseHeld(t, r)
+	triage := triageFor(t, r, c.ID)
+	first, _, err := r.Report(triage.ID, "flag{first}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := r.recordFlagVerdict(first.ID, "accepted", "第一枚确认正确")
+	if err != nil || got["is_completed"] != false {
+		t.Fatalf("first verdict=%+v err=%v", got, err)
+	}
+	state, err := r.control(c.ID)
+	if err != nil || state.Verdict == "ACCEPTED" || !state.allows("command") {
+		t.Fatalf("challenge stopped after one accepted flag: %+v err=%v", state, err)
+	}
+	second, _, err := r.Report(triage.ID, "flag{second}")
+	if err != nil {
+		t.Fatalf("second candidate blocked: %v", err)
+	}
+	got, err = r.recordFlagVerdictState(second.ID, "accepted", "两枚都通过了，整题做完了", true)
+	if err != nil || got["is_completed"] != true {
+		t.Fatalf("final verdict=%+v err=%v", got, err)
+	}
+	state, err = r.control(c.ID)
+	if err != nil || state.Verdict != "ACCEPTED" || state.Reason != "complete" {
+		t.Fatalf("final control=%+v err=%v", state, err)
+	}
+}

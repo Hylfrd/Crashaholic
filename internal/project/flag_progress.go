@@ -1,6 +1,7 @@
 package project
 
 import (
+	"database/sql"
 	"errors"
 	"strings"
 	"time"
@@ -8,8 +9,8 @@ import (
 	"github.com/google/uuid"
 )
 
-const autoProgressSchema = `
-CREATE TABLE IF NOT EXISTS auto_progress(
+const flagProgressSchema = `
+CREATE TABLE IF NOT EXISTS flag_progress(
  challenge_id TEXT PRIMARY KEY REFERENCES challenges(id),
  version INTEGER NOT NULL,
  flag_count INTEGER NOT NULL DEFAULT 0,
@@ -20,7 +21,7 @@ CREATE TABLE IF NOT EXISTS auto_progress(
  evidence TEXT NOT NULL DEFAULT '',
  updated_ms INTEGER NOT NULL
 );
-CREATE TABLE IF NOT EXISTS auto_hints(
+CREATE TABLE IF NOT EXISTS hint_redemptions(
  id TEXT PRIMARY KEY,
  challenge_id TEXT NOT NULL REFERENCES challenges(id),
  version INTEGER NOT NULL,
@@ -28,9 +29,9 @@ CREATE TABLE IF NOT EXISTS auto_hints(
  result TEXT NOT NULL,
  created_ms INTEGER NOT NULL
 );
-CREATE INDEX IF NOT EXISTS auto_hints_challenge
- ON auto_hints(challenge_id,version,created_ms,id);
-CREATE TABLE IF NOT EXISTS auto_hint_policy(
+CREATE INDEX IF NOT EXISTS hint_redemptions_challenge
+ ON hint_redemptions(challenge_id,version,created_ms,id);
+CREATE TABLE IF NOT EXISTS hint_policy(
  challenge_id TEXT PRIMARY KEY REFERENCES challenges(id),
  version INTEGER NOT NULL,
  hint_limit INTEGER NOT NULL DEFAULT 0,
@@ -38,7 +39,9 @@ CREATE TABLE IF NOT EXISTS auto_hint_policy(
 );
 `
 
-type AutoProgress struct {
+// FlagProgress is the platform-authoritative answer state for a challenge
+// revision. Both Manual and Auto projects use it.
+type FlagProgress struct {
 	ChallengeID      string `json:"challenge_id"`
 	Version          int    `json:"version"`
 	FlagCount        int    `json:"flag_count"`
@@ -50,7 +53,7 @@ type AutoProgress struct {
 	UpdatedMS        int64  `json:"updated_ms"`
 }
 
-type AutoHintRecord struct {
+type HintRecord struct {
 	ID          string `json:"id"`
 	ChallengeID string `json:"challenge_id"`
 	Version     int    `json:"version"`
@@ -59,52 +62,89 @@ type AutoHintRecord struct {
 	CreatedMS   int64  `json:"created_ms"`
 }
 
-func (p *Project) ensureAutoProgress() error {
-	p.autoOnce.Do(func() {
-		_, p.autoErr = p.DB.Exec(autoProgressSchema)
+func (p *Project) ensureFlagProgress() error {
+	p.progressOnce.Do(func() {
+		if _, err := p.DB.Exec(flagProgressSchema); err != nil {
+			p.progressErr = err
+			return
+		}
+		// The previous automatic-only ledger used auto_* names. Copy it once
+		// so existing deployed projects keep their progress and Hint history.
+		for _, table := range []struct {
+			old, new, columns string
+		}{
+			{"auto_progress", "flag_progress", "challenge_id,version,flag_count,correct_flag_count,cumulative_score,total_score,is_completed,evidence,updated_ms"},
+			{"auto_hints", "hint_redemptions", "id,challenge_id,version,reason,result,created_ms"},
+			{"auto_hint_policy", "hint_policy", "challenge_id,version,hint_limit,updated_ms"},
+		} {
+			exists, err := tableExists(p.DB, table.old)
+			if err != nil {
+				p.progressErr = err
+				return
+			}
+			if !exists {
+				continue
+			}
+			if _, err = p.DB.Exec("INSERT OR IGNORE INTO " + table.new + "(" + table.columns + ") SELECT " + table.columns + " FROM " + table.old); err != nil {
+				p.progressErr = err
+				return
+			}
+		}
 	})
-	return p.autoErr
+	return p.progressErr
 }
 
-func (p *Project) EnsureAutoProgress() error { return p.ensureAutoProgress() }
-
-// AutoProgress returns the latest platform-authoritative multi-flag state.
-func (p *Project) AutoProgress(challengeID string, version int) (AutoProgress, error) {
-	if err := p.ensureAutoProgress(); err != nil {
-		return AutoProgress{}, err
+func tableExists(db *sql.DB, name string) (bool, error) {
+	var found string
+	err := db.QueryRow(`SELECT name FROM sqlite_master WHERE type='table' AND name=?`, name).Scan(&found)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
 	}
-	var out AutoProgress
+	return err == nil, err
+}
+
+func (p *Project) EnsureFlagProgress() error { return p.ensureFlagProgress() }
+
+// FlagProgress returns the latest platform-authoritative multi-Flag state.
+func (p *Project) FlagProgress(challengeID string, version int) (FlagProgress, error) {
+	if err := p.ensureFlagProgress(); err != nil {
+		return FlagProgress{}, err
+	}
+	var out FlagProgress
 	var completed int
 	err := p.DB.QueryRow(`SELECT challenge_id,version,flag_count,correct_flag_count,
  cumulative_score,total_score,is_completed,evidence,updated_ms
- FROM auto_progress WHERE challenge_id=? AND version=?`, challengeID, version).
+ FROM flag_progress WHERE challenge_id=? AND version=?`, challengeID, version).
 		Scan(&out.ChallengeID, &out.Version, &out.FlagCount, &out.CorrectFlagCount,
 			&out.CumulativeScore, &out.TotalScore, &completed, &out.Evidence, &out.UpdatedMS)
 	out.IsCompleted = completed != 0
 	return out, err
 }
 
-func (p *Project) SetAutoProgress(in AutoProgress) (AutoProgress, error) {
-	if err := p.ensureAutoProgress(); err != nil {
-		return AutoProgress{}, err
+func (p *Project) SetFlagProgress(in FlagProgress) (FlagProgress, error) {
+	if err := p.ensureFlagProgress(); err != nil {
+		return FlagProgress{}, err
 	}
 	if in.Version <= 0 || in.FlagCount < 0 || in.CorrectFlagCount < 0 ||
 		in.CorrectFlagCount > in.FlagCount && in.FlagCount > 0 {
-		return AutoProgress{}, errors.New("invalid automatic flag progress")
+		return FlagProgress{}, errors.New("invalid flag progress")
 	}
 	var currentVersion int
 	if err := p.DB.QueryRow(`SELECT version FROM challenges WHERE id=?`, in.ChallengeID).Scan(&currentVersion); err != nil {
-		return AutoProgress{}, err
+		return FlagProgress{}, err
 	}
 	if currentVersion != in.Version {
-		return AutoProgress{}, errors.New("automatic progress does not match the current source version")
+		return FlagProgress{}, errors.New("flag progress does not match the current source version")
 	}
 	in.Evidence = strings.TrimSpace(in.Evidence)
 	if len(in.Evidence) > 16<<10 {
-		return AutoProgress{}, errors.New("automatic progress evidence exceeds 16 KiB")
+		return FlagProgress{}, errors.New("flag progress evidence exceeds 16 KiB")
+	}
+	if in.FlagCount > 0 && in.CorrectFlagCount >= in.FlagCount {
+		in.IsCompleted = true
 	}
 	in.UpdatedMS = time.Now().UnixMilli()
-	_, err := p.DB.Exec(`INSERT INTO auto_progress
+	_, err := p.DB.Exec(`INSERT INTO flag_progress
  (challenge_id,version,flag_count,correct_flag_count,cumulative_score,total_score,is_completed,evidence,updated_ms)
  VALUES(?,?,?,?,?,?,?,?,?)
  ON CONFLICT(challenge_id) DO UPDATE SET version=excluded.version,
@@ -114,9 +154,9 @@ func (p *Project) SetAutoProgress(in AutoProgress) (AutoProgress, error) {
 		in.ChallengeID, in.Version, in.FlagCount, in.CorrectFlagCount, in.CumulativeScore,
 		in.TotalScore, boolInt(in.IsCompleted), in.Evidence, in.UpdatedMS)
 	if err != nil {
-		return AutoProgress{}, err
+		return FlagProgress{}, err
 	}
-	_ = emit(p.DB, "auto_progress", in.ChallengeID, "", in.Evidence)
+	_ = emit(p.DB, "flag_progress", in.ChallengeID, "", in.Evidence)
 	return in, nil
 }
 
@@ -127,8 +167,8 @@ func boolInt(value bool) int {
 	return 0
 }
 
-func (p *Project) AutoAcceptedFlagCount(challengeID string, version int) (int, error) {
-	if err := p.ensureAutoProgress(); err != nil {
+func (p *Project) AcceptedFlagCount(challengeID string, version int) (int, error) {
+	if err := p.ensureFlagProgress(); err != nil {
 		return 0, err
 	}
 	var count int
@@ -138,8 +178,8 @@ func (p *Project) AutoAcceptedFlagCount(challengeID string, version int) (int, e
 	return count, err
 }
 
-func (p *Project) SetAutoHintLimit(challengeID string, version, limit int) error {
-	if err := p.ensureAutoProgress(); err != nil {
+func (p *Project) SetHintLimit(challengeID string, version, limit int) error {
+	if err := p.ensureFlagProgress(); err != nil {
 		return err
 	}
 	if limit < 0 {
@@ -152,60 +192,60 @@ func (p *Project) SetAutoHintLimit(challengeID string, version, limit int) error
 	if current != version {
 		return errors.New("hint policy does not match the current source version")
 	}
-	_, err := p.DB.Exec(`INSERT INTO auto_hint_policy(challenge_id,version,hint_limit,updated_ms)
+	_, err := p.DB.Exec(`INSERT INTO hint_policy(challenge_id,version,hint_limit,updated_ms)
  VALUES(?,?,?,?) ON CONFLICT(challenge_id) DO UPDATE SET version=excluded.version,
  hint_limit=excluded.hint_limit,updated_ms=excluded.updated_ms`, challengeID, version, limit, time.Now().UnixMilli())
 	return err
 }
 
-func (p *Project) AutoHintStatus(challengeID string, version int) (limit, used int, err error) {
-	if err = p.ensureAutoProgress(); err != nil {
+func (p *Project) HintStatus(challengeID string, version int) (limit, used int, err error) {
+	if err = p.ensureFlagProgress(); err != nil {
 		return
 	}
-	err = p.DB.QueryRow(`SELECT coalesce((SELECT hint_limit FROM auto_hint_policy WHERE challenge_id=? AND version=?),0),
- (SELECT count(*) FROM auto_hints WHERE challenge_id=? AND version=?)`, challengeID, version, challengeID, version).
+	err = p.DB.QueryRow(`SELECT coalesce((SELECT hint_limit FROM hint_policy WHERE challenge_id=? AND version=?),0),
+ (SELECT count(*) FROM hint_redemptions WHERE challenge_id=? AND version=?)`, challengeID, version, challengeID, version).
 		Scan(&limit, &used)
 	return
 }
 
-func (p *Project) RecordAutoHint(challengeID string, version int, reason, result string) (AutoHintRecord, error) {
-	if err := p.ensureAutoProgress(); err != nil {
-		return AutoHintRecord{}, err
+func (p *Project) RecordHint(challengeID string, version int, reason, result string) (HintRecord, error) {
+	if err := p.ensureFlagProgress(); err != nil {
+		return HintRecord{}, err
 	}
 	reason, result = strings.TrimSpace(reason), strings.TrimSpace(result)
 	if reason == "" || len(reason) > 2000 || len(result) > 64<<10 {
-		return AutoHintRecord{}, errors.New("invalid hint record")
+		return HintRecord{}, errors.New("invalid hint record")
 	}
-	limit, used, err := p.AutoHintStatus(challengeID, version)
+	limit, used, err := p.HintStatus(challengeID, version)
 	if err != nil {
-		return AutoHintRecord{}, err
+		return HintRecord{}, err
 	}
 	if limit > 0 && used >= limit {
-		return AutoHintRecord{}, errors.New("hint limit reached")
+		return HintRecord{}, errors.New("hint limit reached")
 	}
-	record := AutoHintRecord{ID: uuid.NewString(), ChallengeID: challengeID, Version: version,
+	record := HintRecord{ID: uuid.NewString(), ChallengeID: challengeID, Version: version,
 		Reason: reason, Result: result, CreatedMS: time.Now().UnixMilli()}
-	_, err = p.DB.Exec(`INSERT INTO auto_hints(id,challenge_id,version,reason,result,created_ms)
+	_, err = p.DB.Exec(`INSERT INTO hint_redemptions(id,challenge_id,version,reason,result,created_ms)
  VALUES(?,?,?,?,?,?)`, record.ID, record.ChallengeID, record.Version, record.Reason, record.Result, record.CreatedMS)
 	if err == nil {
-		_ = emit(p.DB, "auto_hint", challengeID, "", record.ID)
+		_ = emit(p.DB, "hint_redeemed", challengeID, "", record.ID)
 	}
 	return record, err
 }
 
-func (p *Project) AutoHintRecords(challengeID string, version int) ([]AutoHintRecord, error) {
-	if err := p.ensureAutoProgress(); err != nil {
+func (p *Project) HintRecords(challengeID string, version int) ([]HintRecord, error) {
+	if err := p.ensureFlagProgress(); err != nil {
 		return nil, err
 	}
 	rows, err := p.DB.Query(`SELECT id,challenge_id,version,reason,result,created_ms
- FROM auto_hints WHERE challenge_id=? AND version=? ORDER BY created_ms,id`, challengeID, version)
+ FROM hint_redemptions WHERE challenge_id=? AND version=? ORDER BY created_ms,id`, challengeID, version)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := []AutoHintRecord{}
+	out := []HintRecord{}
 	for rows.Next() {
-		var record AutoHintRecord
+		var record HintRecord
 		if err = rows.Scan(&record.ID, &record.ChallengeID, &record.Version, &record.Reason, &record.Result, &record.CreatedMS); err != nil {
 			return nil, err
 		}

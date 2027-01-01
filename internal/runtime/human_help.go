@@ -155,15 +155,13 @@ func (r *Runtime) sessionWaitState(sessionID, challengeID string, version int) s
 	}
 	var waiting bool
 	if err := r.P.DB.QueryRow(`SELECT EXISTS(SELECT 1 FROM human_requests h
- WHERE h.session_id=? AND h.challenge_id=? AND h.version=? AND h.status='waiting'
- AND NOT EXISTS(SELECT 1 FROM current_flags f WHERE f.challenge_id=h.challenge_id AND f.status='ACCEPTED'))`,
+ WHERE h.session_id=? AND h.challenge_id=? AND h.version=? AND h.status='waiting')`,
 		sessionID, challengeID, version).Scan(&waiting); err == nil && waiting {
 		return "waiting_user"
 	}
 	var state string
 	if err := r.P.DB.QueryRow(`SELECT e.state FROM challenge_environment e
- WHERE e.challenge_id=? AND e.version=? AND e.requested_by=?
- AND NOT EXISTS(SELECT 1 FROM current_flags f WHERE f.challenge_id=e.challenge_id AND f.status='ACCEPTED')`,
+ WHERE e.challenge_id=? AND e.version=? AND e.requested_by=?`,
 		challengeID, version, sessionID).Scan(&state); err == nil {
 		switch state {
 		case "awaiting_user":

@@ -61,11 +61,8 @@ CREATE VIEW current_flags AS
  SELECT f.id,(SELECT fs.session_id FROM flag_sources fs WHERE fs.flag_id=f.id
    AND fs.version=c.version ORDER BY fs.rowid LIMIT 1) AS session_id,
    f.challenge_id,f.value,f.status,f.receipt
- FROM challenges c JOIN flags f ON f.id=(
-  SELECT x.id FROM flags x WHERE x.challenge_id=c.id
-  AND EXISTS(SELECT 1 FROM flag_sources fs WHERE fs.flag_id=x.id AND fs.version=c.version)
-  ORDER BY x.status='ACCEPTED' DESC, x.status IN ('SUBMITTING','UNKNOWN') DESC, x.rowid DESC LIMIT 1
- );
+ FROM challenges c JOIN flags f ON f.challenge_id=c.id
+ WHERE EXISTS(SELECT 1 FROM flag_sources fs WHERE fs.flag_id=f.id AND fs.version=c.version);
 CREATE TABLE writeup_sessions (
  session_id TEXT PRIMARY KEY REFERENCES sessions(id),
  flag_id TEXT NOT NULL REFERENCES flags(id), version INTEGER NOT NULL
@@ -178,6 +175,22 @@ func (p *Project) Close() error {
 	return err
 }
 
+// Upgrade projects created by builds that exposed only one current candidate.
+// The view now contains every candidate tied to the challenge's current
+// revision; per-challenge policy lives in Runtime instead of this projection.
+func ensureCurrentFlagsView(db *sql.DB) error {
+	if _, err := db.Exec("DROP VIEW IF EXISTS current_flags"); err != nil {
+		return err
+	}
+	_, err := db.Exec(`CREATE VIEW current_flags AS
+ SELECT f.id,(SELECT fs.session_id FROM flag_sources fs WHERE fs.flag_id=f.id
+   AND fs.version=c.version ORDER BY fs.rowid LIMIT 1) AS session_id,
+   f.challenge_id,f.value,f.status,f.receipt
+ FROM challenges c JOIN flags f ON f.challenge_id=c.id
+ WHERE EXISTS(SELECT 1 FROM flag_sources fs WHERE fs.flag_id=f.id AND fs.version=c.version)`)
+	return err
+}
+
 func Create(root, name, mode string) (*Project, error) {
 	name = strings.TrimSpace(name)
 	if name == "" || (mode != "manual" && mode != "auto") {
@@ -283,6 +296,9 @@ func OpenListed(root string, i Info) (*Project, error) {
 	s, err := p.Session(i.MainID)
 	if err == nil && s.Role != "main" {
 		err = errors.New("invalid main session")
+	}
+	if err == nil {
+		err = ensureCurrentFlagsView(p.DB)
 	}
 	if err == nil {
 		err = p.recoverFlags()

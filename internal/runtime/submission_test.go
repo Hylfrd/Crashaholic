@@ -32,12 +32,12 @@ func TestSubmissionSessionPoolDeduplicatesConcurrentOpen(t *testing.T) {
 	var opens atomic.Int32
 	started := make(chan struct{})
 	gate := make(chan struct{})
-	open := func() (*contest.Client, contest.Discovery, error) {
+	open := func() (platformSession, contest.Discovery, error) {
 		if opens.Add(1) == 1 {
 			close(started)
 		}
 		<-gate
-		return &contest.Client{}, contest.Discovery{}, nil
+		return mcpPlatformSession{Client: &contest.Client{}}, contest.Discovery{}, nil
 	}
 	type result struct {
 		entry *submissionSession
@@ -68,8 +68,8 @@ func TestSubmissionSessionPoolDeduplicatesConcurrentOpen(t *testing.T) {
 	a.lease.release(false)
 	b.lease.release(false)
 	// A discarded (failed transport) session must not be handed out again.
-	c, cLease, err := pool.acquire(context.Background(), "fixture", func() (*contest.Client, contest.Discovery, error) {
-		return &contest.Client{}, contest.Discovery{}, nil
+	c, cLease, err := pool.acquire(context.Background(), "fixture", func() (platformSession, contest.Discovery, error) {
+		return mcpPlatformSession{Client: &contest.Client{}}, contest.Discovery{}, nil
 	})
 	if err != nil {
 		t.Fatal(err)

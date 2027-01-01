@@ -42,6 +42,7 @@ type Runtime struct {
 	hold                bool // explicit pause also holds fresh Main input; cold start accepts new messages
 	retrySleep          func(context.Context, time.Duration) error
 	autoGate            AutoAdmissionGate
+	hintMu              sync.Mutex
 	confirmMu           sync.Mutex
 	pendingSched        pendingScheduleConfirmation
 	pendingHelperGrants map[string]pendingHelperGrant
@@ -144,6 +145,9 @@ CREATE TABLE IF NOT EXISTS submission_bindings(
  challenge_path TEXT NOT NULL DEFAULT '',constants TEXT NOT NULL DEFAULT '{}',
  verdict_path TEXT NOT NULL DEFAULT '',accepted_values TEXT NOT NULL DEFAULT '[]',
  rejected_values TEXT NOT NULL DEFAULT '[]',updated_ms INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS hint_bindings(
+ server TEXT PRIMARY KEY,method TEXT NOT NULL,challenge_path TEXT NOT NULL,
+ constants TEXT NOT NULL DEFAULT '{}',updated_ms INTEGER NOT NULL);
 ` + activitySchema + materialSchema
 
 func Open(parent context.Context, p *project.Project, c settings.Config, run Runner) (*Runtime, error) {
@@ -161,7 +165,7 @@ func openRuntime(parent context.Context, p *project.Project, c settings.Config, 
 	if _, e := p.DB.Exec(tables); e != nil {
 		return nil, e
 	}
-	if e := p.EnsureAutoProgress(); e != nil {
+	if e := p.EnsureFlagProgress(); e != nil {
 		return nil, e
 	}
 	if _, e := p.DB.Exec(collabSchema); e != nil {
@@ -311,7 +315,7 @@ func (r *Runtime) Close() {
 	r.mu.Unlock()
 	r.wg.Wait()
 	r.clearProjectScratch()
-	runtimeSubmissionSessions.closePrefix(r.P.Info.ID + ":")
+	runtimePlatformSessions.closePrefix(r.P.Info.ID + ":")
 }
 func pulse(c chan struct{}) {
 	select {

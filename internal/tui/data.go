@@ -36,7 +36,9 @@ type topic struct {
 	Sessions                                      []session
 	Environment                                   *project.EnvironmentSlot
 	Checkpoint                                    project.CommandCheckpointSummary
-	AutoProgress                                  *project.AutoProgress
+	FlagProgress                                  *project.FlagProgress
+	AcceptedFlags                                 int
+	LocalPending                                  int
 	HintLimit, HintsUsed                          int
 }
 
@@ -115,7 +117,7 @@ func (b *backend) snapshot() (board, error) {
 			SubmissionStatus string                           `json:"submission_status"`
 			EnvironmentSlot  *project.EnvironmentSlot         `json:"environment_slot"`
 			Checkpoint       project.CommandCheckpointSummary `json:"checkpoint"`
-			AutoProgress     *project.AutoProgress            `json:"auto_progress"`
+			FlagProgress     *project.FlagProgress            `json:"flag_progress"`
 			HintLimit        int                              `json:"hint_limit"`
 			HintsUsed        int                              `json:"hints_used"`
 		}
@@ -157,10 +159,18 @@ func (b *backend) snapshot() (board, error) {
 	// Prefer an accepted flag over a later candidate. A rejected candidate
 	// must not hide a still-pending submission.
 	flags := make(map[string]project.Flag)
+	acceptedFlags := make(map[string]int)
+	localPending := make(map[string]int)
 	for _, f := range raw.Flags {
 		prev := flags[f.ChallengeID]
 		if prev.Status != "ACCEPTED" && (f.Status != "REJECTED" || prev.ID == "" || prev.Status == "REJECTED") {
 			flags[f.ChallengeID] = f
+		}
+		if f.Status == "ACCEPTED" {
+			acceptedFlags[f.ChallengeID]++
+		}
+		if f.Status == "DELIVERED" {
+			localPending[f.ChallengeID]++
 		}
 	}
 	for _, item := range raw.Challenges {
@@ -195,7 +205,8 @@ func (b *backend) snapshot() (board, error) {
 			Reviewable: reviewable, Unlinked: item.SubmissionStatus == "unlinked",
 			Calls: item.ModelCalls, Writeup: item.WriteupState, TaskState: item.TaskState,
 			Sessions: team(states), Environment: item.EnvironmentSlot, Checkpoint: item.Checkpoint,
-			AutoProgress: item.AutoProgress, HintLimit: item.HintLimit, HintsUsed: item.HintsUsed,
+			FlagProgress: item.FlagProgress, AcceptedFlags: acceptedFlags[c.ID], LocalPending: localPending[c.ID],
+			HintLimit: item.HintLimit, HintsUsed: item.HintsUsed,
 		})
 	}
 	if view.Summary.Sessions == 0 && len(usage) > 0 {

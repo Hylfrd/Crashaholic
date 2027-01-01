@@ -71,8 +71,9 @@ func observationByteBudget(server string) int {
 
 type observedTool struct {
 	tool.CoreTool
-	index  *observationIndex
-	method string
+	index   *observationIndex
+	method  string
+	observe func(any)
 }
 
 func (t *observedTool) Call(ctx context.Context, raw json.RawMessage, tc *tool.ToolContext) (tool.Result, error) {
@@ -85,6 +86,9 @@ func (t *observedTool) Call(ctx context.Context, raw json.RawMessage, tc *tool.T
 		return result, nil
 	}
 	data := observationData(text)
+	if t.observe != nil {
+		t.observe(data)
+	}
 	ref := t.index.add(t.method, raw, text, data)
 	if ref == "" {
 		return result, nil
@@ -611,6 +615,9 @@ func (r *Runtime) registrationToolsForTurn(server string, index *observationInde
 	out = append(out, observationReadTool(server, index))
 	if canMutate {
 		out = append(out, r.bindSubmissionTool(server, discovery))
+		if r.modePolicy().AutonomousHints() {
+			out = append(out, r.bindHintTool(server, discovery))
+		}
 		out = append(out, spec("record_submission_observation",
 			"核对当前项目保存的提交 observation 并登记唯一的 flag_id。必须匹配平台、候选和已绑定的字段，跨轮仍可用。accepted/rejected 必须给出返回中完整的 evidence 原文（完整字符串字段或完整返回，不是子串）；无法判定用 unknown。",
 			[]field{
@@ -916,7 +923,7 @@ func (r *Runtime) recordSubmissionObservation(server string, index *observationI
 		return nil, err
 	}
 	data, _ := item.data.(map[string]any)
-	if err := r.applyAutoSubmissionProgress(f, status, data); err != nil {
+	if err := r.applySubmissionProgress(f, status, data); err != nil {
 		return nil, err
 	}
 	pulse(r.network)

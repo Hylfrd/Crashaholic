@@ -37,17 +37,23 @@ func grouped(b board) board {
 }
 
 func flagState(t topic) (string, tcell.Color) {
-	if t.AutoProgress != nil {
-		if t.AutoProgress.IsCompleted || t.AutoProgress.FlagCount > 0 && t.AutoProgress.CorrectFlagCount >= t.AutoProgress.FlagCount {
+	if t.FlagProgress != nil {
+		if t.FlagProgress.IsCompleted || t.FlagProgress.FlagCount > 0 && t.FlagProgress.CorrectFlagCount >= t.FlagProgress.FlagCount {
 			return "已全部通过", green
 		}
-		if t.AutoProgress.FlagCount > 0 {
-			return fmt.Sprintf("已通过 %d/%d", t.AutoProgress.CorrectFlagCount, t.AutoProgress.FlagCount), mint
+		if t.FlagProgress.FlagCount > 0 {
+			return fmt.Sprintf("已通过 %d/%d", t.FlagProgress.CorrectFlagCount, t.FlagProgress.FlagCount), mint
 		}
-		if t.AutoProgress.CorrectFlagCount > 0 {
-			return fmt.Sprintf("已通过 %d", t.AutoProgress.CorrectFlagCount), mint
+		if t.FlagProgress.CorrectFlagCount > 0 {
+			return fmt.Sprintf("已通过 %d", t.FlagProgress.CorrectFlagCount), mint
 		}
 		return "进行中", dim
+	}
+	if t.AcceptedFlags > 1 {
+		if t.TaskState == "complete" {
+			return "已全部通过", green
+		}
+		return fmt.Sprintf("已通过 %d", t.AcceptedFlags), mint
 	}
 	switch t.FlagStatus {
 	case "DELIVERED":
@@ -70,6 +76,16 @@ func flagState(t topic) (string, tcell.Color) {
 		return "回执未知", gold
 	}
 	return "等待中", dim
+}
+
+func hintLabel(t topic) string {
+	if t.HintsUsed <= 0 {
+		return ""
+	}
+	if t.HintLimit > 0 {
+		return fmt.Sprintf("提示 %d/%d", t.HintsUsed, t.HintLimit)
+	}
+	return fmt.Sprintf("提示 %d", t.HintsUsed)
 }
 func reportState(t topic) (string, tcell.Color) {
 	if t.NoReport {
@@ -96,10 +112,22 @@ type statusSpan struct {
 }
 
 func stage(t topic) []statusSpan {
+	var parts []statusSpan
+	if t.FlagProgress != nil || t.AcceptedFlags > 0 || t.FlagStatus == "ACCEPTED" {
+		label, color := flagState(t)
+		parts = append(parts, statusSpan{text: "Flag " + label, color: color})
+		if hint := hintLabel(t); hint != "" {
+			parts = append(parts, statusSpan{text: "  " + hint, color: mint})
+		}
+	} else if hint := hintLabel(t); hint != "" {
+		parts = append(parts, statusSpan{text: hint, color: mint})
+	}
 	switch t.TaskState {
 	case "complete", "waiting_verdict":
-		f, c := flagState(t)
-		parts := []statusSpan{{text: "Flag " + f, color: c}}
+		if len(parts) == 0 {
+			f, c := flagState(t)
+			parts = append(parts, statusSpan{text: "Flag " + f, color: c})
+		}
 		if !t.NoReport && t.Writeup != "" && t.Writeup != "not_started" {
 			wp, c := reportState(t)
 			parts = append(parts, statusSpan{text: "   WP " + wp, color: c})
@@ -108,7 +136,10 @@ func stage(t topic) []statusSpan {
 	case "running", "idle", "":
 	default:
 		label, c := state(t.TaskState)
-		return []statusSpan{{text: label, color: c}}
+		if len(parts) == 0 {
+			return []statusSpan{{text: label, color: c}}
+		}
+		return append(parts, statusSpan{text: "   " + label, color: c})
 	}
 	running, solvers := "", 0
 	for _, s := range t.Sessions {
@@ -120,15 +151,31 @@ func stage(t topic) []statusSpan {
 		}
 	}
 	if solvers > 0 {
-		return []statusSpan{{text: fmt.Sprintf("Solver × %d  运行中", solvers), color: mint}}
+		run := statusSpan{text: fmt.Sprintf("Solver × %d  运行中", solvers), color: mint}
+		if len(parts) > 0 {
+			run.text = "   " + run.text
+			return append(parts, run)
+		}
+		return []statusSpan{run}
 	}
 	if running != "" {
-		return []statusSpan{{text: displayRole(running) + " 处理中", color: blue}}
+		run := statusSpan{text: displayRole(running) + " 处理中", color: blue}
+		if len(parts) > 0 {
+			run.text = "   " + run.text
+			return append(parts, run)
+		}
+		return []statusSpan{run}
 	}
 	if len(t.Sessions) == 0 {
+		if len(parts) > 0 {
+			return parts
+		}
 		return []statusSpan{{text: "等待分配", color: dim}}
 	}
 	label, c := state(t.TaskState)
+	if len(parts) > 0 {
+		return append(parts, statusSpan{text: "   " + label, color: c})
+	}
 	return []statusSpan{{text: label, color: c}}
 }
 func focus(t topic) int {
@@ -211,37 +258,48 @@ func (a *app) navigation() {
 
 func (a *app) dashboard() {
 	b := a.board
-	accepted, local, reports, autoFlags, autoTotal := 0, 0, 0, 0, 0
-	hasAutoProgress := false
+	accepted, local, reports, knownTotal := 0, 0, 0, 0
+	hasProgress, allKnown, multiFlag := false, true, false
 	topics := b.Topics
 	if len(topics) > 0 {
 		topics = topics[1:]
 	}
 	for _, t := range topics {
-		if t.AutoProgress != nil {
-			hasAutoProgress = true
-			accepted += t.AutoProgress.CorrectFlagCount
-			autoTotal += t.AutoProgress.FlagCount
+		count := t.AcceptedFlags
+		if count == 0 && t.FlagStatus == "ACCEPTED" {
+			count = 1
 		}
-	}
-	for _, t := range b.Topics {
-		if t.AutoProgress != nil {
-			continue
+		accepted += count
+		if count > 1 {
+			multiFlag = true
 		}
-		switch t.FlagStatus {
-		case "ACCEPTED":
-			accepted++
-		case "DELIVERED":
-			local++
+		pending := t.LocalPending
+		if pending == 0 && t.FlagStatus == "DELIVERED" {
+			pending = 1
 		}
+		local += pending
 		if t.Writeup == "delivered" {
 			reports++
 		}
+		if t.FlagProgress != nil && t.FlagProgress.FlagCount > 0 {
+			hasProgress = true
+			knownTotal += t.FlagProgress.FlagCount
+		} else {
+			allKnown = false
+			if t.FlagProgress != nil {
+				hasProgress = true
+			}
+		}
 	}
-	badge := fmt.Sprintf("通过 %d/%d", accepted, max(0, len(b.Topics)-1))
-	if hasAutoProgress {
-		autoFlags = accepted
-		badge = fmt.Sprintf("Flag %d/%d", autoFlags, autoTotal)
+	badge := ""
+	if hasProgress || multiFlag {
+		if allKnown && knownTotal > 0 {
+			badge = fmt.Sprintf("Flag %d/%d", accepted, knownTotal)
+		} else {
+			badge = fmt.Sprintf("已通过 %d 枚", accepted)
+		}
+	} else {
+		badge = fmt.Sprintf("通过 %d/%d", accepted, max(0, len(b.Topics)-1))
 	}
 	if local > 0 {
 		badge += fmt.Sprintf("  未提交 %d", local)

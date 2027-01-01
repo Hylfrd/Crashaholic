@@ -67,25 +67,30 @@ func (r *Runtime) conversationGet(a args) (any, error) {
 	}
 	team, _ := item["sessions"].([]SessionState)
 	item["session_count"] = len(team)
-	var current string
-	if err = r.P.DB.QueryRow("SELECT coalesce((SELECT id FROM current_flags WHERE challenge_id=?),'')", c.ID).Scan(&current); err != nil {
+	flags, err := r.P.CurrentFlagsFor(c.ID)
+	if err != nil {
 		return nil, err
 	}
-	item["flag_id"] = current
-	if r.P.Info.Mode == "auto" {
-		progress, progressErr := r.P.AutoProgress(c.ID, c.Version)
-		if progressErr == nil {
-			item["auto_progress"] = progress
-		} else if !errors.Is(progressErr, sql.ErrNoRows) {
-			return nil, progressErr
+	item["flags"] = flags
+	current := ""
+	for _, flag := range flags {
+		current = flag.ID
+		if flag.Status == "ACCEPTED" {
+			current = flag.ID
 		}
-		limit, used, hintErr := r.P.AutoHintStatus(c.ID, c.Version)
-		if hintErr != nil {
-			return nil, hintErr
-		}
-		item["hint_limit"] = limit
-		item["hints_used"] = used
 	}
+	item["flag_id"] = current
+	if progress, progressErr := r.P.FlagProgress(c.ID, c.Version); progressErr == nil {
+		item["flag_progress"] = progress
+	} else if !errors.Is(progressErr, sql.ErrNoRows) {
+		return nil, progressErr
+	}
+	limit, used, hintErr := r.P.HintStatus(c.ID, c.Version)
+	if hintErr != nil {
+		return nil, hintErr
+	}
+	item["hint_limit"] = limit
+	item["hints_used"] = used
 	delete(item, "sessions")
 	item["in_window"] = o.InWindow(r.P.Info.Mode)
 	return item, nil
@@ -167,9 +172,13 @@ func (r *Runtime) listConversations(a args) (any, error) {
  SELECT *,row_number() OVER (ORDER BY first_seq,seq) AS display_number FROM groups
 )
  SELECT c.seq,json_object('display_number',c.display_number,'challenge_id',c.id,'name',substr(c.name,1,240),'version',c.version,
- 'category',substr(c.category,1,80),'source',c.source,'paused',k.paused,'reason',k.reason,'verdict',f.status)
- FROM numbered c LEFT JOIN challenge_control k ON k.challenge_id=c.id
- LEFT JOIN current_flags f ON f.challenge_id=c.id WHERE c.seq<?`)
+ 'category',substr(c.category,1,80),'source',c.source,'paused',k.paused,'reason',k.reason,
+ 'verdict',coalesce((SELECT f.status FROM current_flags f WHERE f.challenge_id=c.id AND f.status='ACCEPTED' LIMIT 1),''),
+ 'accepted_flags',(SELECT count(*) FROM current_flags f WHERE f.challenge_id=c.id AND f.status='ACCEPTED'),
+ 'flag_count',coalesce((SELECT p.flag_count FROM flag_progress p WHERE p.challenge_id=c.id AND p.version=c.version),0),
+ 'correct_flag_count',coalesce((SELECT p.correct_flag_count FROM flag_progress p WHERE p.challenge_id=c.id AND p.version=c.version),0),
+ 'hints_used',(SELECT count(*) FROM hint_redemptions h WHERE h.challenge_id=c.id AND h.version=c.version))
+ FROM numbered c LEFT JOIN challenge_control k ON k.challenge_id=c.id WHERE c.seq<?`)
 }
 
 func (r *Runtime) sessionList(a args) (any, error) {
