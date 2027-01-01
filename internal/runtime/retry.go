@@ -41,7 +41,7 @@ func retryDelay(attempt int) time.Duration {
 	return seconds[attempt-1]*time.Second + time.Duration(time.Now().UnixNano()%int64(500*time.Millisecond))
 }
 
-func (r *Runtime) runAttempts(ctx context.Context, s project.Session, cfg agent.Config, preview *livePreview, run func(context.Context, int) (string, error)) (string, error, bool) {
+func (r *Engine) runAttempts(ctx context.Context, s project.Session, cfg agent.Config, preview *livePreview, run func(context.Context, int) (string, error)) (string, error, bool) {
 	observer := r.tokenObserver(s, cfg, preview.id)
 	record := observer.Finished
 	var recovered, modelFailed atomic.Bool
@@ -79,7 +79,7 @@ func (r *Runtime) runAttempts(ctx context.Context, s project.Session, cfg agent.
 	}
 }
 
-func (r *Runtime) sleepRetry(ctx context.Context, delay time.Duration) error {
+func (r *Engine) sleepRetry(ctx context.Context, delay time.Duration) error {
 	if r.retrySleep != nil {
 		return r.retrySleep(ctx, delay)
 	}

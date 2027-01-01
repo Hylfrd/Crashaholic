@@ -13,7 +13,7 @@ import (
 	"github.com/google/uuid"
 )
 
-func (r *Runtime) SendFiles(id, msg string, files []project.Upload) (int64, error) {
+func (r *Engine) SendFiles(id, msg string, files []project.Upload) (int64, error) {
 	if id == "" || id == "main" {
 		id = r.P.Info.MainID
 	}
@@ -30,8 +30,8 @@ func (r *Runtime) SendFiles(id, msg string, files []project.Upload) (int64, erro
 	if e != nil {
 		return 0, e
 	}
-	if strings.TrimSpace(msg) == "" && s.Role == "main" && r.P.Info.Mode == "manual" {
-		msg = "请将这批附件登记为一道新题。"
+	if strings.TrimSpace(msg) == "" && s.Role == "main" {
+		msg = r.defaultAttachmentMessage()
 	}
 	msg = strings.TrimSpace(msg + "\n附件 " + describeUploads(files) + "\nupload_ref=" + batch)
 	if s.Role != "main" {
@@ -44,7 +44,7 @@ func (r *Runtime) SendFiles(id, msg string, files []project.Upload) (int64, erro
 	return turn, e
 }
 
-func (r *Runtime) runTurn(ctx context.Context, cfg agent.Config, turn agent.LocalTurn, s project.Session, key, profile string) (string, error) {
+func (r *Engine) runTurn(ctx context.Context, cfg agent.Config, turn agent.LocalTurn, s project.Session, key, profile string) (string, error) {
 	o, err := r.Options()
 	if err != nil {
 		return "", err

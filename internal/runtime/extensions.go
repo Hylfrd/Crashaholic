@@ -13,7 +13,7 @@ import (
 	"github.com/Hylfrd/Crashaholic/internal/project"
 )
 
-func (r *Runtime) attachExtensions(ctx context.Context, s project.Session, turn *agent.LocalTurn, key string) func() {
+func (r *Engine) attachExtensions(ctx context.Context, s project.Session, turn *agent.LocalTurn, key string) func() {
 	if s.Role == "main" {
 		return func() {}
 	}

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Hylfrd/Crashaholic/agent"
+	"github.com/Hylfrd/Crashaholic/internal/manual"
 	"github.com/Hylfrd/Crashaholic/internal/project"
 	rt "github.com/Hylfrd/Crashaholic/internal/runtime"
 	"github.com/Hylfrd/Crashaholic/internal/settings"
@@ -46,6 +47,7 @@ func TestHistoryIncludesToolsReceiptsAndInterruptedCalls(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	runtime := manual.Wrap(r)
 	defer r.Close()
 	turn, err := r.SendFiles("main", "test", nil)
 	if err != nil {
@@ -59,12 +61,12 @@ func TestHistoryIncludesToolsReceiptsAndInterruptedCalls(t *testing.T) {
 	if err = db.Emit("progress", "topic", db.Info.MainID, "已登记"); err != nil {
 		t.Fatal(err)
 	}
-	if live := preview(r, "main"); !strings.Contains(live.Text, "公开回复") || live.ActivityVersion != 5 || live.Detail != "bash" {
+	if live := preview(runtime, "main"); !strings.Contains(live.Text, "公开回复") || live.ActivityVersion != 5 || live.Detail != "bash" {
 		t.Fatal(live)
 	}
-	verify := func(r *rt.Runtime, last string) {
+	verify := func(r *rt.Engine, last string) {
 		t.Helper()
-		entries, e := history(r, "main")
+		entries, e := history(manual.Wrap(r), "main")
 		if e != nil {
 			t.Fatal(e)
 		}

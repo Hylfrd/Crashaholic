@@ -23,7 +23,7 @@ func fixtureConfig(t *testing.T) settings.Config {
 	return cfg
 }
 
-func fixtureRuntime(t *testing.T, run rt.Runner) *rt.Runtime {
+func fixtureRuntime(t *testing.T, run rt.Runner) *rt.Engine {
 	t.Helper()
 	cfg := fixtureConfig(t)
 	p, e := project.Create(cfg.Root, "controls", "manual")

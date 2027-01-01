@@ -10,7 +10,7 @@ import (
 	"github.com/Hylfrd/Crashaholic/internal/project"
 )
 
-func (r *Runtime) challengeComplete(challengeID string) (bool, error) {
+func (r *Engine) challengeComplete(challengeID string) (bool, error) {
 	if r == nil || r.P == nil {
 		return false, nil
 	}
@@ -24,15 +24,15 @@ func (r *Runtime) challengeComplete(challengeID string) (bool, error) {
 	}
 	progress, err := r.P.FlagProgress(c.ID, c.Version)
 	if errors.Is(err, sql.ErrNoRows) {
-		return r.modePolicy().Completion(nil, accepted), nil
+		return r.completion(nil, accepted), nil
 	}
 	if err != nil {
 		return false, err
 	}
-	return r.modePolicy().Completion(&progress, accepted), nil
+	return r.completion(&progress, accepted), nil
 }
 
-func (r *Runtime) applySubmissionProgress(flag project.Flag, status string, data map[string]any) error {
+func (r *Engine) applySubmissionProgress(flag project.Flag, status string, data map[string]any) error {
 	c, err := r.P.Challenge(flag.ChallengeID)
 	if err != nil {
 		return err
@@ -80,7 +80,7 @@ func (r *Runtime) applySubmissionProgress(flag project.Flag, status string, data
 	return err
 }
 
-func (r *Runtime) resolveChallenge(id string) (project.Challenge, error) {
+func (r *Engine) resolveChallenge(id string) (project.Challenge, error) {
 	id = strings.TrimSpace(id)
 	c, err := r.P.Challenge(id)
 	if err == nil {
@@ -99,18 +99,18 @@ func (r *Runtime) resolveChallenge(id string) (project.Challenge, error) {
 }
 
 // ingestPlatformProgress updates progress from any platform response that
-// carries both a challenge identifier and recognized progress fields. Runtime
+// carries both a challenge identifier and recognized progress fields. Engine
 // owns this normalization so Main and solving roles never maintain a second
 // progress ledger.
-func (r *Runtime) ingestPlatformProgress(server string, data any) {
+func (r *Engine) ingestPlatformProgress(server string, data any) {
 	r.walkPlatformProgress(server, "", data)
 }
 
-func (r *Runtime) ingestPlatformProgressFor(server, externalID string, data any) {
+func (r *Engine) ingestPlatformProgressFor(server, externalID string, data any) {
 	r.walkPlatformProgress(server, strings.TrimSpace(externalID), data)
 }
 
-func (r *Runtime) walkPlatformProgress(server, currentExternalID string, data any) {
+func (r *Engine) walkPlatformProgress(server, currentExternalID string, data any) {
 	switch value := data.(type) {
 	case map[string]any:
 		if externalID := platformExternalID(value); externalID != "" {
@@ -133,7 +133,7 @@ func (r *Runtime) walkPlatformProgress(server, currentExternalID string, data an
 	}
 }
 
-func (r *Runtime) challengeByExternalID(server, externalID string) (project.Challenge, error) {
+func (r *Engine) challengeByExternalID(server, externalID string) (project.Challenge, error) {
 	all, err := r.P.Challenges()
 	if err != nil {
 		return project.Challenge{}, err
@@ -183,7 +183,7 @@ func platformProgressObject(data map[string]any) (map[string]any, bool) {
 	return out, recognized
 }
 
-func (r *Runtime) applyPlatformProgress(c project.Challenge, data map[string]any) error {
+func (r *Engine) applyPlatformProgress(c project.Challenge, data map[string]any) error {
 	progress, err := r.P.FlagProgress(c.ID, c.Version)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err

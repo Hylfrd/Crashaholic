@@ -11,7 +11,7 @@ import (
 	"github.com/Hylfrd/Crashaholic/internal/settings"
 )
 
-func (r *Runtime) openContest(ctx context.Context, id string) (*contest.Client, error) {
+func (r *Engine) openContest(ctx context.Context, id string) (*contest.Client, error) {
 	r.mu.Lock()
 	cfg := r.Config
 	r.mu.Unlock()
@@ -19,31 +19,19 @@ func (r *Runtime) openContest(ctx context.Context, id string) (*contest.Client, 
 }
 
 // Project configuration is local input. It must never become a model turn.
-func (r *Runtime) ImportContestJSON(document string) (settings.Config, error) {
+func (r *Engine) ImportContestJSON(document string) (settings.Config, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	o, err := r.Options()
 	if err != nil {
 		return r.Config, err
 	}
-	if r.P.Info.Mode == "auto" && !o.Paused {
-		return r.Config, errors.New("请先按 P 暂停项目再导入比赛配置，已填赛程会保留")
-	}
 	var input struct{ MCPServers map[string]json.RawMessage }
 	if json.Unmarshal([]byte(document), &input) != nil || len(input.MCPServers) != 1 {
 		return r.Config, errors.New("请单独粘贴一份完整的 mcpServers JSON")
 	}
-	if r.P.Info.Mode == "auto" && o.Server != "" && input.MCPServers[o.Server] == nil {
-		return r.Config, errors.New("请先在项目设置中取消现有服务绑定")
-	}
-	if r.P.Info.Mode == "manual" && o.Server != "" && input.MCPServers[o.Server] == nil {
-		var bound bool
-		if err := r.P.DB.QueryRow("SELECT EXISTS(SELECT 1 FROM challenges WHERE source=? AND external_id!='')", o.Server).Scan(&bound); err != nil {
-			return r.Config, err
-		}
-		if bound {
-			return r.Config, errors.New("已有平台题目，不能切换来源")
-		}
+	if err := r.validateContestImport(o, input.MCPServers); err != nil {
+		return r.Config, err
 	}
 	if len(r.active) != 0 {
 		return r.Config, errors.New("当前有会话在执行，请在本轮结束后导入 MCP 配置")
@@ -67,7 +55,7 @@ func (r *Runtime) ImportContestJSON(document string) (settings.Config, error) {
 	return r.Config, nil
 }
 
-func (r *Runtime) Discover(ctx context.Context) (contest.Discovery, error) {
+func (r *Engine) Discover(ctx context.Context) (contest.Discovery, error) {
 	o, err := r.Options()
 	if err != nil {
 		return contest.Discovery{}, err
@@ -85,7 +73,7 @@ func (r *Runtime) Discover(ctx context.Context) (contest.Discovery, error) {
 
 // Local delivery is independent of any competition API. Raw MCP calls and
 // receipt interpretation happen only in explicit Main turns.
-func (r *Runtime) exchange() {
+func (r *Engine) exchange() {
 	defer r.wg.Done()
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()

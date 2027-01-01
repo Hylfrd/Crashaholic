@@ -8,11 +8,11 @@ import (
 	"github.com/Hylfrd/Crashaholic/internal/project"
 )
 
-func (r *Runtime) Import(in project.Input) (project.Challenge, bool, error) {
+func (r *Engine) Import(in project.Input) (project.Challenge, bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	local := in.Source == "" || in.Source == "manual"
-	fromPlatform := !local || (r.P.Info.Mode == "auto" && in.ExternalID != "")
+	fromPlatform := !local || r.platformInput(in)
 	if fromPlatform && !r.live(in.Source) {
 		return project.Challenge{}, false, errors.New("contest is not live or source changed")
 	}
@@ -47,7 +47,7 @@ func (r *Runtime) Import(in project.Input) (project.Challenge, bool, error) {
 	err = r.intake(c)
 	return c, changed, err
 }
-func (r *Runtime) recoverInputs() error {
+func (r *Engine) recoverInputs() error {
 	all, err := r.P.Challenges()
 	if err != nil {
 		return err
@@ -62,7 +62,7 @@ func (r *Runtime) recoverInputs() error {
 
 // One triage session and one intake message per source revision. A restart
 // between publishing the files and queuing the turn repairs the missing turn.
-func (r *Runtime) intake(c project.Challenge) error {
+func (r *Engine) intake(c project.Challenge) error {
 	if _, err := r.P.DB.Exec("INSERT OR IGNORE INTO challenge_control(challenge_id) VALUES(?)", c.ID); err != nil {
 		return err
 	}

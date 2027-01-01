@@ -57,7 +57,7 @@ func (j *shellTask) running() bool {
 }
 
 // Called under r.mu. Reaping and completion do not take this lock.
-func (r *Runtime) stopJobs(cid, sid string) {
+func (r *Engine) stopJobs(cid, sid string) {
 	for _, j := range r.jobs {
 		if (cid == "" || cid == j.challenge) && (sid == "" || sid == j.owner) && j.running() {
 			j.cancel()
@@ -66,7 +66,7 @@ func (r *Runtime) stopJobs(cid, sid string) {
 	}
 }
 
-func (r *Runtime) startJob(ctx context.Context, s project.Session, a args, background bool, tools settings.Tools, shell string) (any, error) {
+func (r *Engine) startJob(ctx context.Context, s project.Session, a args, background bool, tools settings.Tools, shell string) (any, error) {
 	if strings.TrimSpace(a["command"]) == "" {
 		return nil, errors.New("empty command")
 	}
@@ -115,7 +115,7 @@ func shellArgs(shell, command string) []string {
 	}
 }
 
-func (r *Runtime) launch(call context.Context, s project.Session, shell, command string, timeout time.Duration, background bool, tools settings.Tools) (*shellTask, error) {
+func (r *Engine) launch(call context.Context, s project.Session, shell, command string, timeout time.Duration, background bool, tools settings.Tools) (*shellTask, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if call.Err() != nil {
@@ -212,7 +212,7 @@ func (j *shellTask) finish(ctx context.Context, cmd *exec.Cmd, err error) {
 	close(j.done)
 }
 
-func (r *Runtime) jobTools(s project.Session, tools settings.Tools) []tool.CoreTool {
+func (r *Engine) jobTools(s project.Session, tools settings.Tools) []tool.CoreTool {
 	if runtime.GOOS != "linux" || tools.Runtime == nil {
 		return nil
 	}
@@ -239,7 +239,7 @@ func (r *Runtime) jobTools(s project.Session, tools settings.Tools) []tool.CoreT
 	}
 }
 
-func (r *Runtime) job(sid, id string, stop bool) (any, error) {
+func (r *Engine) job(sid, id string, stop bool) (any, error) {
 	r.mu.Lock()
 	j := r.jobs[id]
 	r.mu.Unlock()

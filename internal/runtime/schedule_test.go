@@ -17,7 +17,7 @@ import (
 	"github.com/Hylfrd/Crashaholic/internal/settings"
 )
 
-func scheduleRuntime(t *testing.T, mode string, run Runner) (*Runtime, settings.Config) {
+func scheduleRuntime(t *testing.T, mode string, run Runner) (*Engine, settings.Config) {
 	t.Helper()
 	cfg, err := settings.Load(t.TempDir())
 	if err != nil {
@@ -239,7 +239,7 @@ func TestAutomaticClosePreservesMainConversationAndDoesNotResumeSchedule(t *test
 	}
 }
 
-func waitScheduleStatus(t *testing.T, r *Runtime, session, want string, count int) {
+func waitScheduleStatus(t *testing.T, r *Engine, session, want string, count int) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for {
@@ -255,7 +255,7 @@ func waitScheduleStatus(t *testing.T, r *Runtime, session, want string, count in
 	}
 }
 
-func scheduleToolFor(t *testing.T, r *Runtime, text, key string) tool.CoreTool {
+func scheduleToolFor(t *testing.T, r *Engine, text, key string) tool.CoreTool {
 	t.Helper()
 	o, err := r.Options()
 	if err != nil {
@@ -332,7 +332,7 @@ func TestMainScheduleToolOnlyExistsForAutomaticProjects(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer p.Close()
-	r := &Runtime{P: p}
+	r := &Engine{P: p}
 	for _, candidate := range r.mainTurnTools(Options{}, true, "开启赛程", "user:one") {
 		if candidate.Name() == "contest_schedule" {
 			t.Fatal("manual project exposed automatic schedule controls")

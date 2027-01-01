@@ -11,17 +11,26 @@ import (
 )
 
 // Project configuration belongs to the operator, never a model turn.
-func (r *Runtime) mainTools(s project.Session) []tool.CoreTool {
-	out := append(r.mainReads(), r.inboxTools()...)
+func (r *Engine) mainTools(s project.Session) []tool.CoreTool {
+	out := r.CoreMainTools(s)
+	if controller, ok := r.mainController(); ok {
+		return append(out, controller.MainTools(r, s)...)
+	}
 	if r.P.Info.Mode == "manual" {
 		out = append(out, r.listHumanRequests())
 	}
+	if r.redeemHintAvailable() {
+		out = append(out, r.redeemHintTool())
+	}
+	return out
+}
+
+// CoreMainTools are capability-independent Main tools shared by every mode.
+func (r *Engine) CoreMainTools(s project.Session) []tool.CoreTool {
+	out := append(r.mainReads(), r.inboxTools()...)
 	out = append(out, r.messenger(s), r.receiptTool(), r.listUploadsTool())
 	if r.submitFlagAvailable() {
 		out = append(out, r.submitFlagTool(s))
-	}
-	if r.redeemHintAvailable() {
-		out = append(out, r.redeemHintTool())
 	}
 	if r.materialStatusAvailable() {
 		out = append(out, r.materialStatusTool())
@@ -30,7 +39,21 @@ func (r *Runtime) mainTools(s project.Session) []tool.CoreTool {
 }
 
 // Only direct user turns can change local materials or conversation switches.
-func (r *Runtime) mainEdits(server, userText, turnKey string) []tool.CoreTool {
+func (r *Engine) mainEdits(server, userText, turnKey string) []tool.CoreTool {
+	out := r.CoreMainEdits(server, userText)
+	if controller, ok := r.mainController(); ok {
+		return append(out, controller.MainEdits(r, project.Session{}, server, userText, turnKey)...)
+	}
+	if r.P.Info.Mode == "auto" {
+		out = append(out, r.autoScheduleTool(userText, turnKey))
+	} else {
+		out = append(out, r.recordFlagVerdictTool(userText), r.answerUserHelpTool(), r.dismissUserHelpTool(), r.provideEnvironmentTool())
+	}
+	return out
+}
+
+// CoreMainEdits are operator-authorized edits available in both modes.
+func (r *Engine) CoreMainEdits(server, userText string) []tool.CoreTool {
 	out := []tool.CoreTool{
 		r.conversationCreateTool(server, userText, "", nil),
 		spec("conversation_control", "按用户要求管理单题，action 为 pause、resume、start 或 cancel。detail 填原因或补充信息。", []field{{name: "challenge_id"}, choice("action", "pause", "resume", "start", "cancel"), {name: "detail", optional: true}}, func(a args) (any, error) {
@@ -41,15 +64,10 @@ func (r *Runtime) mainEdits(server, userText, turnKey string) []tool.CoreTool {
 		}),
 		r.conversationUpdateTool("", nil),
 	}
-	if r.P.Info.Mode == "auto" {
-		out = append(out, r.autoScheduleTool(userText, turnKey))
-	} else {
-		out = append(out, r.recordFlagVerdictTool(userText), r.answerUserHelpTool(), r.dismissUserHelpTool(), r.provideEnvironmentTool())
-	}
 	return out
 }
 
-func (r *Runtime) autoScheduleTool(userText, turnKey string) tool.CoreTool {
+func (r *Engine) autoScheduleTool(userText, turnKey string) tool.CoreTool {
 	return spec("contest_schedule",
 		"手动控制当前自动项目的赛程：start 可提前开赛，stop 可立即关赛，手动状态会覆盖当前时间窗。用户提出请求时，本轮先传 confirmation=\"request\" 登记意图，再向用户说明影响并询问是否确认；只能在下一条用户消息中、用户明确同意后传 confirmation=\"user_confirmed\"。关赛不会中断正在进行的 Main 对话。",
 		[]field{
@@ -119,10 +137,11 @@ type pendingScheduleConfirmation struct {
 	at     time.Time
 }
 
-func (r *Runtime) clearPendingSchedule() {
+func (r *Engine) clearPendingSchedule() {
 	r.confirmMu.Lock()
 	r.pendingSched = pendingScheduleConfirmation{}
 	r.confirmMu.Unlock()
+	r.clearApplicationConfirmations()
 }
 
 func normalizeConfirmationText(text string) string {
@@ -209,13 +228,20 @@ func hasConfirmationWord(text, word string) bool {
 
 // A turn receives one capability snapshot, regardless of how the project
 // was created. Internal reports never acquire the operator's edit tools.
-func (r *Runtime) mainTurnTools(o Options, direct bool, userText, turnKey string) []tool.CoreTool {
-	var out []tool.CoreTool
-	if r.helperGrantAvailable() {
-		out = append(out, r.grantHelperCallsTool(direct, userText, turnKey))
-	}
+func (r *Engine) mainTurnTools(o Options, direct bool, userText, turnKey string) []tool.CoreTool {
+	out := r.coreMainTurnTools(direct, userText, turnKey)
 	if direct {
-		out = append(out, r.mainEdits(o.Server, userText, turnKey)...)
+		out = append(out, r.CoreMainEdits(o.Server, userText)...)
+		if controller, ok := r.mainController(); ok {
+			out = append(out, controller.MainEdits(r, project.Session{}, o.Server, userText, turnKey)...)
+		} else if r.P.Info.Mode == "auto" {
+			out = append(out, r.autoScheduleTool(userText, turnKey))
+		} else {
+			out = append(out, r.recordFlagVerdictTool(userText), r.answerUserHelpTool(), r.dismissUserHelpTool(), r.provideEnvironmentTool())
+		}
+	}
+	if controller, ok := r.mainController(); ok {
+		return append(out, controller.MainTurnTools(r, project.Session{}, o, direct, userText, turnKey)...)
 	}
 	if r.P.Info.Mode == "auto" && strings.HasPrefix(turnKey, "auto:admit:") && r.admissionGate() != nil {
 		out = append(out, spec("wait_for_environment",
@@ -247,7 +273,15 @@ func (r *Runtime) mainTurnTools(o Options, direct bool, userText, turnKey string
 	return out
 }
 
-func (r *Runtime) listUploadsTool() tool.CoreTool {
+func (r *Engine) coreMainTurnTools(direct bool, userText, turnKey string) []tool.CoreTool {
+	var out []tool.CoreTool
+	if r.helperGrantAvailable() {
+		out = append(out, r.grantHelperCallsTool(direct, userText, turnKey))
+	}
+	return out
+}
+
+func (r *Engine) listUploadsTool() tool.CoreTool {
 	return spec("list_uploads", "列出 Main 已持久化的上传批次及其文件（不读取大文件正文）。后续轮可用返回的 upload_ref 调用 conversation_create 或 conversation_update；平台题的补充进入独立本地层。", nil, func(a args) (any, error) {
 		main, err := r.P.Session(r.P.Info.MainID)
 		if err != nil {

@@ -9,7 +9,7 @@ import (
 	"github.com/Hylfrd/Crashaholic/agent"
 )
 
-func (r *Runtime) loop() {
+func (r *Engine) loop() {
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	defer r.wg.Done()
@@ -38,7 +38,7 @@ type pendingTurn struct {
 	profile           string
 }
 
-func (r *Runtime) dispatch() error {
+func (r *Engine) dispatch() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	o, err := r.Options()

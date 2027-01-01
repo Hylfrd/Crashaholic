@@ -34,7 +34,7 @@ func selectUploads(files []project.Upload, selector string) ([]project.Upload, e
 	return nil, fmt.Errorf("当前附件批次没有 %q", selector)
 }
 
-func (r *Runtime) resolveUploadBatch(ref string, fallbackFiles []project.Upload) ([]project.Upload, error) {
+func (r *Engine) resolveUploadBatch(ref string, fallbackFiles []project.Upload) ([]project.Upload, error) {
 	ref = strings.TrimSpace(ref)
 	if ref == "" {
 		return append([]project.Upload(nil), fallbackFiles...), nil
@@ -46,7 +46,7 @@ func (r *Runtime) resolveUploadBatch(ref string, fallbackFiles []project.Upload)
 	return r.P.Uploads(main, ref)
 }
 
-func (r *Runtime) conversationCreateTool(server, userText, defaultBatch string, defaultFiles []project.Upload) tool.CoreTool {
+func (r *Engine) conversationCreateTool(server, userText, defaultBatch string, defaultFiles []project.Upload) tool.CoreTool {
 	params := []field{
 		{name: "name", description: "本地题目名称。"},
 		{name: "description", description: "题面原文或清晰的本地材料说明。"},
@@ -96,7 +96,7 @@ func (r *Runtime) conversationCreateTool(server, userText, defaultBatch string, 
 	})
 }
 
-func (r *Runtime) conversationUpdateTool(defaultBatch string, defaultFiles []project.Upload) tool.CoreTool {
+func (r *Engine) conversationUpdateTool(defaultBatch string, defaultFiles []project.Upload) tool.CoreTool {
 	params := []field{
 		{name: "challenge_id"},
 		{name: "append_description", optional: true, description: "追加到题面末尾的用户原文。平台题只增加到本地补充层，不改平台原件。"},
@@ -140,7 +140,7 @@ func (r *Runtime) conversationUpdateTool(defaultBatch string, defaultFiles []pro
 // updateSource keeps manual updates and immutable platform supplements on the
 // same path. Platform snapshots are never overwritten; their local layers are
 // carried forward on every refresh.
-func (r *Runtime) updateSource(a args, files []project.Upload) (project.Challenge, error) {
+func (r *Engine) updateSource(a args, files []project.Upload) (project.Challenge, error) {
 	var c project.Challenge
 	text, hint, upload := a["append_description"], a["hint"], a["upload"]
 	if strings.TrimSpace(text) == "" && strings.TrimSpace(hint) == "" && strings.TrimSpace(upload) == "" {
@@ -163,7 +163,7 @@ func (r *Runtime) updateSource(a args, files []project.Upload) (project.Challeng
 	if version != "" && version != strconv.Itoa(c.Version) {
 		return c, fmt.Errorf("题目已更新到版本 %d，请重新核对", c.Version)
 	}
-	platform := (c.Source != "" && c.Source != "manual") || (r.P.Info.Mode == "auto" && c.ExternalID != "")
+	platform := r.platformChallenge(c)
 	if platform {
 		in, _, err := r.P.AddSupplement(c.ID, project.SupplementInput{
 			Description: text, Hints: nonEmptyHint(hint), Files: uploadFileRefs(selected),

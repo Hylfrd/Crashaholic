@@ -23,7 +23,7 @@ type hintBinding struct {
 	Constants     map[string]any
 }
 
-func (r *Runtime) hintBinding(server string) (hintBinding, bool, error) {
+func (r *Engine) hintBinding(server string) (hintBinding, bool, error) {
 	var b hintBinding
 	var constants string
 	err := r.P.DB.QueryRow(`SELECT server,method,challenge_path,constants
@@ -40,9 +40,9 @@ func (r *Runtime) hintBinding(server string) (hintBinding, bool, error) {
 	return b, true, nil
 }
 
-func (r *Runtime) bindHintTool(server string, discovery contest.Discovery) tool.CoreTool {
+func (r *Engine) bindHintTool(server string, discovery contest.Discovery) tool.CoreTool {
 	return spec(bindHintToolName,
-		"把当前平台真实的 Hint 兑换方法交给 Runtime 接管。method 是平台原始方法名；challenge_path 是写入当前题号的 JSON Pointer；constants_json 是每次调用附带的 JSON 对象。绑定后不要再直接调用该方法，统一使用 redeem_hint，让 Runtime 在调用前检查次数、调用后保存实际提示。",
+		"把当前平台真实的 Hint 兑换方法交给 Engine 接管。method 是平台原始方法名；challenge_path 是写入当前题号的 JSON Pointer；constants_json 是每次调用附带的 JSON 对象。绑定后不要再直接调用该方法，统一使用 redeem_hint，让 Engine 在调用前检查次数、调用后保存实际提示。",
 		[]field{
 			{name: "method"},
 			{name: "challenge_path", description: "JSON Pointer，例如 /challenge_id 或 /unique_code。"},
@@ -52,7 +52,7 @@ func (r *Runtime) bindHintTool(server string, discovery contest.Discovery) tool.
 		})
 }
 
-func (r *Runtime) bindHint(server string, discovery contest.Discovery, a args) (any, error) {
+func (r *Engine) bindHint(server string, discovery contest.Discovery, a args) (any, error) {
 	method := strings.TrimSpace(a["method"])
 	challengePath := strings.TrimSpace(a["challenge_path"])
 	def, ok := findContestTool(discovery, method)
@@ -94,29 +94,38 @@ func (r *Runtime) bindHint(server string, discovery contest.Discovery, a args) (
 	}, nil
 }
 
-func (r *Runtime) redeemHintAvailable() bool {
-	if r == nil || r.P == nil || !r.modePolicy().AutonomousHints() {
+func (r *Engine) redeemHintAvailable() bool {
+	if r == nil || r.P == nil || !r.autonomousHints() {
+		return false
+	}
+	return r.HintAvailable()
+}
+
+// HintAvailable reports whether the project has a selected platform whose
+// Hint capability can be offered. The concrete Auto runtime decides whether
+// Main should receive the autonomous redemption tool.
+func (r *Engine) HintAvailable() bool {
+	if r == nil || r.P == nil {
 		return false
 	}
 	o, err := r.Options()
 	return err == nil && strings.TrimSpace(o.Server) != ""
 }
 
-func (r *Runtime) redeemHintTool() tool.CoreTool {
+func (r *Engine) redeemHintTool() tool.CoreTool {
 	return ctxSpec("redeem_hint",
-		"由 Runtime 兑换一道题的平台 Hint 并记录实际返回。仅在判断 Hint 能解除当前关键不确定性、且潜在扣分值得时调用；同一个未知结果不要自动重试。首次使用前若尚未绑定，先用 discover_contest 查看真实 schema，再调用 bind_hint_request；conversation_get 可查看 hints_used 和 hint_limit。",
+		"由 Engine 兑换一道题的平台 Hint 并记录实际返回。仅在判断 Hint 能解除当前关键不确定性、且潜在扣分值得时调用；同一个未知结果不要自动重试。首次使用前若尚未绑定，先用 discover_contest 查看真实 schema，再调用 bind_hint_request；conversation_get 可查看 hints_used 和 hint_limit。",
 		[]field{
 			{name: "challenge_id", description: "本地题目 ID 或平台题号。"},
 			{name: "reason", description: "为什么此刻值得兑换 Hint。"},
 		}, func(ctx context.Context, a args) (any, error) {
-			return r.redeemHint(ctx, a["challenge_id"], a["reason"])
+			return r.RedeemHint(ctx, a["challenge_id"], a["reason"])
 		})
 }
 
-func (r *Runtime) redeemHint(ctx context.Context, challengeID, reason string) (any, error) {
-	if !r.modePolicy().AutonomousHints() {
-		return nil, errors.New("当前模式不能自主兑换平台 Hint")
-	}
+// RedeemHint performs the guarded platform redemption. Authorization to expose
+// this capability belongs to the concrete mode runtime.
+func (r *Engine) RedeemHint(ctx context.Context, challengeID, reason string) (any, error) {
 	c, err := r.resolveChallenge(challengeID)
 	if err != nil {
 		return nil, err

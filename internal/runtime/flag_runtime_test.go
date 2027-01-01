@@ -106,7 +106,7 @@ func TestAutoMainNoLongerOwnsProgressOrHintLedgerTools(t *testing.T) {
 		}
 		return false
 	}
-	names := func(runtime *Runtime, s project.Session) []string {
+	names := func(runtime *Engine, s project.Session) []string {
 		var out []string
 		for _, available := range runtime.tools(s) {
 			out = append(out, available.Name())
@@ -198,7 +198,7 @@ func TestRedeemHintUsesRuntimeBindingAndEnforcesLimit(t *testing.T) {
 	if err = p.SetHintLimit(challenge.ID, challenge.Version, 1); err != nil {
 		t.Fatal(err)
 	}
-	got, err := runtime.redeemHint(context.Background(), challenge.ID, "resolve the remaining encoding ambiguity")
+	got, err := runtime.RedeemHint(context.Background(), challenge.ID, "resolve the remaining encoding ambiguity")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,7 +213,7 @@ func TestRedeemHintUsesRuntimeBindingAndEnforcesLimit(t *testing.T) {
 	if err != nil || limit != 1 || used != 1 {
 		t.Fatalf("hint status=%d/%d err=%v", used, limit, err)
 	}
-	got, err = runtime.redeemHint(context.Background(), challenge.ID, "second call must not spend again")
+	got, err = runtime.RedeemHint(context.Background(), challenge.ID, "second call must not spend again")
 	if err != nil {
 		t.Fatal(err)
 	}

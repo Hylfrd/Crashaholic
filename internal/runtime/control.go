@@ -22,7 +22,7 @@ type ChallengeControl struct {
 	Verdict string `json:"verdict,omitempty"`
 }
 
-func (r *Runtime) control(id string) (ChallengeControl, error) {
+func (r *Engine) control(id string) (ChallengeControl, error) {
 	if err := r.P.EnsureFlagProgress(); err != nil {
 		return ChallengeControl{}, err
 	}
@@ -46,7 +46,7 @@ func (r *Runtime) control(id string) (ChallengeControl, error) {
 	if flagErr != nil {
 		return c, flagErr
 	}
-	c.Verdict = r.modePolicy().WaitingStatus(flags)
+	c.Verdict = r.waitingStatus(flags)
 	return c, err
 }
 
@@ -137,11 +137,11 @@ func (c ChallengeControl) allows(role string) bool {
 }
 
 // Called under r.mu. Queued sessions do not consume capacity.
-func (r *Runtime) available(s project.Session, c ChallengeControl) bool {
+func (r *Engine) available(s project.Session, c ChallengeControl) bool {
 	return r.availableRole(s, c, s.Role)
 }
 
-func (r *Runtime) availableRole(s project.Session, c ChallengeControl, policyRole string) bool {
+func (r *Engine) availableRole(s project.Session, c ChallengeControl, policyRole string) bool {
 	if !c.allows(policyRole) {
 		return false
 	}
@@ -157,7 +157,7 @@ func (r *Runtime) availableRole(s project.Session, c ChallengeControl, policyRol
 	return limit > 0
 }
 
-func (r *Runtime) SetSolverLimit(id string, n int) error {
+func (r *Engine) SetSolverLimit(id string, n int) error {
 	if n < 1 || n > 4 {
 		return errors.New("solver limit must be 1 to 4")
 	}
@@ -173,7 +173,7 @@ func (r *Runtime) SetSolverLimit(id string, n int) error {
 	return r.P.Emit("solver_limit", id, r.P.Info.MainID, fmt.Sprint(n))
 }
 
-func (r *Runtime) ControlChallenge(id, action, detail string) error {
+func (r *Engine) ControlChallenge(id, action, detail string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	state, e := r.control(id)
@@ -238,7 +238,7 @@ func (r *Runtime) ControlChallenge(id, action, detail string) error {
 // WaitForEnvironment parks a registered challenge until Main or the host
 // explicitly resumes it. Unlike a generic blocker, this is a named deferred
 // state that maintenance and scheduling both understand.
-func (r *Runtime) WaitForEnvironment(sessionID, reason string) (map[string]any, error) {
+func (r *Engine) WaitForEnvironment(sessionID, reason string) (map[string]any, error) {
 	if sessionID == "" || sessionID == "main" {
 		sessionID = r.P.Info.MainID
 	}
@@ -291,7 +291,7 @@ func (r *Runtime) WaitForEnvironment(sessionID, reason string) (map[string]any, 
 	}, nil
 }
 
-func (r *Runtime) halt(id, reason, detail string) error {
+func (r *Engine) halt(id, reason, detail string) error {
 	if _, e := r.P.DB.Exec("UPDATE challenge_control SET reason=?,detail=? WHERE challenge_id=?", reason, detail, id); e != nil {
 		return e
 	}
@@ -334,7 +334,7 @@ func (r *Runtime) halt(id, reason, detail string) error {
 }
 
 // A later report handled by Triage must not restart a stalled Command.
-func (r *Runtime) challengeOwner(id string) (sid string, needsReview bool, err error) {
+func (r *Engine) challengeOwner(id string) (sid string, needsReview bool, err error) {
 	err = r.P.DB.QueryRow(`SELECT s.id,coalesce((
  SELECT status IN ('interrupted','failed','timed_out','stalled','cancelled')
  FROM turns WHERE session_id=s.id ORDER BY finished_ms DESC,id DESC LIMIT 1),0)
@@ -355,7 +355,7 @@ func excerpt(s string) string {
 	return s
 }
 
-func (r *Runtime) message(from project.Session, id, msg string) (int64, error) {
+func (r *Engine) message(from project.Session, id, msg string) (int64, error) {
 	if id == "main" {
 		id = r.P.Info.MainID
 	}
@@ -392,7 +392,7 @@ func peerMessage(from project.Session, msg string) string {
 
 // Housekeeping has no model of its own. Only revisit idle challenges after a
 // quiet interval. Don't replay interrupted turns or poll a pending receipt.
-func (r *Runtime) maintain() error {
+func (r *Engine) maintain() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.paused {

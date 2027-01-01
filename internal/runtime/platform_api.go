@@ -40,7 +40,7 @@ func platformDiscovery() contest.Discovery {
 		},
 	}
 	return contest.Discovery{Tools: []contest.Tool{
-		{Name: contest.EventStreamTool, Description: "Runtime 使用的比赛快照事件流。", InputSchema: eventSchema,
+		{Name: contest.EventStreamTool, Description: "Engine 使用的比赛快照事件流。", InputSchema: eventSchema,
 			Annotations: map[string]any{"readOnlyHint": true, "destructiveHint": false}},
 		{Name: "list_challenges", Description: "列出比赛任务中的全部题目和当前多 Flag 进度。",
 			InputSchema: schemaFor(nil), Annotations: map[string]any{"readOnlyHint": true, "destructiveHint": false}},

@@ -13,7 +13,7 @@ const insertTurn = project.InsertTurn
 const insertTurnPriority = `INSERT INTO turns(session_id,message,queued_ms,request_key,priority)
 VALUES(?,?,?,NULLIF(?,''),?) ON CONFLICT(request_key) DO NOTHING`
 
-func (r *Runtime) resumeWithMessage(s project.Session, msg, key string) (int64, error) {
+func (r *Engine) resumeWithMessage(s project.Session, msg, key string) (int64, error) {
 	o, err := r.Options()
 	if err != nil {
 		return 0, err
@@ -44,13 +44,13 @@ func (r *Runtime) resumeWithMessage(s project.Session, msg, key string) (int64, 
 	return id, nil
 }
 
-func (r *Runtime) enqueue(s project.Session, msg, key string) (int64, error) {
+func (r *Engine) enqueue(s project.Session, msg, key string) (int64, error) {
 	return r.enqueuePriority(s, msg, key, 0)
 }
 
 // enqueuePriority records a queued turn with an explicit scheduler priority.
 // Higher values run first within a session; id remains the tie breaker.
-func (r *Runtime) enqueuePriority(s project.Session, msg, key string, priority int) (int64, error) {
+func (r *Engine) enqueuePriority(s project.Session, msg, key string, priority int) (int64, error) {
 	if strings.TrimSpace(msg) == "" || len(msg) > 1<<20 {
 		return 0, errors.New("empty or oversized message")
 	}
@@ -59,7 +59,7 @@ func (r *Runtime) enqueuePriority(s project.Session, msg, key string, priority i
 	}
 	// Only a fresh, valid client message to manual Main acts like pressing P.
 	// Persist both changes together; a failed upload or insert must not resume anything.
-	if s.Role == "main" && r.P.Info.Mode == "manual" && userTurn(key) {
+	if s.Role == "main" && r.resumeMainOnUser() && userTurn(key) {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		if r.paused && !r.hold {
@@ -89,7 +89,7 @@ func (r *Runtime) enqueuePriority(s project.Session, msg, key string, priority i
 	pulse(r.wake)
 	return id, nil
 }
-func (r *Runtime) Send(id, msg string) (int64, error) {
+func (r *Engine) Send(id, msg string) (int64, error) {
 	if id == "" || id == "main" {
 		id = r.P.Info.MainID
 	}
@@ -102,7 +102,7 @@ func (r *Runtime) Send(id, msg string) (int64, error) {
 
 // enqueueSystem records a host-generated continuation with an explicit
 // request key so transcript rendering never mistakes it for user input.
-func (r *Runtime) enqueueSystem(id, msg, kind string) (int64, error) {
+func (r *Engine) enqueueSystem(id, msg, kind string) (int64, error) {
 	if id == "" || id == "main" {
 		id = r.P.Info.MainID
 	}
@@ -115,7 +115,7 @@ func (r *Runtime) enqueueSystem(id, msg, kind string) (int64, error) {
 
 // EnqueueAuto inserts one idempotent host-generated Main turn. Automatic
 // messages use their own namespace and never inherit direct-user edit tools.
-func (r *Runtime) EnqueueAuto(key, msg string) (int64, bool, error) {
+func (r *Engine) EnqueueAuto(key, msg string) (int64, bool, error) {
 	if err := validateAutoTurnKey(key); err != nil {
 		return 0, false, err
 	}
@@ -133,7 +133,7 @@ func (r *Runtime) EnqueueAuto(key, msg string) (int64, bool, error) {
 // enqueueMainUrgent sends a high-priority host notice to Main and merges it
 // into an existing queued notice of the same tag. This keeps bursts of user
 // help or environment requests from creating a queue of one-message turns.
-func (r *Runtime) enqueueMainUrgent(tag, msg string) (int64, error) {
+func (r *Engine) enqueueMainUrgent(tag, msg string) (int64, error) {
 	s, err := r.P.Session(r.P.Info.MainID)
 	if err != nil {
 		return 0, err

@@ -14,7 +14,7 @@ func userTurn(key string) bool {
 	return strings.HasPrefix(key, "user:") || strings.HasPrefix(key, "upload:")
 }
 
-func (r *Runtime) mainReads() []tool.CoreTool {
+func (r *Engine) mainReads() []tool.CoreTool {
 	optionalID := field{name: "challenge_id", optional: true}
 	paging := func(base ...field) []field {
 		return append(base, field{name: "before", min: 1, max: 1<<53 - 1, optional: true, description: "按最新在前翻页，传上页 next_before。"},
@@ -35,7 +35,7 @@ func (r *Runtime) mainReads() []tool.CoreTool {
 	}
 }
 
-func (r *Runtime) summary(args) (any, error) {
+func (r *Engine) summary(args) (any, error) {
 	o, err := r.Options()
 	if err != nil {
 		return nil, err
@@ -49,10 +49,10 @@ func (r *Runtime) summary(args) (any, error) {
  (SELECT count(*) FROM turns WHERE status='running'),(SELECT count(*) FROM turns WHERE status='queued'),
  count(*) FILTER(WHERE status='ACCEPTED'),count(*) FILTER(WHERE status='DELIVERED'),count(*) FILTER(WHERE status='UNKNOWN'),
  (SELECT coalesce(max(id),0) FROM events) FROM current_flags`).Scan(&total, &running, &queued, &accepted, &delivered, &unknown, &last)
-	return map[string]any{"inbox_unread": unread, "name": r.P.Info.Name, "mode": r.P.Info.Mode, "options": o, "in_window": o.InWindow(r.P.Info.Mode), "conversations": total, "running_turns": running, "queued_turns": queued, "accepted": accepted, "delivered_local": delivered, "unknown": unknown, "latest_event": last}, err
+	return map[string]any{"inbox_unread": unread, "name": r.P.Info.Name, "mode": r.P.Info.Mode, "options": o, "in_window": r.runOpen(o), "conversations": total, "running_turns": running, "queued_turns": queued, "accepted": accepted, "delivered_local": delivered, "unknown": unknown, "latest_event": last}, err
 }
 
-func (r *Runtime) conversationGet(a args) (any, error) {
+func (r *Engine) conversationGet(a args) (any, error) {
 	c, err := r.P.Challenge(a["challenge_id"])
 	if err != nil {
 		return nil, err
@@ -92,11 +92,11 @@ func (r *Runtime) conversationGet(a args) (any, error) {
 	item["hint_limit"] = limit
 	item["hints_used"] = used
 	delete(item, "sessions")
-	item["in_window"] = o.InWindow(r.P.Info.Mode)
+	item["in_window"] = r.runOpen(o)
 	return item, nil
 }
 
-func (r *Runtime) mainFile(op string) func(args) (any, error) {
+func (r *Engine) mainFile(op string) func(args) (any, error) {
 	return func(a args) (any, error) {
 		c, err := r.P.Challenge(a["challenge_id"])
 		if err != nil {
@@ -115,7 +115,7 @@ func (r *Runtime) mainFile(op string) func(args) (any, error) {
 
 // The query selects a stable integer cursor and a bounded JSON row. Apply
 // pagination after filtering, so noisy events cannot push reports out of view.
-func (r *Runtime) feed(a args, query string, params ...any) (any, error) {
+func (r *Engine) feed(a args, query string, params ...any) (any, error) {
 	before, err := pageNumber(a, "before", 1<<53-1, 1, 1<<53-1)
 	if err != nil {
 		return nil, err
@@ -163,7 +163,7 @@ func (r *Runtime) feed(a args, query string, params ...any) (any, error) {
 	return out, rows.Err()
 }
 
-func (r *Runtime) listConversations(a args) (any, error) {
+func (r *Engine) listConversations(a args) (any, error) {
 	return r.feed(a, `WITH topics AS (
  SELECT rowid AS seq,*,coalesce(nullif(lower(trim(category)),''),'未分类') AS grp FROM challenges
 ), groups AS (
@@ -181,7 +181,7 @@ func (r *Runtime) listConversations(a args) (any, error) {
  FROM numbered c LEFT JOIN challenge_control k ON k.challenge_id=c.id WHERE c.seq<?`)
 }
 
-func (r *Runtime) sessionList(a args) (any, error) {
+func (r *Engine) sessionList(a args) (any, error) {
 	id := a["challenge_id"]
 	if _, e := r.P.Challenge(id); e != nil {
 		return nil, e
@@ -194,7 +194,7 @@ func (r *Runtime) sessionList(a args) (any, error) {
  WHERE s.challenge_id=? AND s.rowid<?`, id)
 }
 
-func (r *Runtime) sessionStatus(a args) (any, error) {
+func (r *Engine) sessionStatus(a args) (any, error) {
 	s, err := r.P.Session(a["session_id"])
 	if err != nil {
 		return nil, err
@@ -213,7 +213,7 @@ func (r *Runtime) sessionStatus(a args) (any, error) {
 	return nil, errors.New("会话不存在")
 }
 
-func (r *Runtime) sessionHistory(a args) (any, error) {
+func (r *Engine) sessionHistory(a args) (any, error) {
 	s, err := r.P.Session(a["session_id"])
 	if err != nil {
 		return nil, err
@@ -237,14 +237,14 @@ func (r *Runtime) sessionHistory(a args) (any, error) {
  FROM turns t LEFT JOIN turn_versions v ON v.turn_id=t.id WHERE t.session_id=? AND t.id<?`, s.ID)
 }
 
-func (r *Runtime) eventPage(a args) (any, error) {
+func (r *Engine) eventPage(a args) (any, error) {
 	id := a["challenge_id"]
 	query := `SELECT id,json_object('id',id,'time_ms',created_ms,'kind',kind,'challenge_id',challenge_id,'session_id',session_id,
  'detail',substr(detail,1,800)) FROM events WHERE (?='' OR challenge_id=?) AND id>?`
 	return r.feed(a, query+" AND id<?", id, id, 0)
 }
 
-func (r *Runtime) deliveryPage(a args) (any, error) {
+func (r *Engine) deliveryPage(a args) (any, error) {
 	id := a["challenge_id"]
 	return r.feed(a, `SELECT f.rowid,json_object('flag_id',f.id,'challenge_id',f.challenge_id,'status',f.status,'session_id',f.session_id,
  'value',f.value,'receipt',substr(f.receipt,1,1200),'current',EXISTS(SELECT 1 FROM current_flags x WHERE x.id=f.id),

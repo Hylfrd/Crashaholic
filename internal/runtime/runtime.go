@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"sync"
 	"time"
 
@@ -17,10 +18,24 @@ import (
 )
 
 type Runner func(context.Context, agent.Config, agent.LocalTurn) (string, error)
-type Runtime struct {
+
+// Application is the mode-specific control plane attached to the shared
+// execution engine. The engine itself never selects Manual or Auto behaviour;
+// concrete runtimes in internal/manual and internal/auto provide it.
+type Application interface {
+	Mode() string
+}
+
+// ApplicationFactory receives the newly constructed engine so a mode runtime
+// can keep the engine private while implementing the narrow controller
+// interfaces the engine consumes.
+type ApplicationFactory func(*Engine) Application
+
+type Engine struct {
 	P          *project.Project
 	Config     settings.Config
 	run        Runner
+	app        Application
 	ctx        context.Context
 	cancel     context.CancelCauseFunc
 	mu         sync.Mutex
@@ -151,18 +166,29 @@ CREATE TABLE IF NOT EXISTS hint_bindings(
  constants TEXT NOT NULL DEFAULT '{}',updated_ms INTEGER NOT NULL);
 ` + activitySchema + materialSchema
 
-func Open(parent context.Context, p *project.Project, c settings.Config, run Runner) (*Runtime, error) {
-	return openRuntime(parent, p, c, run, false)
+func Open(parent context.Context, p *project.Project, c settings.Config, run Runner) (*Engine, error) {
+	return openRuntime(parent, p, c, run, false, nil)
 }
 
 // OpenPaused is the service cold-start path. Manual projects are disarmed
 // before workers see saved queue; automatic projects preserve their explicit
 // time-window/manual-override state across service restarts.
-func OpenPaused(parent context.Context, p *project.Project, c settings.Config, run Runner) (*Runtime, error) {
-	return openRuntime(parent, p, c, run, true)
+func OpenPaused(parent context.Context, p *project.Project, c settings.Config, run Runner) (*Engine, error) {
+	return openRuntime(parent, p, c, run, true, nil)
 }
 
-func openRuntime(parent context.Context, p *project.Project, c settings.Config, run Runner, managed bool) (*Runtime, error) {
+// OpenWithApplication opens the shared engine for a concrete mode runtime.
+func OpenWithApplication(parent context.Context, p *project.Project, c settings.Config, run Runner, application ApplicationFactory) (*Engine, error) {
+	return openRuntime(parent, p, c, run, false, application)
+}
+
+// OpenPausedWithApplication is the service cold-start path for a concrete
+// mode runtime.
+func OpenPausedWithApplication(parent context.Context, p *project.Project, c settings.Config, run Runner, application ApplicationFactory) (*Engine, error) {
+	return openRuntime(parent, p, c, run, true, application)
+}
+
+func openRuntime(parent context.Context, p *project.Project, c settings.Config, run Runner, managed bool, application ApplicationFactory) (*Engine, error) {
 	if _, e := p.DB.Exec(tables); e != nil {
 		return nil, e
 	}
@@ -178,32 +204,50 @@ func openRuntime(parent context.Context, p *project.Project, c settings.Config, 
 	if err := ensureOptionsColumns(p.DB); err != nil {
 		return nil, err
 	}
-	if _, e := p.DB.Exec("INSERT OR IGNORE INTO options(id,writeups) VALUES(1,?)", p.Info.Mode == "manual"); e != nil {
-		return nil, e
-	}
-	// Manual projects never inherit an old run switch. Automatic projects use
-	// the persisted time window and manual override as their run state.
-	if managed && p.Info.Mode == "manual" {
-		if _, e := p.DB.Exec("UPDATE options SET paused=1,manual_start=0"); e != nil {
-			return nil, e
-		}
-	} else if p.Info.Mode == "auto" {
-		if _, e := p.DB.Exec("UPDATE options SET paused=1,manual_start=0 WHERE start_ms=0 AND end_ms=0"); e != nil {
-			return nil, e
-		}
-	}
 	if err := initTokenUsage(p.DB); err != nil {
-		return nil, err
-	}
-	var paused bool
-	if err := p.DB.QueryRow("SELECT paused FROM options").Scan(&paused); err != nil {
 		return nil, err
 	}
 	if run == nil {
 		run = agent.RunLocal
 	}
 	ctx, cancel := context.WithCancelCause(parent)
-	r := &Runtime{P: p, Config: c, run: run, ctx: ctx, cancel: cancel, paused: paused, active: map[string]runningTurn{}, wake: make(chan struct{}, 1), network: make(chan struct{}, 1), eventWake: make(chan struct{}, 1)}
+	r := &Engine{P: p, Config: c, run: run, ctx: ctx, cancel: cancel, active: map[string]runningTurn{}, wake: make(chan struct{}, 1), network: make(chan struct{}, 1), eventWake: make(chan struct{}, 1)}
+	if application != nil {
+		r.app = application(r)
+		if r.app == nil {
+			cancel(errors.New("project runtime returned no application controller"))
+			return nil, errors.New("project runtime returned no application controller")
+		}
+	}
+	defaultWriteups := p.Info.Mode == "manual"
+	startup, controlledStartup := r.startupController()
+	if controlledStartup {
+		defaultWriteups = startup.DefaultWriteups()
+	}
+	if _, e := p.DB.Exec("INSERT OR IGNORE INTO options(id,writeups) VALUES(1,?)", defaultWriteups); e != nil {
+		cancel(e)
+		return nil, e
+	}
+	if controlledStartup {
+		if e := startup.PrepareOpen(r, managed); e != nil {
+			cancel(e)
+			return nil, e
+		}
+	} else if managed && p.Info.Mode == "manual" {
+		if _, e := p.DB.Exec("UPDATE options SET paused=1,manual_start=0"); e != nil {
+			cancel(e)
+			return nil, e
+		}
+	} else if p.Info.Mode == "auto" {
+		if _, e := p.DB.Exec("UPDATE options SET paused=1,manual_start=0 WHERE start_ms=0 AND end_ms=0"); e != nil {
+			cancel(e)
+			return nil, e
+		}
+	}
+	if err := p.DB.QueryRow("SELECT paused FROM options").Scan(&r.paused); err != nil {
+		cancel(err)
+		return nil, err
+	}
 	r.managed = managed
 	r.windowCtx, r.endWindow = context.WithCancel(ctx)
 	r.endWindow()
@@ -247,7 +291,7 @@ func ensureOptionsColumns(db *sql.DB) error {
 		dbschema.Column{Name: "gemini_helper", Definition: "INTEGER NOT NULL DEFAULT 1"},
 	)
 }
-func (r *Runtime) Close() {
+func (r *Engine) Close() {
 	r.cancel(agent.AbortShutdown)
 	r.mu.Lock()
 	r.stopIdleMCP("", "")
@@ -262,19 +306,19 @@ func pulse(c chan struct{}) {
 	default:
 	}
 }
-func (r *Runtime) signal() { pulse(r.wake); pulse(r.network); pulse(r.eventWake) }
-func (r *Runtime) mainEvent(kind string, s project.Session, detail string) error {
+func (r *Engine) signal() { pulse(r.wake); pulse(r.network); pulse(r.eventWake) }
+func (r *Engine) mainEvent(kind string, s project.Session, detail string) error {
 	return r.P.Emit(kind, s.ChallengeID, s.ID, detail)
 }
 
 func marshal(v any) string { b, _ := json.Marshal(v); return string(b) }
 
-func (r *Runtime) Busy() bool {
+func (r *Engine) Busy() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return len(r.active) > 0
 }
-func (r *Runtime) Held() bool {
+func (r *Engine) Held() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.hold

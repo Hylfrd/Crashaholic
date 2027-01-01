@@ -57,7 +57,7 @@ func toolDetail(s string) string {
 	return s
 }
 
-func (r *Runtime) recordTool(s project.Session, p *livePreview, a agent.ToolActivity) error {
+func (r *Engine) recordTool(s project.Session, p *livePreview, a agent.ToolActivity) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	now := time.Now().UnixMilli()
@@ -129,7 +129,7 @@ func (r *Runtime) recordTool(s project.Session, p *livePreview, a agent.ToolActi
 	return r.mainEvent("tool_result", s, v.name)
 }
 
-func (r *Runtime) finishTools(p *livePreview) error {
+func (r *Engine) finishTools(p *livePreview) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if len(p.pending) == 0 {

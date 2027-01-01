@@ -29,7 +29,7 @@ type platformEventRow struct {
 // platformEventsLoop is the only MCP consumer for asynchronous platform
 // changes. Every concrete contest adapter publishes the same canonical stream;
 // hints, announcements and intake all travel through this one path.
-func (r *Runtime) platformEventsLoop() {
+func (r *Engine) platformEventsLoop() {
 	defer r.wg.Done()
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
@@ -55,7 +55,7 @@ func (r *Runtime) platformEventsLoop() {
 		if err != nil {
 			continue
 		}
-		if opts.Server == "" || !opts.InWindow(r.P.Info.Mode) {
+		if opts.Server == "" || !r.runOpen(opts) {
 			closeClient()
 			continue
 		}
@@ -148,7 +148,7 @@ func waitPlatformBackoff(ctx context.Context, delay time.Duration) bool {
 	}
 }
 
-func (r *Runtime) platformCursor(server string) (string, error) {
+func (r *Engine) platformCursor(server string) (string, error) {
 	var cursor string
 	err := r.P.DB.QueryRow("SELECT cursor FROM platform_sync WHERE server=?", server).Scan(&cursor)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -157,7 +157,7 @@ func (r *Runtime) platformCursor(server string) (string, error) {
 	return cursor, err
 }
 
-func (r *Runtime) recordPlatformSyncError(server string, cause error) error {
+func (r *Engine) recordPlatformSyncError(server string, cause error) error {
 	if cause == nil {
 		return nil
 	}
@@ -172,7 +172,7 @@ func (r *Runtime) recordPlatformSyncError(server string, cause error) error {
 	return err
 }
 
-func (r *Runtime) ingestPlatformBatch(server string, batch *contest.EventBatch) error {
+func (r *Engine) ingestPlatformBatch(server string, batch *contest.EventBatch) error {
 	if batch == nil {
 		return nil
 	}
@@ -240,7 +240,7 @@ func (r *Runtime) ingestPlatformBatch(server string, batch *contest.EventBatch) 
 	return nil
 }
 
-func (r *Runtime) deliverPlatformEvents() error {
+func (r *Engine) deliverPlatformEvents() error {
 	opts, err := r.Options()
 	if err != nil {
 		return err
@@ -250,7 +250,7 @@ func (r *Runtime) deliverPlatformEvents() error {
 	if err := r.reconcilePlatformEvents(); err != nil {
 		return err
 	}
-	if !opts.InWindow(r.P.Info.Mode) {
+	if !r.runOpen(opts) {
 		return nil
 	}
 	rows, err := r.P.DB.Query(`SELECT event_id,type,payload,occurred_ms,ingested_ms,turn_id,challenge_external_id
@@ -327,7 +327,7 @@ func (r *Runtime) deliverPlatformEvents() error {
 	return nil
 }
 
-func (r *Runtime) markPlatformTurnDelivered(key string, started int64) {
+func (r *Engine) markPlatformTurnDelivered(key string, started int64) {
 	if !strings.HasPrefix(key, platformEventTurnPrefix) {
 		return
 	}
@@ -338,7 +338,7 @@ func (r *Runtime) markPlatformTurnDelivered(key string, started int64) {
 // reconcilePlatformEvents closes the lifecycle for event turns. A completed
 // Main turn has processed its batch; a cancelled, failed or interrupted turn
 // returns the batch to the pending state so it can be delivered again.
-func (r *Runtime) reconcilePlatformEvents() error {
+func (r *Engine) reconcilePlatformEvents() error {
 	tx, err := r.P.DB.Begin()
 	if err != nil {
 		return err
@@ -363,7 +363,7 @@ func (r *Runtime) reconcilePlatformEvents() error {
 
 // nextPlatformTurnKey keeps retries idempotent without reusing a terminal
 // request key. An existing queued/running turn is reused after a crash.
-func (r *Runtime) nextPlatformTurnKey(eventID string) (string, int64, error) {
+func (r *Engine) nextPlatformTurnKey(eventID string) (string, int64, error) {
 	base := platformEventTurnPrefix + eventID
 	for attempt := 0; attempt < 10000; attempt++ {
 		key := base

@@ -58,7 +58,7 @@ func quotedFeedback(raw, quote string) bool {
 
 // The durable turn key prevents a pending or unrecognized reply from
 // triggering a new model call every time the scheduler ticks.
-func (r *Runtime) requestReview(f project.Flag) error {
+func (r *Engine) requestReview(f project.Flag) error {
 	if rec, ok := contest.ReviewableReceipt(f.Receipt); !ok || rec.ReviewedBy != "" {
 		return nil
 	}
@@ -76,7 +76,7 @@ func (r *Runtime) requestReview(f project.Flag) error {
 	return err
 }
 
-func (r *Runtime) receiptTool() tool.CoreTool {
+func (r *Engine) receiptTool() tool.CoreTool {
 	return spec("review_receipt", "只复核本项目已提交但未识别的回执。list 查看摘要、observation_ref 和原文；必要时用 read_observation 读取完整返回。accepted/rejected 需 flag_id 和完整判定原文 evidence。unknown 保留未决，不重交。", []field{
 		choice("action", "list", "accepted", "rejected", "unknown"),
 		{name: "flag_id", optional: true}, {name: "evidence", optional: true},
@@ -85,7 +85,7 @@ func (r *Runtime) receiptTool() tool.CoreTool {
 
 // Only Main receives this tool. It can interpret platform evidence, not
 // supply a flag, resubmit a request, or override an existing verdict.
-func (r *Runtime) reviewReceipt(a args) (any, error) {
+func (r *Engine) reviewReceipt(a args) (any, error) {
 	flags, err := r.P.DeliveryFlags()
 	if err != nil {
 		return nil, err

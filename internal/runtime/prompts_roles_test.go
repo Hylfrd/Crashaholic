@@ -9,7 +9,7 @@ import (
 )
 
 func TestPromptSeparatesTriageAndCommandDelegation(t *testing.T) {
-	r := Runtime{
+	r := Engine{
 		P:      &project.Project{Info: project.Info{Mode: "manual"}},
 		Config: settings.Config{Root: t.TempDir()},
 	}

@@ -17,7 +17,7 @@ import (
 	"github.com/Hylfrd/Crashaholic/internal/settings"
 )
 
-func retryFixture(t *testing.T, run Runner) *Runtime {
+func retryFixture(t *testing.T, run Runner) *Engine {
 	t.Helper()
 	cfg, err := settings.Load(t.TempDir())
 	if err != nil {
@@ -202,7 +202,7 @@ func TestProtocolFailureRetriesInSameTurnAndSucceeds(t *testing.T) {
 	}
 }
 
-func waitTurnStatus(t *testing.T, r *Runtime, sessionID, want string) {
+func waitTurnStatus(t *testing.T, r *Engine, sessionID, want string) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for {

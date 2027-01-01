@@ -5,7 +5,7 @@ import (
 )
 
 // AutoAdmissionGate is the narrow policy boundary used by the automatic
-// project coordinator. Runtime invokes it only for host-generated auto:
+// project coordinator. Engine invokes it only for host-generated auto:
 // registration turns; manual projects never install a gate.
 type AutoAdmissionGate interface {
 	AllowAutoAdmission(server, externalID, turnKey string) error
@@ -24,7 +24,7 @@ type AutoWorkSnapshot struct {
 	ActiveChallengeIDs []string `json:"active_challenge_ids"`
 }
 
-func (r *Runtime) SetAutoAdmissionGate(gate AutoAdmissionGate) {
+func (r *Engine) SetAutoAdmissionGate(gate AutoAdmissionGate) {
 	if r == nil {
 		return
 	}
@@ -33,7 +33,7 @@ func (r *Runtime) SetAutoAdmissionGate(gate AutoAdmissionGate) {
 	r.mu.Unlock()
 }
 
-func (r *Runtime) admissionGate() AutoAdmissionGate {
+func (r *Engine) admissionGate() AutoAdmissionGate {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.autoGate
@@ -44,7 +44,7 @@ func (r *Runtime) admissionGate() AutoAdmissionGate {
 // not consume one of the configured active-work slots. Waiting tasks,
 // including waiting_environment, still count because they resume later without
 // a new admission and must not manufacture a fake capacity release.
-func (r *Runtime) AutoWorkSnapshot() (AutoWorkSnapshot, error) {
+func (r *Engine) AutoWorkSnapshot() (AutoWorkSnapshot, error) {
 	opts, err := r.Options()
 	if err != nil {
 		return AutoWorkSnapshot{}, err
@@ -58,7 +58,7 @@ func (r *Runtime) AutoWorkSnapshot() (AutoWorkSnapshot, error) {
 	snapshot := AutoWorkSnapshot{
 		Mode:     r.P.Info.Mode,
 		Paused:   opts.Paused,
-		InWindow: opts.InWindow(r.P.Info.Mode),
+		InWindow: r.runOpen(opts),
 		Server:   opts.Server,
 		MainBusy: mainBusy,
 	}

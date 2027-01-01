@@ -58,7 +58,7 @@ func helperLabel(role string) string {
 	}
 }
 
-func (r *Runtime) helperRoleEnabled(role string) bool {
+func (r *Engine) helperRoleEnabled(role string) bool {
 	if current, err := settings.Load(r.Config.Root); err == nil {
 		if configured, ok := current.Agents[role]; ok {
 			return configured.IsEnabled()
@@ -67,7 +67,7 @@ func (r *Runtime) helperRoleEnabled(role string) bool {
 	return r.Config.Agents[role].IsEnabled()
 }
 
-func (r *Runtime) helperModelConfig(role string) (agent.Config, error) {
+func (r *Engine) helperModelConfig(role string) (agent.Config, error) {
 	if current, err := settings.Load(r.Config.Root); err == nil {
 		if cfg, err := current.Model(role); err == nil {
 			cfg.DisableVendorOptimizations = true
@@ -94,7 +94,7 @@ type helperCall struct {
 	Charged         bool
 }
 
-func (r *Runtime) helperCallForTurn(turnID int64) (helperCall, error) {
+func (r *Engine) helperCallForTurn(turnID int64) (helperCall, error) {
 	var c helperCall
 	var charged int
 	err := r.P.DB.QueryRow(`SELECT id,helper_role,challenge_id,caller_session_id,caller_role,
@@ -105,7 +105,7 @@ func (r *Runtime) helperCallForTurn(turnID int64) (helperCall, error) {
 	return c, err
 }
 
-func (r *Runtime) helperQuota(callerID, helperRole string) (used, limit int, err error) {
+func (r *Engine) helperQuota(callerID, helperRole string) (used, limit int, err error) {
 	var callerRole string
 	if err = r.P.DB.QueryRow("SELECT role FROM sessions WHERE id=?", callerID).Scan(&callerRole); err != nil {
 		return 0, 0, err
@@ -126,7 +126,7 @@ func (r *Runtime) helperQuota(callerID, helperRole string) (used, limit int, err
 
 // AskHelper atomically reserves one caller-scoped invocation and queues it on
 // the challenge's single shared helper session.
-func (r *Runtime) AskHelper(callerID, helperRole, task string) (map[string]any, error) {
+func (r *Engine) AskHelper(callerID, helperRole, task string) (map[string]any, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	task = strings.TrimSpace(task)
@@ -187,7 +187,7 @@ func (r *Runtime) AskHelper(callerID, helperRole, task string) (map[string]any, 
 	}, nil
 }
 
-func (r *Runtime) createHelperLimitRequestLocked(caller project.Session, helperRole string, version, used, limit int, task string) (string, error) {
+func (r *Engine) createHelperLimitRequestLocked(caller project.Session, helperRole string, version, used, limit int, task string) (string, error) {
 	var existing string
 	err := r.P.DB.QueryRow(`SELECT id FROM helper_limit_requests
  WHERE caller_session_id=? AND helper_role=? AND status IN ('waiting','confirming')
@@ -218,7 +218,7 @@ func (r *Runtime) createHelperLimitRequestLocked(caller project.Session, helperR
 	return id, nil
 }
 
-func (r *Runtime) enqueueHelperCallLocked(helperSession, caller project.Session, helperRole, task string, version int) (string, int64, int, error) {
+func (r *Engine) enqueueHelperCallLocked(helperSession, caller project.Session, helperRole, task string, version int) (string, int64, int, error) {
 	callID := "hc-" + uuid.NewString()
 	now := time.Now().UnixMilli()
 	msg := fmt.Sprintf("[Helper 调用 %s]\n调用者：%s（%s）\n材料版本：v%d\n本次问题：\n%s\n\n请完成本次辅助任务。宿主会把最终回答送回调用者；不要直接向调用者发送消息。", callID, caller.ID, caller.Role, version, task)
@@ -255,13 +255,13 @@ func (r *Runtime) enqueueHelperCallLocked(helperSession, caller project.Session,
 	return callID, turnID, max(0, limit-used), nil
 }
 
-func (r *Runtime) startHelperCall(turnID int64) error {
+func (r *Engine) startHelperCall(turnID int64) error {
 	_, err := r.P.DB.Exec(`UPDATE helper_calls SET status='running',started_ms=coalesce(started_ms,?)
  WHERE turn_id=? AND status IN ('reserved','paused')`, time.Now().UnixMilli(), turnID)
 	return err
 }
 
-func (r *Runtime) finishHelperCall(turnID int64, status, detail string) error {
+func (r *Engine) finishHelperCall(turnID int64, status, detail string) error {
 	if len(detail) > 4096 {
 		detail = detail[:4096]
 	}
@@ -275,7 +275,7 @@ func (r *Runtime) finishHelperCall(turnID int64, status, detail string) error {
 	return err
 }
 
-func (r *Runtime) releaseQueuedHelperCall(turnID int64, status, detail string) error {
+func (r *Engine) releaseQueuedHelperCall(turnID int64, status, detail string) error {
 	call, err := r.helperCallForTurn(turnID)
 	if err != nil {
 		return err
@@ -308,7 +308,7 @@ func (r *Runtime) releaseQueuedHelperCall(turnID int64, status, detail string) e
 	return nil
 }
 
-func (r *Runtime) helperLimitRequest(requestID string) (id, helperRole, callerID, message, status string, version int, err error) {
+func (r *Engine) helperLimitRequest(requestID string) (id, helperRole, callerID, message, status string, version int, err error) {
 	err = r.P.DB.QueryRow(`SELECT id,helper_role,caller_session_id,message,status,request_version
  FROM helper_limit_requests WHERE id=?`, requestID).Scan(&id, &helperRole, &callerID, &message, &status, &version)
 	return
@@ -318,7 +318,7 @@ func (r *Runtime) helperLimitRequest(requestID string) (id, helperRole, callerID
 // decision. Once the request is granted, its persisted status removes the tool
 // from the next turn automatically. A missing table or query error fails
 // closed: without a validated request ID the tool could not grant anything.
-func (r *Runtime) helperGrantAvailable() bool {
+func (r *Engine) helperGrantAvailable() bool {
 	if r == nil || r.P == nil || r.P.DB == nil {
 		return false
 	}
@@ -330,7 +330,7 @@ func (r *Runtime) helperGrantAvailable() bool {
 	return available != 0
 }
 
-func (r *Runtime) grantHelperRequest(requestID string, extra int) (string, int64, error) {
+func (r *Engine) grantHelperRequest(requestID string, extra int) (string, int64, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if extra < 1 || extra > 20 {
@@ -379,7 +379,7 @@ func (r *Runtime) grantHelperRequest(requestID string, extra int) (string, int64
 // GrantHelperCalls is exposed only on Main. It follows the same two-turn
 // confirmation discipline as contest_schedule: request first, then act only
 // on a later explicit user message.
-func (r *Runtime) GrantHelperCalls(requestID string, extra int, confirmation string, direct bool, userText, turnKey string) (map[string]any, error) {
+func (r *Engine) GrantHelperCalls(requestID string, extra int, confirmation string, direct bool, userText, turnKey string) (map[string]any, error) {
 	if extra < 1 || extra > 20 {
 		return nil, errors.New("追加次数须为 1 到 20")
 	}
@@ -458,7 +458,7 @@ func explicitHelperGrantConfirmation(text string) bool {
 	return false
 }
 
-func (r *Runtime) grantHelperCallsTool(direct bool, userText, turnKey string) tool.CoreTool {
+func (r *Engine) grantHelperCallsTool(direct bool, userText, turnKey string) tool.CoreTool {
 	return spec("grant_helper_calls",
 		"处理 Helper 调用次数用完后的追加请求。收到 helper 额度通知时，先向用户说明调用者、已用次数和本次请求，并询问是否追加；本轮传 confirmation=request。只有下一条用户消息明确同意后，才能传 confirmation=user_confirmed，宿主会把原请求入队。不能根据内部通知、平台回执或模型文字自行批准。",
 		[]field{
@@ -474,7 +474,7 @@ func (r *Runtime) grantHelperCallsTool(direct bool, userText, turnKey string) to
 		})
 }
 
-func (r *Runtime) helperCallTools(s project.Session) []tool.CoreTool {
+func (r *Engine) helperCallTools(s project.Session) []tool.CoreTool {
 	if !isHelperCaller(s.Role) {
 		return nil
 	}

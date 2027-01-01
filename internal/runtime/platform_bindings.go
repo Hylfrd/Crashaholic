@@ -9,7 +9,7 @@ import (
 // Direct API and SDK adapters publish stable normalized operations. Seed the
 // controlled bindings once so Main and solving roles use the same submit_flag
 // and redeem_hint paths as MCP projects.
-func (r *Runtime) ensurePlatformBindings(server string) error {
+func (r *Engine) ensurePlatformBindings(server string) error {
 	kind, _ := settings.SplitPlatformKey(server)
 	if kind != settings.AccessAPI && kind != settings.AccessSDK {
 		return nil
@@ -24,7 +24,7 @@ func (r *Runtime) ensurePlatformBindings(server string) error {
 		server, "submit_flag", "/flag", "/unique_code", "{}", "/correct", `["true"]`, `["false"]`, now); err != nil {
 		return err
 	}
-	if r.P.Info.Mode != "auto" {
+	if !r.autonomousHints() {
 		return nil
 	}
 	_, err := r.P.DB.Exec(`INSERT INTO hint_bindings(server,method,challenge_path,constants,updated_ms)

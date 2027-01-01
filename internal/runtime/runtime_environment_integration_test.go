@@ -129,7 +129,7 @@ func runBundledMCP(t *testing.T, cfg settings.Config, name, exposed string) {
 			t.Fatal(err)
 		}
 	}
-	r := Runtime{Config: cfg, P: p}
+	r := Engine{Config: cfg, P: p}
 	r.ctx = t.Context()
 	var turn agent.LocalTurn
 	closeTools := r.attachExtensions(t.Context(), project.Session{

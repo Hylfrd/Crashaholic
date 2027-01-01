@@ -235,7 +235,7 @@ type submissionBinding struct {
 	RejectedValues []string
 }
 
-func (r *Runtime) bindSubmissionTool(server string, discovery contest.Discovery) tool.CoreTool {
+func (r *Engine) bindSubmissionTool(server string, discovery contest.Discovery) tool.CoreTool {
 	return spec(bindSubmissionToolName,
 		"Main 根据当前平台真实工具 schema 绑定唯一的 flag 提交接口。method 是平台原始方法名；flag_path 和 challenge_path 是写入参数的 JSON Pointer（如 /flag、/challenge_id）；constants_json 是每次调用附带的对象常量；verdict_path 指向判定字段，accepted_values/rejected_values 是该字段的 JSON 标量数组。无法确认方法或字段时不要绑定或猜测。",
 		[]field{
@@ -251,7 +251,7 @@ func (r *Runtime) bindSubmissionTool(server string, discovery contest.Discovery)
 		})
 }
 
-func (r *Runtime) bindSubmission(server string, discovery contest.Discovery, a args) (any, error) {
+func (r *Engine) bindSubmission(server string, discovery contest.Discovery, a args) (any, error) {
 	method := strings.TrimSpace(a["method"])
 	flagPath := strings.TrimSpace(a["flag_path"])
 	challengePath := strings.TrimSpace(a["challenge_path"])
@@ -460,7 +460,7 @@ func scalarText(value any) (string, bool) {
 	}
 }
 
-func (r *Runtime) submissionBinding(server string) (submissionBinding, bool, error) {
+func (r *Engine) submissionBinding(server string) (submissionBinding, bool, error) {
 	var b submissionBinding
 	var constants, accepted, rejected string
 	err := r.P.DB.QueryRow(`SELECT server,method,flag_path,challenge_path,constants,verdict_path,accepted_values,rejected_values
@@ -488,7 +488,7 @@ func (r *Runtime) submissionBinding(server string) (submissionBinding, bool, err
 // A controlled submit path can exist only after a project MCP is selected.
 // The method binding is deliberately checked at call time: Main may need to
 // discover and bind it within the same turn before invoking submit_flag.
-func (r *Runtime) submitFlagAvailable() bool {
+func (r *Engine) submitFlagAvailable() bool {
 	if r == nil || r.P == nil || r.P.DB == nil {
 		return false
 	}
@@ -496,9 +496,9 @@ func (r *Runtime) submitFlagAvailable() bool {
 	return err == nil && strings.TrimSpace(o.Server) != ""
 }
 
-func (r *Runtime) submitFlagTool(s project.Session) tool.CoreTool {
+func (r *Engine) submitFlagTool(s project.Session) tool.CoreTool {
 	return ctxSpec("submit_flag",
-		"提交本题候选 Flag 并核验平台回执。优先传 report_flag 返回的 flag_id；解题角色也可只传 value，由宿主先登记再去重。Runtime 使用 Main 绑定的当前平台提交接口，单题只发送一次，保存完整回执并更新 ACCEPTED/REJECTED/UNKNOWN。返回 BINDING_REQUIRED、SUBMITTING、UNKNOWN、ACCEPTED 或 REJECTED 时都不要再次提交。",
+		"提交本题候选 Flag 并核验平台回执。优先传 report_flag 返回的 flag_id；解题角色也可只传 value，由宿主先登记再去重。Engine 使用 Main 绑定的当前平台提交接口，单题只发送一次，保存完整回执并更新 ACCEPTED/REJECTED/UNKNOWN。返回 BINDING_REQUIRED、SUBMITTING、UNKNOWN、ACCEPTED 或 REJECTED 时都不要再次提交。",
 		[]field{
 			{name: "flag_id", optional: true, description: "report_flag 返回的候选编号。"},
 			{name: "value", optional: true, description: "尚未登记过的原始候选值；已登记候选请改用 flag_id。"},
@@ -507,7 +507,7 @@ func (r *Runtime) submitFlagTool(s project.Session) tool.CoreTool {
 		})
 }
 
-func (r *Runtime) submitFlag(ctx context.Context, s project.Session, a args) (any, error) {
+func (r *Engine) submitFlag(ctx context.Context, s project.Session, a args) (any, error) {
 	flagID := strings.TrimSpace(a["flag_id"])
 	value := strings.TrimSpace(a["value"])
 	if flagID == "" && value == "" {
@@ -651,9 +651,9 @@ func (r *Runtime) submitFlag(ctx context.Context, s project.Session, a args) (an
 	return r.finishSubmission(f, receipt, progressData)
 }
 
-func (r *Runtime) finishSubmission(f project.Flag, receipt contest.Receipt, data map[string]any) (any, error) {
+func (r *Engine) finishSubmission(f project.Flag, receipt contest.Receipt, data map[string]any) (any, error) {
 	f.Status, f.Receipt = strings.ToUpper(receipt.Status), marshal(receipt)
-	if err := r.P.RecordReceipt(f.ID, f.Status, f.Receipt, receipt.ObservationRef, nil); err != nil {
+	if err := r.recordReceipt(f.ID, f.Status, f.Receipt, receipt.ObservationRef, nil); err != nil {
 		return nil, err
 	}
 	if err := r.applySubmissionProgress(f, f.Status, data); err != nil {
@@ -674,7 +674,7 @@ func (r *Runtime) finishSubmission(f project.Flag, receipt contest.Receipt, data
 // submissionSessionKey binds cached state to this project and exact MCP
 // configuration. Credentials stay inside the existing client; changing a
 // credential is picked up after at most submissionSessionTTL.
-func (r *Runtime) submissionSessionKey(server string) string {
+func (r *Engine) submissionSessionKey(server string) string {
 	r.mu.Lock()
 	cfg := r.Config.Servers[server]
 	root := r.Config.Root
@@ -696,7 +696,7 @@ func (r *Runtime) submissionSessionKey(server string) string {
 	return r.P.Info.ID + ":" + hex.EncodeToString(sum[:])
 }
 
-func (r *Runtime) currentSessionFlag(s project.Session, flagID string) (project.Flag, error) {
+func (r *Engine) currentSessionFlag(s project.Session, flagID string) (project.Flag, error) {
 	var f project.Flag
 	var version int
 	query := `SELECT f.id,f.session_id,f.challenge_id,f.value,f.status,f.receipt,c.version
@@ -716,7 +716,7 @@ func (r *Runtime) currentSessionFlag(s project.Session, flagID string) (project.
 	return f, nil
 }
 
-func challengeVersion(r *Runtime, challengeID string) int {
+func challengeVersion(r *Engine, challengeID string) int {
 	c, err := r.P.Challenge(challengeID)
 	if err != nil {
 		return 0
@@ -833,7 +833,7 @@ func submissionState(f project.Flag, duplicate bool) map[string]any {
 	return out
 }
 
-func (r *Runtime) askMainToBindSubmission(f project.Flag, c project.Challenge, server string) error {
+func (r *Engine) askMainToBindSubmission(f project.Flag, c project.Challenge, server string) error {
 	main, err := r.P.Session(r.P.Info.MainID)
 	if err != nil {
 		return err
@@ -842,7 +842,7 @@ func (r *Runtime) askMainToBindSubmission(f project.Flag, c project.Challenge, s
 	return r.enqueueResult(main, msg, "bindsubmission:"+f.ID)
 }
 
-func (r *Runtime) enqueueResult(s project.Session, msg, key string) error {
+func (r *Engine) enqueueResult(s project.Session, msg, key string) error {
 	_, err := r.enqueue(s, msg, key)
 	return err
 }

@@ -28,7 +28,7 @@ func TestExtensionsUseFixedRuntimeEnvironment(t *testing.T) {
 		{Kind: "Python", Name: "CSV", Path: "csv", Summary: "CSV analysis"},
 		{Kind: "CLI", Name: "Media", Path: "ffmpeg", Members: []string{"ffprobe"}, Summary: "media"},
 	}
-	r := Runtime{Config: cfg}
+	r := Engine{Config: cfg}
 	var turn agent.LocalTurn
 	closeTools := r.attachExtensions(t.Context(), project.Session{Role: "solver"}, &turn, "")
 	closeTools()

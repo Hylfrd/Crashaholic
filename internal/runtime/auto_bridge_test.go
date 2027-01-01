@@ -11,7 +11,7 @@ import (
 	"github.com/Hylfrd/Crashaholic/internal/settings"
 )
 
-func seedChallengeTurnState(t *testing.T, r *Runtime, externalID, status string) project.Challenge {
+func seedChallengeTurnState(t *testing.T, r *Engine, externalID, status string) project.Challenge {
 	t.Helper()
 	c, _, err := r.P.Import(project.Input{
 		Name: externalID, Source: "fixture", ExternalID: externalID, Description: externalID,

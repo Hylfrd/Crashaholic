@@ -4,7 +4,7 @@ import "github.com/Hylfrd/Crashaholic/internal/project"
 
 // settleSolverAssignment updates only the scheduler metadata. Solver content
 // and lifecycle remain ordinary session/turn state.
-func (r *Runtime) settleSolverAssignment(s project.Session, status string) error {
+func (r *Engine) settleSolverAssignment(s project.Session, status string) error {
 	if s.Role != "solver" {
 		return nil
 	}

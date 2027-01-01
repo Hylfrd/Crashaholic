@@ -12,7 +12,7 @@ import (
 
 // Only a direct parent can propose a new scope. The offer is durable but
 // cannot replace the live assignment until the recipient explicitly accepts.
-func (r *Runtime) propose(parent project.Session, a args) (any, error) {
+func (r *Engine) propose(parent project.Session, a args) (any, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	child, err := r.P.Session(a["session_id"])
@@ -52,7 +52,7 @@ func (r *Runtime) propose(parent project.Session, a args) (any, error) {
 	return map[string]string{"proposal_id": id, "status": "pending"}, nil
 }
 
-func (r *Runtime) checkAssignment(s project.Session) error {
+func (r *Engine) checkAssignment(s project.Session) error {
 	ch, err := r.P.Challenge(s.ChallengeID)
 	if err != nil {
 		return err
@@ -70,7 +70,7 @@ func (r *Runtime) checkAssignment(s project.Session) error {
 	return nil
 }
 
-func (r *Runtime) confirmScope(ctx context.Context, s project.Session, a args) (any, error) {
+func (r *Engine) confirmScope(ctx context.Context, s project.Session, a args) (any, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if s.Role != "solver" {

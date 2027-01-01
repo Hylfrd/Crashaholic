@@ -40,7 +40,7 @@ func (p *livePreview) observe(kind, detail string) {
 	}
 }
 
-func (r *Runtime) ActivityPreview(id string) (turnID, startedMS int64, text, tool string, version int64) {
+func (r *Engine) ActivityPreview(id string) (turnID, startedMS int64, text, tool string, version int64) {
 	r.mu.Lock()
 	p := r.active[id].preview
 	r.mu.Unlock()

@@ -9,7 +9,7 @@ import (
 	"github.com/Hylfrd/Crashaholic/internal/project"
 )
 
-func (r *Runtime) execute(ctx context.Context, s project.Session, cfg agent.Config, q pendingTurn) {
+func (r *Engine) execute(ctx context.Context, s project.Session, cfg agent.Config, q pendingTurn) {
 	defer r.wg.Done()
 	runCtx, stopTurn := context.WithCancelCause(ctx)
 	defer stopTurn(nil)

@@ -25,7 +25,7 @@ CREATE TABLE IF NOT EXISTS main_inbox_ack(
 CREATE INDEX IF NOT EXISTS inbox_events ON events(id) WHERE ` + inboxKinds + `;
 `
 
-func (r *Runtime) inboxTools() []tool.CoreTool {
+func (r *Engine) inboxTools() []tool.CoreTool {
 	topic := field{name: "challenge_id", optional: true}
 	return []tool.CoreTool{
 		spec("inbox", "按最新在前分页查成员回报、交付和平台通知。默认全部，filter=unread 仅未读。读取不改变状态。", []field{
@@ -41,14 +41,14 @@ func (r *Runtime) inboxTools() []tool.CoreTool {
 	}
 }
 
-func (r *Runtime) unreadCount() (int64, error) {
+func (r *Engine) unreadCount() (int64, error) {
 	var n int64
 	err := r.P.DB.QueryRow(`SELECT count(*) FROM events LEFT JOIN main_inbox_ack ON event_id=id
         WHERE ` + inboxKinds + ` AND event_id IS NULL`).Scan(&n)
 	return n, err
 }
 
-func (r *Runtime) inboxPage(a args) (any, error) {
+func (r *Engine) inboxPage(a args) (any, error) {
 	after, err := pageNumber(a, "after", 0, 0, 1<<53-1)
 	if err != nil {
 		return nil, err
@@ -64,7 +64,7 @@ func (r *Runtime) inboxPage(a args) (any, error) {
 	return r.feed(a, query+" AND id<?", a["challenge_id"], a["challenge_id"], after)
 }
 
-func (r *Runtime) ackInbox(a args) (any, error) {
+func (r *Engine) ackInbox(a args) (any, error) {
 	var id int64
 	// Only an existing inbox event can be acknowledged. In particular, an
 	// invalid or future event ID must not reserve a read marker.

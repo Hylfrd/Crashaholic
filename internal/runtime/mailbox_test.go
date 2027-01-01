@@ -15,7 +15,7 @@ func TestInboxAcksArePerEvent(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { p.Close() }()
-	r := &Runtime{P: p}
+	r := &Engine{P: p}
 	initInbox := func() {
 		t.Helper()
 		if _, e := r.P.DB.Exec(inboxSchema); e != nil {

@@ -14,7 +14,7 @@ import (
 // discovery, capability invocation and the canonical event stream. The current
 // implementation wraps the MCP client; API and SDK adapters implement this
 // same boundary and therefore feed the existing event, submission, Hint and
-// auto-admission workflow without a second Runtime.
+// auto-admission workflow without a second Engine.
 type platformSession interface {
 	Discover(context.Context) (contest.Discovery, error)
 	ProjectTool(server string, def contest.Tool) (tool.CoreTool, error)
@@ -53,7 +53,7 @@ func CheckPlatform(ctx context.Context, cfg settings.Config, server string) (Pla
 	return PlatformCheck{Challenges: len(batch.Events)}, nil
 }
 
-func (r *Runtime) openPlatform(ctx context.Context, server string) (platformSession, error) {
+func (r *Engine) openPlatform(ctx context.Context, server string) (platformSession, error) {
 	r.mu.Lock()
 	cfg := r.Config
 	r.mu.Unlock()

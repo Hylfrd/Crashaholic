@@ -157,9 +157,21 @@ func (p *Project) SetFlagStatus(id, status, receipt string) error {
 	return p.RecordReceipt(id, status, receipt, "", nil)
 }
 
+// ReceiptPolicy describes the two receipt-transition choices owned by the
+// application runtime. The project ledger applies them without knowing a
+// project mode.
+type ReceiptPolicy struct {
+	AnyCurrentSource   bool
+	DeliveredMaySubmit bool
+}
+
 // A controlled call already owns its candidate. A native call must establish
 // ownership before accepting a verdict, in the same transaction as the write.
 func (p *Project) RecordReceipt(id, status, receipt, ref string, nativeArgs map[string]bool) error {
+	return p.RecordReceiptWithPolicy(id, status, receipt, ref, nativeArgs, ReceiptPolicy{DeliveredMaySubmit: true})
+}
+
+func (p *Project) RecordReceiptWithPolicy(id, status, receipt, ref string, nativeArgs map[string]bool, policy ReceiptPolicy) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	tx, err := p.DB.Begin()
@@ -172,7 +184,7 @@ func (p *Project) RecordReceipt(id, status, receipt, ref string, nativeArgs map[
 		return err
 	}
 	var current bool
-	if p.Info.Mode == "auto" {
+	if policy.AnyCurrentSource {
 		err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM flag_sources fs JOIN challenges c ON c.id=?
  WHERE fs.flag_id=? AND fs.version=c.version)`, f.ChallengeID, id).Scan(&current)
 	} else {
@@ -205,7 +217,7 @@ func (p *Project) RecordReceipt(id, status, receipt, ref string, nativeArgs map[
 	case "DELIVERED":
 		valid = f.Status == "FOUND"
 	case "SUBMITTING":
-		valid = f.Status == "FOUND" || (p.Info.Mode == "manual" && f.Status == "DELIVERED")
+		valid = f.Status == "FOUND" || (policy.DeliveredMaySubmit && f.Status == "DELIVERED")
 	case "ACCEPTED", "REJECTED":
 		valid = f.Status == "SUBMITTING" || f.Status == "DELIVERED" || f.Status == "UNKNOWN" || f.Status == "FOUND"
 	case "UNKNOWN":

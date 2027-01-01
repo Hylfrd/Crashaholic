@@ -14,7 +14,7 @@ import (
 	"github.com/Hylfrd/Crashaholic/internal/settings"
 )
 
-func openCollabRuntime(t *testing.T, mode string) (*Runtime, *project.Project) {
+func openCollabRuntime(t *testing.T, mode string) (*Engine, *project.Project) {
 	t.Helper()
 	cfg, err := settings.Load(t.TempDir())
 	if err != nil {
@@ -38,7 +38,7 @@ func openCollabRuntime(t *testing.T, mode string) (*Runtime, *project.Project) {
 	return r, p
 }
 
-func triageFor(t *testing.T, r *Runtime, challengeID string) project.Session {
+func triageFor(t *testing.T, r *Engine, challengeID string) project.Session {
 	t.Helper()
 	sessions, err := r.P.Sessions(challengeID)
 	if err != nil {
@@ -53,7 +53,7 @@ func triageFor(t *testing.T, r *Runtime, challengeID string) project.Session {
 	return project.Session{}
 }
 
-func importCollabChallenge(t *testing.T, r *Runtime, name, externalID string) project.Challenge {
+func importCollabChallenge(t *testing.T, r *Engine, name, externalID string) project.Challenge {
 	t.Helper()
 	in := project.Input{Name: name, Description: "fixture " + name}
 	if externalID != "" {
@@ -69,7 +69,7 @@ func importCollabChallenge(t *testing.T, r *Runtime, name, externalID string) pr
 	return c
 }
 
-func unpauseHeld(t *testing.T, r *Runtime) {
+func unpauseHeld(t *testing.T, r *Engine) {
 	t.Helper()
 	r.mu.Lock()
 	r.hold = true
@@ -258,7 +258,7 @@ func TestManualUserHelpWaitAnswerAndAutoRefusal(t *testing.T) {
 	if !strings.Contains(answerTurn, "两位都是 d") || !strings.Contains(answerTurn, "真实用户") {
 		t.Fatalf("answer turn=%q", answerTurn)
 	}
-	// Auto projects must reject the same capability in Runtime, not just hide it.
+	// Auto projects must reject the same capability in Engine, not just hide it.
 	ar, _ := openCollabRuntime(t, "auto")
 	ac := importCollabChallenge(t, ar, "auto help", "")
 	at := triageFor(t, ar, ac.ID)

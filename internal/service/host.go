@@ -14,6 +14,7 @@ import (
 	"sync"
 
 	autop "github.com/Hylfrd/Crashaholic/internal/auto"
+	"github.com/Hylfrd/Crashaholic/internal/manual"
 	"github.com/Hylfrd/Crashaholic/internal/project"
 	rt "github.com/Hylfrd/Crashaholic/internal/runtime"
 	"github.com/Hylfrd/Crashaholic/internal/settings"
@@ -52,8 +53,7 @@ type resident struct {
 	mu        sync.Mutex
 	transfers int
 	info      project.Info
-	r         *rt.Runtime
-	auto      *autop.Coordinator
+	app       projectRuntime
 	err       error
 }
 type host struct {
@@ -91,38 +91,35 @@ func newHost(ctx context.Context, root string) (*host, error) {
 }
 
 func (p *resident) start(ctx context.Context, db *project.Project, cfg settings.Config) {
-	p.r, p.err = rt.OpenPaused(ctx, db, cfg, nil)
-	if p.err != nil {
-		db.Close()
-		return
+	switch p.info.Mode {
+	case "manual":
+		p.app, p.err = manual.OpenPaused(ctx, db, cfg, nil)
+	case "auto":
+		p.app, p.err = autop.OpenPaused(ctx, db, cfg, nil)
+	default:
+		p.err = fmt.Errorf("unknown project mode %q", p.info.Mode)
 	}
-	if p.info.Mode == "auto" {
-		p.auto, p.err = autop.New(ctx, p.r)
-		if p.err != nil {
-			p.r.Close()
-			db.Close()
-			p.r = nil
-			return
-		}
-		p.auto.Start()
+	if p.err != nil {
+		_ = db.Close()
+		p.app = nil
 	}
 }
 func (p *resident) close() {
-	if p.auto != nil {
-		p.auto.Close()
-		p.auto = nil
-	}
-	if p.r != nil {
-		p.r.Close()
-		p.r.P.Close()
-		p.r = nil
+	if p.app != nil {
+		db := p.app.Project()
+		p.app.Close()
+		if db != nil {
+			_ = db.Close()
+		}
+		p.app = nil
 	}
 }
 
 // Apply settings to a paused, idle project on an explicit operation, never
 // by entering a view. In-flight turns retain the configuration they own.
 func (h *host) refreshIdle(p *resident) error {
-	o, err := p.r.Options()
+	app := p.app
+	o, err := app.Options()
 	if err != nil || !o.Paused {
 		return err
 	}
@@ -130,22 +127,19 @@ func (h *host) refreshIdle(p *resident) error {
 	if err != nil {
 		return err
 	}
-	if reflect.DeepEqual(cfg, p.r.Config) {
+	if reflect.DeepEqual(cfg, app.RuntimeConfig()) {
 		return nil
 	}
-	if p.r.Busy() || p.transfers != 0 {
+	if app.Busy() || p.transfers != 0 {
 		return nil
 	}
-	held := p.r.Held()
-	db := p.r.P
-	if p.auto != nil {
-		p.auto.Close()
-		p.auto = nil
-	}
-	p.r.Close()
+	held := app.Held()
+	db := app.Project()
+	app.Close()
+	p.app = nil
 	p.start(h.ctx, db, cfg)
 	if p.err == nil && held {
-		return p.r.PauseFromUI(true)
+		return p.app.PauseFromUI(true)
 	}
 	return p.err
 }
@@ -163,17 +157,17 @@ func (p *resident) status() ProjectState {
 		state.Error = p.err.Error()
 		return state
 	}
-	o, err := p.r.Options()
+	o, err := p.app.Options()
 	if err != nil {
 		state.Error = err.Error()
 		return state
 	}
 	state.Options = o
-	if p.auto != nil {
-		status := p.auto.Status()
+	if runtime, ok := p.app.(automaticRuntime); ok {
+		status := runtime.AutoStatus()
 		state.Auto = &status
 	}
-	state.Running, state.Queued, err = p.r.P.TurnCounts()
+	state.Running, state.Queued, err = p.app.Project().TurnCounts()
 	if err != nil {
 		state.Error = err.Error()
 	}
@@ -271,8 +265,10 @@ func (h *host) handle(q Request) (any, error) {
 	autoKick := q.Action == "toggle" || q.Action == "resume" || q.Action == "pause" ||
 		q.Action == "configure" ||
 		q.Action == "command" && (q.Command.Op == "resume" || q.Command.Op == "message" || q.Command.Op == "configure")
-	if autoKick && p.auto != nil {
-		defer p.auto.Wake()
+	if autoKick {
+		if runtime, ok := p.app.(automaticRuntime); ok {
+			defer runtime.WakeAuto()
+		}
 	}
 	switch q.Action {
 	case "toggle", "resume", "send", "configure", "model", "mcp":
@@ -286,7 +282,7 @@ func (h *host) handle(q Request) (any, error) {
 			}
 		}
 	}
-	r := p.r
+	r := p.app
 	// A long upload pins this resident, but does not monopolize control.
 	// The last enqueue is serialized against pause inside Runtime.
 	if hasStreamingUpload(q) {
@@ -298,7 +294,7 @@ func (h *host) handle(q Request) (any, error) {
 	case "open":
 		x := Opened{ID: p.info.ID}
 		var err error
-		if x.Cursor, err = r.P.EventCursor(); err != nil {
+		if x.Cursor, err = r.Project().EventCursor(); err != nil {
 			return nil, err
 		}
 		state, err := r.Status()
@@ -320,17 +316,17 @@ func (h *host) handle(q Request) (any, error) {
 		}
 		state["usage"] = usage
 		state["summary"], err = r.ProjectSummary(usage)
-		if p.auto != nil && !q.OmitAutoStatus {
-			state["auto"] = p.auto.Status()
+		if runtime, ok := p.app.(automaticRuntime); ok && !q.OmitAutoStatus {
+			state["auto"] = runtime.AutoStatus()
 		}
 		return state, err
 	case "history":
 		return history(r, q.Command.Session)
 	case "artifact-export":
 		if strings.TrimSpace(q.ArtifactPath) != "" {
-			return r.P.ResolveArtifactPath(q.Command.Session, q.ArtifactPath)
+			return r.Project().ResolveArtifactPath(q.Command.Session, q.ArtifactPath)
 		}
-		return r.P.ResolveArtifactDownload(q.ArtifactID)
+		return r.Project().ResolveArtifactDownload(q.ArtifactID)
 	case "preview":
 		return preview(r, q.Command.Session), nil
 	case "send":
@@ -338,16 +334,18 @@ func (h *host) handle(q Request) (any, error) {
 	case "options":
 		return r.Options()
 	case "auto-policy":
-		if p.info.Mode != "auto" || p.auto == nil {
+		runtime, ok := p.app.(automaticRuntime)
+		if !ok {
 			return nil, errors.New("仅自动项目提供自动接题设置")
 		}
-		return p.auto.Policy()
+		return runtime.AutoPolicy()
 	case "auto-configure":
-		if p.info.Mode != "auto" || p.auto == nil {
+		runtime, ok := p.app.(automaticRuntime)
+		if !ok {
 			return nil, errors.New("仅自动项目提供自动接题设置")
 		}
 		return true, func() error {
-			_, err := p.auto.SetMaxActive(q.AutoMaxChallenges)
+			_, err := runtime.SetAutoMaxActive(q.AutoMaxChallenges)
 			return err
 		}()
 	case "configure":

@@ -76,7 +76,7 @@ func hashFilePath(path string) (string, int64, error) {
 // queueMaterialBatch persists the registration and all attachment sources
 // before starting workers. The model receives a batch id immediately instead
 // of waiting inside a tool call for a multi-gigabyte transfer.
-func (r *Runtime) queueMaterialBatch(payload materialBatchPayload, files []materialInputFile) (string, error) {
+func (r *Engine) queueMaterialBatch(payload materialBatchPayload, files []materialInputFile) (string, error) {
 	for i := range files {
 		f := &files[i]
 		if !validRegisteredFileName(f.Name) {
@@ -159,7 +159,7 @@ func (r *Runtime) queueMaterialBatch(payload materialBatchPayload, files []mater
 	return id, nil
 }
 
-func (r *Runtime) recoverMaterialBatches() error {
+func (r *Engine) recoverMaterialBatches() error {
 	rows, err := r.P.DB.Query("SELECT id FROM material_batches WHERE status IN ('pending','running')")
 	if err != nil {
 		return err
@@ -185,7 +185,7 @@ func (r *Runtime) recoverMaterialBatches() error {
 
 // A resumed window has a fresh context even when P is pressed twice before
 // a blocked request returns. Cancellation of the old window is not a retry.
-func (r *Runtime) materialWindow(server string) (context.Context, error) {
+func (r *Engine) materialWindow(server string) (context.Context, error) {
 	for r.ctx.Err() == nil {
 		r.mu.Lock()
 		ctx := r.windowCtx
@@ -198,7 +198,7 @@ func (r *Runtime) materialWindow(server string) (context.Context, error) {
 			if o.Server != server {
 				return nil, errors.New("项目平台已变更，未继续下载旧平台附件")
 			}
-			if o.InWindow(r.P.Info.Mode) {
+			if r.runOpen(o) {
 				return ctx, nil
 			}
 		}
@@ -220,7 +220,7 @@ type materialDownloadRow struct {
 	Status, Error string
 }
 
-func (r *Runtime) loadMaterialDownloads(batchID string) ([]materialDownloadRow, error) {
+func (r *Engine) loadMaterialDownloads(batchID string) ([]materialDownloadRow, error) {
 	rows, err := r.P.DB.Query(`SELECT idx,name,target,url,bytes_total,bytes_done,sha256,image,status,error
  FROM material_downloads WHERE batch_id=? ORDER BY idx`, batchID)
 	if err != nil {
@@ -238,7 +238,7 @@ func (r *Runtime) loadMaterialDownloads(batchID string) ([]materialDownloadRow, 
 	return out, rows.Err()
 }
 
-func (r *Runtime) runMaterialBatch(batchID string) {
+func (r *Engine) runMaterialBatch(batchID string) {
 	defer r.wg.Done()
 	var raw string
 	if err := r.P.DB.QueryRow("SELECT payload FROM material_batches WHERE id=?", batchID).Scan(&raw); err != nil {
@@ -265,7 +265,7 @@ func (r *Runtime) runMaterialBatch(batchID string) {
 	_ = r.P.Emit("material_ready", "", r.P.Info.MainID, batchID)
 }
 
-func (r *Runtime) processMaterialBatch(batchID string, payload materialBatchPayload) error {
+func (r *Engine) processMaterialBatch(batchID string, payload materialBatchPayload) error {
 	server := payload.Server
 	if _, err := r.materialWindow(server); err != nil {
 		return err
@@ -337,7 +337,7 @@ func (r *Runtime) processMaterialBatch(batchID string, payload materialBatchPayl
 	}
 }
 
-func (r *Runtime) downloadMaterialFile(batchID, server string, row materialDownloadRow) error {
+func (r *Engine) downloadMaterialFile(batchID, server string, row materialDownloadRow) error {
 	failures := 0
 	for {
 		ctx, err := r.materialWindow(server)
@@ -367,7 +367,7 @@ func (r *Runtime) downloadMaterialFile(batchID, server string, row materialDownl
 	}
 }
 
-func (r *Runtime) transferMaterial(ctx context.Context, batchID, server string, row materialDownloadRow) error {
+func (r *Engine) transferMaterial(ctx context.Context, batchID, server string, row materialDownloadRow) error {
 	client, err := r.openPlatform(ctx, server)
 	if err != nil {
 		return fmt.Errorf("平台连接失败：%w", err)
@@ -417,7 +417,7 @@ func downloadedImage(path string) bool {
 	return strings.HasPrefix(http.DetectContentType(head[:n]), "image/")
 }
 
-func (r *Runtime) finishMaterialBatchError(batchID, message string) {
+func (r *Engine) finishMaterialBatchError(batchID, message string) {
 	now := time.Now().UnixMilli()
 	_, _ = r.P.DB.Exec("UPDATE material_batches SET status='failed',error=?,updated_ms=? WHERE id=?", message, now, batchID)
 	_ = r.P.Emit("material_failed", "", r.P.Info.MainID, message)
@@ -426,7 +426,7 @@ func (r *Runtime) finishMaterialBatchError(batchID, message string) {
 // Track only background work that still needs observation. Terminal batches
 // are announced through material_ready/material_failed and remain available
 // through project_events.
-func (r *Runtime) materialStatusAvailable() bool {
+func (r *Engine) materialStatusAvailable() bool {
 	if r == nil || r.P == nil || r.P.DB == nil {
 		return false
 	}
@@ -438,7 +438,7 @@ func (r *Runtime) materialStatusAvailable() bool {
 	return available != 0
 }
 
-func (r *Runtime) materialStatusTool() tool.CoreTool {
+func (r *Engine) materialStatusTool() tool.CoreTool {
 	return spec("material_status", "查看平台题附件后台下载/登记任务的进度。可在 challenge_from_observation 返回 downloading 后的后续轮查看。", []field{{name: "batch_id", optional: true}}, func(a args) (any, error) {
 		id := strings.TrimSpace(a["batch_id"])
 		rows, err := r.P.DB.Query(`SELECT id,external_id,status,error,created_ms,updated_ms FROM material_batches

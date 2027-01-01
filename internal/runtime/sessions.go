@@ -10,7 +10,7 @@ import (
 
 // StopTurn applies only to the execution shown when the user clicked.
 // A paused turn may resume with the same ID and a different start time.
-func (r *Runtime) StopTurn(id string, turnID, startedMS int64) error {
+func (r *Engine) StopTurn(id string, turnID, startedMS int64) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	v, ok := r.active[id]
@@ -28,7 +28,7 @@ func (r *Runtime) StopTurn(id string, turnID, startedMS int64) error {
 	return nil
 }
 
-func (r *Runtime) Stop(id string) error {
+func (r *Engine) Stop(id string) error {
 	if id == "main" {
 		id = r.P.Info.MainID
 	}
@@ -61,7 +61,7 @@ func (r *Runtime) Stop(id string) error {
 	r.clearSessionScratch(id)
 	return nil
 }
-func (r *Runtime) Refresh(id string) (project.Session, error) {
+func (r *Engine) Refresh(id string) (project.Session, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if _, ok := r.active[id]; ok {

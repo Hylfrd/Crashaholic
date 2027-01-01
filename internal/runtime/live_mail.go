@@ -11,7 +11,7 @@ import (
 // The Main user lane follows dispatch priority: older internal notifications
 // do not block newer user text, but an upload must keep its own tools/bytes.
 // A persisted pre-restart turn must never take over a new user's request.
-func (r *Runtime) turnInbox(s project.Session, q pendingTurn) *agent.TurnInbox {
+func (r *Engine) turnInbox(s project.Session, q pendingTurn) *agent.TurnInbox {
 	direct := s.Role == "main" && userTurn(q.key)
 	if s.Role == "main" && (strings.HasPrefix(q.key, "review:") || direct && q.id <= r.startupCursor) {
 		return nil

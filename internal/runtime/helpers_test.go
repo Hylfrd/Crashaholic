@@ -14,7 +14,7 @@ import (
 	"github.com/Hylfrd/Crashaholic/internal/settings"
 )
 
-func helperTestChallenge(t *testing.T, r *Runtime) (project.Challenge, project.Session) {
+func helperTestChallenge(t *testing.T, r *Engine) (project.Challenge, project.Session) {
 	t.Helper()
 	c, _, err := r.Import(project.Input{Name: "helper puzzle", Category: "misc"})
 	if err != nil {
@@ -33,7 +33,7 @@ func helperTestChallenge(t *testing.T, r *Runtime) (project.Challenge, project.S
 	return project.Challenge{}, project.Session{}
 }
 
-func waitHelperCalls(t *testing.T, r *Runtime, where string, want int, args ...any) {
+func waitHelperCalls(t *testing.T, r *Engine, where string, want int, args ...any) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {

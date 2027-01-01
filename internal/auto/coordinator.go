@@ -43,7 +43,7 @@ type Status struct {
 // Coordinator owns automatic intake policy only. It never discovers or calls
 // upstream MCP tools; Runtime's canonical event stream is its sole source.
 type Coordinator struct {
-	r *runtime.Runtime
+	r *runtime.Engine
 	p *project.Project
 
 	ctx    context.Context
@@ -61,7 +61,7 @@ type Coordinator struct {
 	gateMu sync.Mutex
 }
 
-func New(parent context.Context, r *runtime.Runtime) (*Coordinator, error) {
+func New(parent context.Context, r *runtime.Engine) (*Coordinator, error) {
 	if r == nil || r.P == nil {
 		return nil, errors.New("automatic coordinator requires a runtime project")
 	}

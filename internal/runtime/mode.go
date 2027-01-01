@@ -15,7 +15,21 @@ type modePolicy interface {
 type manualModePolicy struct{}
 type autoModePolicy struct{}
 
-func (r *Runtime) modePolicy() modePolicy {
+func (r *Engine) completion(progress *project.FlagProgress, accepted int) bool {
+	if controller, ok := r.completionController(); ok {
+		return controller.Completed(r, progress, accepted)
+	}
+	return r.modePolicy().Completion(progress, accepted)
+}
+
+func (r *Engine) waitingStatus(flags []project.Flag) string {
+	if controller, ok := r.completionController(); ok {
+		return controller.WaitingStatus(r, flags)
+	}
+	return r.modePolicy().WaitingStatus(flags)
+}
+
+func (r *Engine) modePolicy() modePolicy {
 	if r != nil && r.P != nil && r.P.Info.Mode == "auto" {
 		return autoModePolicy{}
 	}

@@ -123,7 +123,7 @@ func nonNegative(v int) int64 {
 	return int64(v)
 }
 
-func (r *Runtime) appendModelUsage(record ModelUsageRecord) {
+func (r *Engine) appendModelUsage(record ModelUsageRecord) {
 	if r.P == nil {
 		return
 	}
@@ -145,7 +145,7 @@ func (r *Runtime) appendModelUsage(record ModelUsageRecord) {
 	_ = f.Close()
 }
 
-func (r *Runtime) tokenObserver(s project.Session, cfg agent.Config, turnID int64) *agent.ModelObserver {
+func (r *Engine) tokenObserver(s project.Session, cfg agent.Config, turnID int64) *agent.ModelObserver {
 	var mu sync.Mutex
 	var currentInput, currentOutput, currentCacheRead, currentCacheWrite int64
 	var sequence int
@@ -240,7 +240,7 @@ func (r *Runtime) tokenObserver(s project.Session, cfg agent.Config, turnID int6
 	}
 }
 
-func (r *Runtime) TokenUsage() (map[string]SessionTokens, error) {
+func (r *Engine) TokenUsage() (map[string]SessionTokens, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	rows, err := r.P.DB.Query(`SELECT s.id,s.role,coalesce(t.total,0),coalesce(t.last_context,0),
@@ -324,7 +324,7 @@ func SummarizeSessions(usage map[string]SessionTokens) ProjectUsage {
 	return out
 }
 
-func (r *Runtime) ProjectSummary(usage map[string]SessionTokens) (ProjectUsage, error) {
+func (r *Engine) ProjectSummary(usage map[string]SessionTokens) (ProjectUsage, error) {
 	out := SummarizeSessions(usage)
 	rows, err := r.P.DB.Query(`SELECT coalesce(s.role,''),count(*),
  coalesce(sum(CASE WHEN a.status='completed' THEN 1 ELSE 0 END),0),
@@ -390,7 +390,7 @@ func (r *Runtime) ProjectSummary(usage map[string]SessionTokens) (ProjectUsage, 
 }
 
 // A running turn keeps the configuration it was dispatched with.
-func (r *Runtime) SetSessionModel(id, profile string) error {
+func (r *Engine) SetSessionModel(id, profile string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if _, err := r.P.Session(id); err != nil {

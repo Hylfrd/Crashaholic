@@ -8,7 +8,7 @@ import (
 
 // A revision must publish a new artifact. A pre-existing report, or a
 // successful natural-language response, is not evidence of publication.
-func (r *Runtime) publication(s project.Session) (string, error) {
+func (r *Engine) publication(s project.Session) (string, error) {
 	if s.Role != "writeup" {
 		return "", nil
 	}
@@ -30,7 +30,7 @@ func (r *Runtime) publication(s project.Session) (string, error) {
 
 // Report writers only receive public, version-bound material. Private
 // workspaces, tool logs and raw transcripts are not part of this view.
-func (r *Runtime) reportEvidence(s project.Session) (any, error) {
+func (r *Engine) reportEvidence(s project.Session) (any, error) {
 	var verdict string
 	err := r.P.DB.QueryRow(`SELECT f.status FROM writeup_sessions w JOIN current_flags f ON f.id=w.flag_id
  JOIN challenges c ON c.id=f.challenge_id AND c.version=w.version

@@ -10,7 +10,7 @@ import (
 	"github.com/Hylfrd/Crashaholic/internal/project"
 )
 
-func (r *Runtime) checkpointTools(s project.Session) []tool.CoreTool {
+func (r *Engine) checkpointTools(s project.Session) []tool.CoreTool {
 	if s.Role != "command" || s.ChallengeID == "" {
 		return nil
 	}

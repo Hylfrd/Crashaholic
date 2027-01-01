@@ -137,12 +137,13 @@ func TestLiveMainAcrossClients(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer r.Close()
-	h := host{ctx: t.Context(), root: root, projects: map[string]*resident{db.Info.ID: {r: r, info: db.Info}}}
+	app := autop.Wrap(r)
+	h := host{ctx: t.Context(), root: root, projects: map[string]*resident{db.Info.ID: {app: app, info: db.Info}}}
 	path := filepath.Join(root, "doc.txt")
 	if err := os.WriteFile(path, []byte("fixture"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	id, err := handle(t.Context(), r, Command{Op: "message", Files: []string{path}})
+	id, err := handle(t.Context(), app, Command{Op: "message", Files: []string{path}})
 	if err != nil {
 		t.Fatal(err)
 	}

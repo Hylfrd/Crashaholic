@@ -19,7 +19,7 @@ import (
 
 // Keep the SDK turn alive for tool calls. Completing one solver turn allows
 // the next one to open against the same persistent session.
-func shellFixture(t *testing.T, shell string) (*rt.Runtime, agent.LocalTurn, <-chan agent.LocalTurn, chan<- struct{}) {
+func shellFixture(t *testing.T, shell string) (*rt.Engine, agent.LocalTurn, <-chan agent.LocalTurn, chan<- struct{}) {
 	t.Helper()
 	turns := make(chan agent.LocalTurn, 8)
 	finish := make(chan struct{})

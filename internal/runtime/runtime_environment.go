@@ -12,7 +12,7 @@ import (
 // environmentRunner gives local stdio MCP servers the same platform,
 // application, project, and session scratch boundary as Bash. No host PATH or
 // supervisor environment is inherited.
-func (r *Runtime) environmentRunner(s project.Session) toolmcp.CommandRunner {
+func (r *Engine) environmentRunner(s project.Session) toolmcp.CommandRunner {
 	env := r.Config.Tools.Runtime
 	if env == nil {
 		return nil
@@ -28,13 +28,13 @@ func (r *Runtime) environmentRunner(s project.Session) toolmcp.CommandRunner {
 	}
 }
 
-func (r *Runtime) clearSessionScratch(id string) {
+func (r *Engine) clearSessionScratch(id string) {
 	if r.Config.Tools.Runtime != nil {
 		_ = r.Config.Tools.Runtime.RemoveSessionScratch(r.P.Dir, id)
 	}
 }
 
-func (r *Runtime) clearProjectScratch() {
+func (r *Engine) clearProjectScratch() {
 	if r.Config.Tools.Runtime != nil {
 		_ = r.Config.Tools.Runtime.RemoveProjectScratch(r.P.Dir)
 	}

@@ -68,7 +68,7 @@ func eventStreamFixture(t *testing.T) settings.Config {
 	return cfg
 }
 
-func openAutoRuntime(t *testing.T, cfg settings.Config, run runtime.Runner) (*runtime.Runtime, *project.Project) {
+func openAutoRuntime(t *testing.T, cfg settings.Config, run runtime.Runner) (*runtime.Engine, *project.Project) {
 	t.Helper()
 	p, err := project.Create(cfg.Root, "automatic", "auto")
 	if err != nil {
@@ -298,7 +298,7 @@ func TestCoordinatorRetriesDeferredCandidateUntilRegistration(t *testing.T) {
 	cfg := eventStreamFixture(t)
 	const externalID = "case-deferred"
 	var calls atomic.Int32
-	var r *runtime.Runtime
+	var r *runtime.Engine
 	var p *project.Project
 	r, p = openAutoRuntime(t, cfg, func(_ context.Context, _ agent.Config, turn agent.LocalTurn) (string, error) {
 		if turn.Role != "main" {
@@ -367,7 +367,7 @@ func TestCoordinatorWaitsForEnvironmentWithoutRetrying(t *testing.T) {
 	cfg := eventStreamFixture(t)
 	const externalID = "case-waiting-environment"
 	var calls atomic.Int32
-	var r *runtime.Runtime
+	var r *runtime.Engine
 	var p *project.Project
 	r, p = openAutoRuntime(t, cfg, func(ctx context.Context, _ agent.Config, turn agent.LocalTurn) (string, error) {
 		if turn.Role != "main" {

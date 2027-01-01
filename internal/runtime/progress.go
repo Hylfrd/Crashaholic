@@ -2,7 +2,7 @@ package runtime
 
 import "strings"
 
-func (r *Runtime) progress(id, message string) {
+func (r *Engine) progress(id, message string) {
 	_ = r.P.Emit("progress", id, r.P.Info.MainID, progressText(message))
 }
 func progressText(message string) string {

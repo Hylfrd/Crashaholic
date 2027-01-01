@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/Hylfrd/Crashaholic/internal/project"
-	rt "github.com/Hylfrd/Crashaholic/internal/runtime"
 )
 
 type Command struct {
@@ -43,20 +42,18 @@ func hasStreamingUpload(q Request) bool {
 		len(q.Command.Files)+len(q.Command.Images) > 0
 }
 
-func (c Command) importInput(p *project.Project) (project.Input, error) {
+func (c Command) importInput(r projectRuntime) (project.Input, error) {
+	p := r.Project()
 	in := project.Input{Name: c.Name, Source: "manual", ExternalID: c.ExternalID}
-	if p.Info.Mode == "auto" && c.ExternalID != "" {
-		return in, errors.New("平台题号由比赛适配器维护")
-	}
+	var existing *project.Input
 	if c.Challenge != "" {
 		var err error
 		in, err = p.Input(c.Challenge)
 		if err != nil {
 			return in, err
 		}
-		if (in.Source != "" && in.Source != "manual") || (p.Info.Mode == "auto" && in.ExternalID != "") {
-			return in, errors.New("平台原件不能在本地覆盖")
-		}
+		copy := in
+		existing = &copy
 		if c.Name != "" {
 			in.Name = c.Name
 		}
@@ -85,7 +82,7 @@ func (c Command) importInput(p *project.Project) (project.Input, error) {
 			Image: file.IsImage, Path: file.Path,
 		})
 	}
-	return in, nil
+	return in, r.PrepareImport(in, existing)
 }
 
 // CLI paths refer to the client's filesystem view and must be absolute
@@ -117,18 +114,18 @@ func (c Command) readUploads() ([]project.Upload, error) {
 	}
 	return uploads, nil
 }
-func handle(ctx context.Context, r *rt.Runtime, c Command) (any, error) {
+func handle(ctx context.Context, r projectRuntime, c Command) (any, error) {
 	switch c.Op {
 	case "status":
 		return r.Status()
 	case "events":
-		return r.P.Events(c.After)
+		return r.Project().Events(c.After)
 	case "inbox":
 		return r.Inbox(c.After)
 	case "sessions":
-		return r.P.Sessions(c.Challenge)
+		return r.Project().Sessions(c.Challenge)
 	case "import":
-		in, err := c.importInput(r.P)
+		in, err := c.importInput(r)
 		if err != nil {
 			return nil, err
 		}
@@ -161,16 +158,17 @@ func handle(ctx context.Context, r *rt.Runtime, c Command) (any, error) {
 		return r.Discover(ctx)
 	case "confirm":
 		status := strings.ToUpper(c.Status)
-		if r.P.Info.Mode != "manual" || status != "ACCEPTED" && status != "REJECTED" {
-			return nil, errors.New("manual verdict must be accepted or rejected")
+		manual, ok := r.(manualRuntime)
+		if !ok {
+			return nil, errors.New("当前项目不支持人工判定")
 		}
-		return true, r.P.SetFlagStatus(c.Flag, status, "user")
+		return true, manual.ConfirmFlag(c.Flag, status)
 	case "history":
 		id := c.Session
 		if id == "" || id == "main" {
-			id = r.P.Info.MainID
+			id = r.Project().Info.MainID
 		}
-		return r.P.TurnHistory(ctx, id, c.After)
+		return r.Project().TurnHistory(ctx, id, c.After)
 	default:
 		return nil, fmt.Errorf("unknown operation %q", c.Op)
 	}

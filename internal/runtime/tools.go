@@ -10,14 +10,29 @@ import (
 	"github.com/Hylfrd/Crashaholic/internal/project"
 )
 
-func (r *Runtime) tools(s project.Session) []tool.CoreTool {
+func (r *Engine) tools(s project.Session) []tool.CoreTool {
 	if s.Role == "main" {
 		return r.mainTools(s)
 	}
-	publishDescription := "将自己的文件以不可覆盖的快照共享给同题其他会话。返回 path（共享路径）、artifact_id 和 markdown 链接文本。"
-	if r.P.Info.Mode == "manual" {
-		publishDescription = "将自己的文件以不可覆盖的快照共享给同题其他会话。返回 path（共享路径）、artifact_id（可作 request_user_help 证据或 Markdown artifact:<id> 下载链接）和 markdown 链接文本。"
+	out := r.CoreRoleTools(s)
+	if controller, ok := r.mainController(); ok {
+		return append(out, controller.RoleTools(r, s)...)
 	}
+	if r.P.Info.Mode == "manual" {
+		if s.Role == "triage" || s.Role == "command" || s.Role == "solver" {
+			out = append(out, r.requestUserHelpTool(s))
+		}
+	}
+	return out
+}
+
+// CoreRoleTools are the mode-independent capabilities supplied to solving
+// roles. Concrete runtimes append their own tools through MainController.
+func (r *Engine) CoreRoleTools(s project.Session) []tool.CoreTool {
+	if s.Role == "main" {
+		return nil
+	}
+	publishDescription := "将自己的文件以不可覆盖的快照共享给同题其他会话。返回 path（共享路径）、artifact_id 和 markdown 链接文本。"
 	fileArgs := []field{choice("area", "source", "work", "shared"), {name: "path"}}
 	out := []tool.CoreTool{
 		r.messenger(s),
@@ -56,9 +71,6 @@ func (r *Runtime) tools(s project.Session) []tool.CoreTool {
 		out = append(out, ctxSpec("confirm_assignment", "确认本会话最新改派。先核对 team_status 的 proposal_id，处理好旧任务再确认。", fields("proposal_id"), func(ctx context.Context, a args) (any, error) { return r.confirmScope(ctx, s, a) }))
 	}
 	if s.Role == "triage" || s.Role == "command" || s.Role == "solver" {
-		if r.P.Info.Mode == "manual" {
-			out = append(out, r.requestUserHelpTool(s))
-		}
 		out = append(out, r.requestEnvironmentTool(s))
 	}
 	if s.Role == "triage" || s.Role == "command" || s.Role == "solver" || isHelperRole(s.Role) {
@@ -83,7 +95,7 @@ func (r *Runtime) tools(s project.Session) []tool.CoreTool {
 	return out
 }
 
-func (r *Runtime) messenger(s project.Session) tool.CoreTool {
+func (r *Engine) messenger(s project.Session) tool.CoreTool {
 	desc := "给同题其他会话或 main 发送消息。运行中的会话可在下一次模型请求时收到。返回值是排队编号，不代表对方已处理。"
 	if s.Role == "main" {
 		desc = "向项目内已有题目会话发送消息，包括要求当前 Writeup 会话修订。"
@@ -94,7 +106,7 @@ func validPath(name string) bool {
 	return name == "." || filepath.IsLocal(name)
 }
 
-func (r *Runtime) file(s project.Session, a args, op string) (any, error) {
+func (r *Engine) file(s project.Session, a args, op string) (any, error) {
 	dir := map[string]string{"source": s.SourceDir, "work": s.WorkDir, "shared": s.SharedDir}[a["area"]]
 	path := a["path"]
 	if dir == "" || !validPath(path) || (op == "write" && a["area"] != "work") {

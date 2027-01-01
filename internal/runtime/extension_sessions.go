@@ -36,7 +36,7 @@ func (clients sessionExtensions) stop() {
 
 // Only per-turn servers return cleanup. The caller stops any entries left
 // in previous (removed registrations), and parks retained at the turn end.
-func (r *Runtime) openExtension(ctx context.Context, s project.Session, server toolmcp.Server, lifetime string, previous, retained sessionExtensions) ([]tool.CoreTool, func(), error) {
+func (r *Engine) openExtension(ctx context.Context, s project.Session, server toolmcp.Server, lifetime string, previous, retained sessionExtensions) ([]tool.CoreTool, func(), error) {
 	old := previous[server.Name]
 	delete(previous, server.Name)
 	if lifetime != "session" {
@@ -73,7 +73,7 @@ func (r *Runtime) openExtension(ctx context.Context, s project.Session, server t
 	return tools, nil, nil
 }
 
-func (r *Runtime) takeIdleMCP(id string) sessionExtensions {
+func (r *Engine) takeIdleMCP(id string) sessionExtensions {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if slot := r.idleMCP[id]; slot != nil {
@@ -84,7 +84,7 @@ func (r *Runtime) takeIdleMCP(id string) sessionExtensions {
 	return nil
 }
 
-func (r *Runtime) parkMCP(ctx context.Context, s project.Session, clients sessionExtensions, ttl time.Duration) {
+func (r *Engine) parkMCP(ctx context.Context, s project.Session, clients sessionExtensions, ttl time.Duration) {
 	if len(clients) == 0 {
 		return
 	}
@@ -110,7 +110,7 @@ func (r *Runtime) parkMCP(ctx context.Context, s project.Session, clients sessio
 }
 
 // Caller holds r.mu. Active turns discard their own clients on cancellation.
-func (r *Runtime) stopIdleMCP(challenge, session string) {
+func (r *Engine) stopIdleMCP(challenge, session string) {
 	for id, slot := range r.idleMCP {
 		if (challenge == "" || slot.challenge == challenge) && (session == "" || id == session) {
 			delete(r.idleMCP, id)

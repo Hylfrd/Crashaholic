@@ -26,7 +26,7 @@ type humanRequest struct {
 	ResolvedMS  int64  `json:"resolved_ms,omitempty"`
 }
 
-func (r *Runtime) requestUserHelpTool(s project.Session) tool.CoreTool {
+func (r *Engine) requestUserHelpTool(s project.Session) tool.CoreTool {
 	return spec("request_user_help",
 		"手动项目专属：遇到 OCR/图片识别不清、题面信息缺失等必须由用户确认的问题时调用。先用 publish_file 发布证据，再填 evidence 为逗号分隔的 artifact_id。调用后本会话进入等待用户状态，不会继续运行；不要猜测、不要用本工具问自己能从材料验证的问题。自动项目拒绝使用。",
 		[]field{
@@ -37,7 +37,7 @@ func (r *Runtime) requestUserHelpTool(s project.Session) tool.CoreTool {
 		})
 }
 
-func (r *Runtime) validateHelperEvidence(challengeID string, version int, raw string) (string, error) {
+func (r *Engine) validateHelperEvidence(challengeID string, version int, raw string) (string, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return "", nil
@@ -71,8 +71,8 @@ func (r *Runtime) validateHelperEvidence(challengeID string, version int, raw st
 	return strings.Join(ids, ","), nil
 }
 
-func (r *Runtime) RequestUserHelp(sessionID, question, evidence string) (map[string]any, error) {
-	if r.P.Info.Mode != "manual" {
+func (r *Engine) RequestUserHelp(sessionID, question, evidence string) (map[string]any, error) {
+	if !r.userHelpEnabled() {
 		return nil, errors.New("只有手动项目可以向用户求助")
 	}
 	s, err := r.P.Session(sessionID)
@@ -149,7 +149,7 @@ func valueOrNone(s string) string {
 // sessionWaitState returns the display/scheduler wait state for one session.
 // Human help takes precedence over an environment request because it blocks
 // the same requester on an explicit answer.
-func (r *Runtime) sessionWaitState(sessionID, challengeID string, version int) string {
+func (r *Engine) sessionWaitState(sessionID, challengeID string, version int) string {
 	if sessionID == "" || challengeID == "" {
 		return ""
 	}
@@ -173,15 +173,15 @@ func (r *Runtime) sessionWaitState(sessionID, challengeID string, version int) s
 	return ""
 }
 
-func (r *Runtime) sessionWaiting(sessionID, challengeID string, version int) bool {
+func (r *Engine) sessionWaiting(sessionID, challengeID string, version int) bool {
 	return r.sessionWaitState(sessionID, challengeID, version) != ""
 }
 
-func (r *Runtime) listHumanRequests() tool.CoreTool {
+func (r *Engine) listHumanRequests() tool.CoreTool {
 	return spec("list_human_requests",
 		"查看等待用户回答的求助请求（request_id、题目、提问会话、问题、证据 artifact_id）。自动项目不提供。",
 		nil, func(args args) (any, error) {
-			if r.P.Info.Mode != "manual" {
+			if !r.userHelpEnabled() {
 				return nil, errors.New("自动项目没有等待用户回答的求助请求")
 			}
 			rows, err := r.P.DB.Query(`SELECT h.id,h.challenge_id,coalesce(c.name,''),h.session_id,h.version,
@@ -209,7 +209,7 @@ func (r *Runtime) listHumanRequests() tool.CoreTool {
 		})
 }
 
-func (r *Runtime) answerUserHelpTool() tool.CoreTool {
+func (r *Engine) answerUserHelpTool() tool.CoreTool {
 	return spec("answer_user_help",
 		"手动项目专属：把用户在直聊中给出的真实回答回传给等待中的求助会话。只能在本轮是真实用户消息时调用；不能自己编造答案或把系统/成员消息当作用户回答。",
 		fields("request_id", "answer"), func(a args) (any, error) {
@@ -217,7 +217,7 @@ func (r *Runtime) answerUserHelpTool() tool.CoreTool {
 		})
 }
 
-func (r *Runtime) dismissUserHelpTool() tool.CoreTool {
+func (r *Engine) dismissUserHelpTool() tool.CoreTool {
 	return spec("dismiss_user_help",
 		"手动项目专属：用户表示无法回答或暂不处理时，关闭该求助并让成员恢复。填写原因便于成员理解。",
 		[]field{{name: "request_id"}, {name: "reason", optional: true, description: "可选，用户无法回答或暂不处理的原因。"}}, func(a args) (any, error) {
@@ -225,8 +225,8 @@ func (r *Runtime) dismissUserHelpTool() tool.CoreTool {
 		})
 }
 
-func (r *Runtime) AnswerUserHelp(requestID, answer string) (map[string]any, error) {
-	if r.P.Info.Mode != "manual" {
+func (r *Engine) AnswerUserHelp(requestID, answer string) (map[string]any, error) {
+	if !r.userHelpEnabled() {
 		return nil, errors.New("只有手动项目可以回答用户求助")
 	}
 	requestID, answer = strings.TrimSpace(requestID), strings.TrimSpace(answer)
@@ -277,8 +277,8 @@ func (r *Runtime) AnswerUserHelp(requestID, answer string) (map[string]any, erro
 	return map[string]any{"request_id": requestID, "status": "answered"}, nil
 }
 
-func (r *Runtime) DismissUserHelp(requestID, reason string) (map[string]any, error) {
-	if r.P.Info.Mode != "manual" {
+func (r *Engine) DismissUserHelp(requestID, reason string) (map[string]any, error) {
+	if !r.userHelpEnabled() {
 		return nil, errors.New("只有手动项目可以处理用户求助")
 	}
 	requestID, reason = strings.TrimSpace(requestID), strings.TrimSpace(reason)
@@ -318,7 +318,7 @@ func (r *Runtime) DismissUserHelp(requestID, reason string) (map[string]any, err
 // a challenge is cancelled/completed or moves to a new revision. keepVersion
 // 0 expires every version; a positive value keeps requests for that new
 // revision (which normally do not exist yet).
-func (r *Runtime) expireWaits(challengeID string, keepVersion int) error {
+func (r *Engine) expireWaits(challengeID string, keepVersion int) error {
 	now := time.Now().UnixMilli()
 	hrows, err := r.P.DB.Query(`SELECT id FROM human_requests
  WHERE challenge_id=? AND status='waiting' AND (?=0 OR version<>?)`, challengeID, keepVersion, keepVersion)

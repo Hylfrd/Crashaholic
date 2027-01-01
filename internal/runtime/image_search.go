@@ -14,7 +14,7 @@ import (
 
 // imageSearch exposes DeepSeek's text-to-image and image-to-image search.
 // It shares the DeepSeek endpoint, API key, and content switch with web_search.
-func (r *Runtime) imageSearch() tool.CoreTool {
+func (r *Engine) imageSearch() tool.CoreTool {
 	return ctxSpec("image_search", "调用 DeepSeek 图片搜索。只传 query 为文搜图（text_to_image）；传 image_url 或 image_base64 之一为图搜图（image_to_image），此时 query 可选作辅助文本。返回页面标题、原图/临时图片/缩略图 URL、图片说明、摘要；image_url 与 thumbnail_url 是约 7 天过期的临时链接，直接使用，不要解析或改写。content 为按顺序排列的文本/图片片段，仅在全局开启正文时返回。支持 site:、引号、排除词等查询运算符。", []field{
 		{name: "query", optional: true, description: "文搜图必填：1 到 10000 字符的图片描述或检索式；图搜图可选：辅助文本查询。"},
 		{name: "image_url", optional: true, description: "图搜图查询图片：HTTP(S) URL，最多 8192 字符，不能包含用户名或密码。与 image_base64 二选一。"},

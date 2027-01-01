@@ -26,6 +26,39 @@ type field struct {
 	description string
 }
 
+// ToolField is an opaque field definition used by mode runtimes to register
+// their own tools without reaching into engine internals.
+type ToolField = field
+
+// ToolArgs contains validated flat tool arguments.
+type ToolArgs = args
+
+func TextField(name, description string, optional bool) ToolField {
+	return field{name: name, description: description, optional: optional}
+}
+
+func ChoiceField(name, description string, choices ...string) ToolField {
+	return field{name: name, description: description, choices: choices}
+}
+
+func OptionalChoiceField(name, description string, choices ...string) ToolField {
+	return field{name: name, description: description, choices: choices, optional: true}
+}
+
+func IntegerField(name, description string, minimum, maximum int64, optional bool) ToolField {
+	return field{name: name, description: description, min: minimum, max: maximum, optional: optional}
+}
+
+// NewTool constructs a host-owned tool exposed to a model session.
+func NewTool(name, description string, params []ToolField, run func(ToolArgs) (any, error)) tool.CoreTool {
+	return spec(name, description, params, run)
+}
+
+// NewContextTool is NewTool with access to the turn context.
+func NewContextTool(name, description string, params []ToolField, run func(context.Context, ToolArgs) (any, error)) tool.CoreTool {
+	return ctxSpec(name, description, params, run)
+}
+
 func fields(names ...string) []field {
 	out := make([]field, 0, len(names))
 	for _, name := range names {

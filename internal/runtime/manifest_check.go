@@ -13,7 +13,7 @@ import (
 
 // Keep local prose distinct from platform evidence. A platform challenge must
 // arrive through challenge_from_observation with its original snapshot.
-func (r *Runtime) checkLocalInput(server, text string, a args, files []project.Upload) error {
+func (r *Engine) checkLocalInput(server, text string, a args, files []project.Upload) error {
 	if server == "" {
 		return nil
 	}

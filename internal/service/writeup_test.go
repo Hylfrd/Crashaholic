@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Hylfrd/Crashaholic/internal/manual"
 	"github.com/Hylfrd/Crashaholic/internal/project"
 	rt "github.com/Hylfrd/Crashaholic/internal/runtime"
 	"github.com/Hylfrd/Crashaholic/internal/settings"
@@ -34,10 +35,11 @@ func TestPublishedWriteupShowsOnlyZipButton(t *testing.T) {
 	check(err)
 	r, err := rt.OpenPaused(t.Context(), p, cfg, nil)
 	check(err)
+	runtime := manual.Wrap(r)
 	defer func() { r.Close(); p.Close() }()
 	rows := func(id string) []HistoryEntry {
 		t.Helper()
-		h, e := history(r, id)
+		h, e := history(runtime, id)
 		check(e)
 		return h
 	}
@@ -93,6 +95,7 @@ func TestPublishedWriteupShowsOnlyZipButton(t *testing.T) {
 	check(err)
 	r, err = rt.OpenPaused(t.Context(), p, cfg, nil)
 	check(err)
+	runtime = manual.Wrap(r)
 	count(w.ID, report, 0)
 	_, err = p.DB.Exec("UPDATE turns SET result=? WHERE session_id=? AND status='completed'", report+"\n", w.ID)
 	check(err)

@@ -136,7 +136,7 @@ func TestPlatformEventIngestionIsIdempotent(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = p.Close() })
-	r := &Runtime{P: p}
+	r := &Engine{P: p}
 	if _, err := p.DB.Exec(tables); err != nil {
 		t.Fatal(err)
 	}

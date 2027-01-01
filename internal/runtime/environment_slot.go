@@ -16,7 +16,7 @@ import (
 // resumeEnvironmentSlot wakes the session that requested the resource, or the
 // persistent Triage when no requester is recorded. The slot revision is part
 // of the idempotency key; no source revision or Command is created.
-func (r *Runtime) resumeEnvironmentSlot(c project.Challenge, slot project.EnvironmentSlot) (string, error) {
+func (r *Engine) resumeEnvironmentSlot(c project.Challenge, slot project.EnvironmentSlot) (string, error) {
 	var target project.Session
 	env, err := r.readEnvironment(c.ID, c.Version)
 	if err == nil && env.RequestedBy != "" {
@@ -58,7 +58,7 @@ func (r *Runtime) resumeEnvironmentSlot(c project.Challenge, slot project.Enviro
 // Legacy source/environment.json is only a read fallback for projects created
 // before slots existed; new environment delivery never publishes a source
 // revision.
-func (r *Runtime) currentEnvironment(s project.Session, slot string) (project.EnvironmentSlot, error) {
+func (r *Engine) currentEnvironment(s project.Session, slot string) (project.EnvironmentSlot, error) {
 	if s.ChallengeID == "" {
 		return project.EnvironmentSlot{}, errors.New("当前会话不属于具体题目")
 	}
@@ -77,7 +77,7 @@ func (r *Runtime) currentEnvironment(s project.Session, slot string) (project.En
 		State: "ready", Kind: "legacy_source", Connection: strings.TrimSpace(string(raw)), UpdatedBy: "legacy"}, nil
 }
 
-func (r *Runtime) readEnvironmentSlotTool(s project.Session) tool.CoreTool {
+func (r *Engine) readEnvironmentSlotTool(s project.Session) tool.CoreTool {
 	return spec("read_environment",
 		"读取本题当前可变环境槽位；默认 primary。返回 state、revision、kind 和连接数据。环境槽位独立于 source 版本，更新它不会生成新材料版本，也不会让旧会话失效。连接数据只用于当前题目，不复制到 shared、Writeup 或公开回复。",
 		[]field{{name: "slot", optional: true, description: "环境槽位名，省略时为 primary。"}}, func(a args) (any, error) {

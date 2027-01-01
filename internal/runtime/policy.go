@@ -23,12 +23,12 @@ type Options struct {
 	ManualStart  bool   `json:"manual_start"`
 }
 
-func (r *Runtime) Options() (Options, error) {
+func (r *Engine) Options() (Options, error) {
 	var o Options
 	err := r.P.DB.QueryRow("SELECT server,start_ms,end_ms,writeups,paused,zone,web_search,manual_start,gpt_helper,gemini_helper FROM options").Scan(&o.Server, &o.Start, &o.End, &o.Writeups, &o.Paused, &o.Zone, &o.WebSearch, &o.ManualStart, &o.GPTHelper, &o.GeminiHelper)
 	return o, err
 }
-func (r *Runtime) Configure(server, start, end string, wp *bool) error {
+func (r *Engine) Configure(server, start, end string, wp *bool) error {
 	o, e := r.Options()
 	if e != nil {
 		return e
@@ -59,7 +59,7 @@ func (r *Runtime) Configure(server, start, end string, wp *bool) error {
 
 // SaveOptions never silently resumes a paused project, or overwrites a
 // concurrent schedule change from another client while the user is editing.
-func (r *Runtime) SaveOptions(before, after Options) error {
+func (r *Engine) SaveOptions(before, after Options) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	current, err := r.Options()
@@ -74,9 +74,6 @@ func (r *Runtime) SaveOptions(before, after Options) error {
 	}
 	if _, err = time.LoadLocation(after.Zone); err != nil {
 		return errors.New("时区无效")
-	}
-	if r.P.Info.Mode == "manual" && (after.Start != before.Start || after.End != before.End) && !after.Unscheduled() {
-		return errors.New("手动项目由用户启停，不设赛程")
 	}
 	if (after.Start != 0 || after.End != 0) && (after.Start <= 0 || after.End <= after.Start) {
 		return errors.New("请填写完整赛程，结束时间须晚于开始时间")
@@ -100,27 +97,39 @@ func (r *Runtime) SaveOptions(before, after Options) error {
 	if after.Server != "" && !activeConfig.PlatformExists(after.Server) {
 		return errors.New("请选择有效的比赛接入")
 	}
-	if r.P.Info.Mode == "auto" && after.Server != before.Server && before.Server != "" {
-		cs, err := r.P.Challenges()
-		if err != nil {
+	optionsController, controlledOptions := r.app.(OptionsController)
+	if controlledOptions {
+		if err := optionsController.ValidateOptions(r, before, current, after, activeConfig); err != nil {
 			return err
 		}
-		for _, c := range cs {
-			if c.ExternalID != "" && c.Source == before.Server {
-				return errors.New("已有平台赛题，不能更换比赛来源")
+	} else if r.P.Info.Mode == "manual" && (after.Start != before.Start || after.End != before.End) && !after.Unscheduled() {
+		return errors.New("手动项目由用户启停，不设赛程")
+	}
+	if !controlledOptions {
+		if r.P.Info.Mode == "auto" && after.Server != before.Server && before.Server != "" {
+			cs, err := r.P.Challenges()
+			if err != nil {
+				return err
+			}
+			for _, c := range cs {
+				if c.ExternalID != "" && c.Source == before.Server {
+					return errors.New("已有平台赛题，不能更换比赛来源")
+				}
+			}
+		}
+		if r.P.Info.Mode == "manual" && before.Server != after.Server {
+			var bound bool
+			if err := r.P.DB.QueryRow("SELECT EXISTS(SELECT 1 FROM challenges WHERE source=? AND external_id!='')", before.Server).Scan(&bound); err != nil {
+				return err
+			}
+			if bound {
+				return errors.New("已有平台题号关联，不能切换提交服务")
 			}
 		}
 	}
-	if r.P.Info.Mode == "manual" && before.Server != after.Server {
-		var bound bool
-		if err := r.P.DB.QueryRow("SELECT EXISTS(SELECT 1 FROM challenges WHERE source=? AND external_id!='')", before.Server).Scan(&bound); err != nil {
-			return err
-		}
-		if bound {
-			return errors.New("已有平台题号关联，不能切换提交服务")
-		}
-	}
-	if r.P.Info.Mode == "auto" {
+	if controlledOptions {
+		optionsController.NormalizeOptions(r, before, current, &after)
+	} else if r.P.Info.Mode == "auto" {
 		// Editing the clock or platform returns the project to time-window
 		// control. Other edits preserve an active manual override.
 		if after.Start != before.Start || after.End != before.End || after.Server != before.Server {
@@ -144,7 +153,15 @@ func (r *Runtime) SaveOptions(before, after Options) error {
 	if err = r.ensurePlatformBindings(after.Server); err != nil {
 		return err
 	}
-	if r.P.Info.Mode == "auto" {
+	if controlledOptions {
+		hold, clear := optionsController.AfterOptionsSaved(r, before, after)
+		if hold != nil {
+			r.hold = *hold
+		}
+		if clear {
+			r.clearPendingSchedule()
+		}
+	} else if r.P.Info.Mode == "auto" {
 		r.hold = false
 		r.clearPendingSchedule()
 	} else if after.Paused && !before.Paused {
@@ -183,9 +200,16 @@ func (o Options) InWindow(mode string) bool {
 
 func (o Options) Unscheduled() bool { return o.Start == 0 && o.End == 0 }
 
+func (r *Engine) runOpen(o Options) bool {
+	if controller, ok := r.runController(); ok {
+		return controller.RunOpen(r, o)
+	}
+	return o.InWindow(r.P.Info.Mode)
+}
+
 // Caller holds mu. Preserve interrupted work so rescheduling remains reversible.
-func (r *Runtime) syncSchedule(o Options) {
-	ready := o.InWindow(r.P.Info.Mode)
+func (r *Engine) syncSchedule(o Options) {
+	ready := r.runOpen(o)
 	if ready != r.windowOpen {
 		r.windowOpen = ready
 		if ready {
@@ -203,33 +227,36 @@ func (r *Runtime) syncSchedule(o Options) {
 		}
 	}
 }
-func (r *Runtime) Schedule(start, end string) error { return r.Configure("", start, end, nil) }
+func (r *Engine) Schedule(start, end string) error { return r.Configure("", start, end, nil) }
 
 func (o Options) connectedWindow(mode string) bool {
 	return o.Server != "" && o.InWindow(mode)
 }
-func (r *Runtime) live(server string) bool {
+func (r *Engine) live(server string) bool {
 	o, e := r.Options()
-	return e == nil && o.Server == server && o.connectedWindow(r.P.Info.Mode)
+	return e == nil && o.Server == server && r.runOpen(o)
 }
 
-func (r *Runtime) Pause(pause bool) error {
+func (r *Engine) Pause(pause bool) error {
 	return r.setPaused(pause, false, false)
 }
 
 // PauseFromUI receives the explicit start/stop key in the local terminal.
-func (r *Runtime) PauseFromUI(pause bool) error {
+func (r *Engine) PauseFromUI(pause bool) error {
 	return r.setPaused(pause, true, false)
 }
 
 // TogglePause serializes key presses with dispatch, regardless of client snapshots.
-func (r *Runtime) TogglePause() error { return r.setPaused(false, true, true) }
-func (r *Runtime) setPaused(pause, user, toggle bool) error {
+func (r *Engine) TogglePause() error { return r.setPaused(false, true, true) }
+func (r *Engine) setPaused(pause, user, toggle bool) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	o, err := r.Options()
 	if err != nil {
 		return err
+	}
+	if controller, ok := r.app.(PauseController); ok {
+		return controller.SetPaused(r, pause, user, toggle, o)
 	}
 	if r.P.Info.Mode == "auto" {
 		if toggle {
@@ -260,7 +287,7 @@ func (r *Runtime) setPaused(pause, user, toggle bool) error {
 // starting before Start forces the window open, while stopping forces it
 // closed even during the normal window. The clock resumes control after End
 // or after the schedule is edited.
-func (r *Runtime) setAutoPausedLocked(o Options, pause, user bool) error {
+func (r *Engine) setAutoPausedLocked(o Options, pause, user bool) error {
 	if r.managed && !pause && !user {
 		return errors.New("项目不在赛程中，请由用户按 P 启动")
 	}

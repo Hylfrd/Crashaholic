@@ -14,7 +14,7 @@ import (
 
 // Inbox keeps the delivery-only CLI cursor compatible. Main also sees
 // conversation and platform notifications via the paged mailbox.
-func (r *Runtime) Inbox(after int64) ([]project.Event, error) {
+func (r *Engine) Inbox(after int64) ([]project.Event, error) {
 	rows, err := r.P.DB.Query(`SELECT id,created_ms,kind,challenge_id,session_id,detail
  FROM events WHERE id>? AND (kind GLOB 'flag_*' OR kind IN
  ('writeup_ready','mcp_error','delivery_error','challenge_needs_human','challenge_waiting_environment','member_report','challenge_timeout','challenge_stopped','report_result',
@@ -71,7 +71,7 @@ func initialScope(message string) string {
 	return title
 }
 
-func (r *Runtime) team(id string) ([]SessionState, error) {
+func (r *Engine) team(id string) ([]SessionState, error) {
 	rows, err := r.P.DB.Query(`SELECT s.id,role,coalesce(parent_id,''),s.version,coalesce(t.status,'idle'),coalesce(t.finished_ms,0),substr(coalesce(t.result,''),1,2000),
  (SELECT count(*) FROM turns WHERE session_id=s.id AND status='queued'),
  coalesce(substr(a.message,1,512),''),
@@ -127,7 +127,7 @@ func (r *Runtime) team(id string) ([]SessionState, error) {
 			wait = r.sessionWaitState(st.ID, id, st.Version)
 		}
 		if st.State != "queued" {
-			if wait != "" && st.State != "running" && !opts.Paused && !control.Paused && opts.InWindow(r.P.Info.Mode) {
+			if wait != "" && st.State != "running" && !opts.Paused && !control.Paused && r.runOpen(opts) {
 				st.State = wait
 			}
 			continue
@@ -135,7 +135,7 @@ func (r *Runtime) team(id string) ([]SessionState, error) {
 		switch {
 		case opts.Paused || control.Paused:
 			st.State = "paused"
-		case !opts.InWindow(r.P.Info.Mode):
+		case !r.runOpen(opts):
 			st.State = "outside_window"
 		case control.Reason == ReasonWaitingEnvironment:
 			st.State = ReasonWaitingEnvironment
@@ -156,7 +156,7 @@ func (r *Runtime) team(id string) ([]SessionState, error) {
 	return out, nil
 }
 
-func (r *Runtime) Status() (map[string]any, error) {
+func (r *Engine) Status() (map[string]any, error) {
 	cs, err := r.P.Challenges()
 	if err != nil {
 		return nil, err
@@ -181,17 +181,23 @@ func (r *Runtime) Status() (map[string]any, error) {
 		}
 		items = append(items, item)
 	}
-	if r.P.Info.Mode == "auto" {
-		pending, err := r.pendingChallenges()
+	if extension, ok := r.app.(StatusExtension); ok {
+		pending, err := extension.AdditionalChallenges(r)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, pending...)
+	} else if r.app == nil && r.P.Info.Mode == "auto" {
+		pending, err := r.PendingChallenges()
 		if err != nil {
 			return nil, err
 		}
 		items = append(items, pending...)
 	}
-	return map[string]any{"project": r.P.Info, "main": main, "options": opts, "in_window": opts.InWindow(r.P.Info.Mode), "manual_switch": r.P.Info.Mode == "manual", "challenges": items, "flags": flags}, nil
+	return map[string]any{"project": r.P.Info, "main": main, "options": opts, "in_window": r.runOpen(opts), "manual_switch": r.manualSwitch(), "challenges": items, "flags": flags}, nil
 }
 
-func (r *Runtime) conversationState(c project.Challenge, opts Options) (map[string]any, error) {
+func (r *Engine) conversationState(c project.Challenge, opts Options) (map[string]any, error) {
 	team, err := r.team(c.ID)
 	if err != nil {
 		return nil, err
@@ -288,7 +294,7 @@ func (r *Runtime) conversationState(c project.Challenge, opts Options) (map[stri
 		item["writeup_session"] = writerID
 		item["writeup_last_attempt"] = attempt
 	}
-	if r.P.Info.Mode == "manual" && opts.Server != "" {
+	if r.manualSwitch() && opts.Server != "" {
 		external := ""
 		if c.Source == opts.Server {
 			external = c.ExternalID
@@ -298,14 +304,14 @@ func (r *Runtime) conversationState(c project.Challenge, opts Options) (map[stri
 	return item, nil
 }
 
-func (r *Runtime) Delegate(id, role, msg string) (project.Session, error) {
+func (r *Engine) Delegate(id, role, msg string) (project.Session, error) {
 	return r.DelegateMode(id, role, msg, "parallel")
 }
 
 // DelegateMode creates one child session. Solver assignments carry only the
 // minimal scheduling distinction: parallel shares the normal solver pool;
 // exclusive receives a challenge-wide single-writer window.
-func (r *Runtime) DelegateMode(id, role, msg, mode string) (project.Session, error) {
+func (r *Engine) DelegateMode(id, role, msg, mode string) (project.Session, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	var child project.Session
@@ -371,7 +377,10 @@ func (r *Runtime) DelegateMode(id, role, msg, mode string) (project.Session, err
 }
 
 // A local upload has no remote destination, even in a scheduled project.
-func (r *Runtime) localDelivery(id string) (bool, error) {
+func (r *Engine) localDelivery(id string) (bool, error) {
+	if controller, ok := r.app.(DeliveryController); ok {
+		return controller.LocalDelivery(r, id)
+	}
 	if r.P.Info.Mode == "manual" {
 		return true, nil
 	}
@@ -379,7 +388,7 @@ func (r *Runtime) localDelivery(id string) (bool, error) {
 	return (c.Source == "manual" || c.Source == "") && c.ExternalID == "", err
 }
 
-func (r *Runtime) Report(sid, value string) (project.Flag, bool, error) {
+func (r *Engine) Report(sid, value string) (project.Flag, bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	s, e := r.P.Session(sid)
@@ -415,7 +424,7 @@ func (r *Runtime) Report(sid, value string) (project.Flag, bool, error) {
 	return f, newFlag, e
 }
 
-func (r *Runtime) deliverLocal() error {
+func (r *Engine) deliverLocal() error {
 	flags, e := r.P.DeliveryFlags()
 	if e != nil {
 		return e
@@ -424,7 +433,7 @@ func (r *Runtime) deliverLocal() error {
 	if e != nil {
 		return e
 	}
-	if !opts.InWindow(r.P.Info.Mode) {
+	if !r.runOpen(opts) {
 		return nil
 	}
 	for _, f := range flags {
@@ -467,7 +476,7 @@ func (r *Runtime) deliverLocal() error {
 	}
 	return nil
 }
-func (r *Runtime) writeup(f project.Flag) error {
+func (r *Engine) writeup(f project.Flag) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	c, err := r.P.Challenge(f.ChallengeID)
@@ -504,7 +513,7 @@ func (r *Runtime) writeup(f project.Flag) error {
 	return err
 }
 
-func (r *Runtime) commandFor(c project.Challenge) (project.Session, error) {
+func (r *Engine) commandFor(c project.Challenge) (project.Session, error) {
 	ss, e := r.P.Sessions(c.ID)
 	if e != nil {
 		return project.Session{}, e
@@ -526,7 +535,7 @@ func (r *Runtime) commandFor(c project.Challenge) (project.Session, error) {
 
 // Main's handoff is recorded once per verdict. Re-reading an old receipt must
 // never schedule a second assignment or discard a later candidate.
-func (r *Runtime) verdict(f project.Flag) error {
+func (r *Engine) verdict(f project.Flag) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	key := "verdict:" + f.ID

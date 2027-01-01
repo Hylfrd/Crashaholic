@@ -571,11 +571,11 @@ func challengeRegistrationSchema() map[string]any {
 	}
 }
 
-func (r *Runtime) registrationTools(server string, index *observationIndex, canRegister, canMutate bool, discovery contest.Discovery) []tool.CoreTool {
+func (r *Engine) registrationTools(server string, index *observationIndex, canRegister, canMutate bool, discovery contest.Discovery) []tool.CoreTool {
 	return r.registrationToolsForTurn(server, index, canRegister, canMutate, discovery, "")
 }
 
-func (r *Runtime) registrationToolsForTurn(server string, index *observationIndex, canRegister, canMutate bool, discovery contest.Discovery, turnKey string) []tool.CoreTool {
+func (r *Engine) registrationToolsForTurn(server string, index *observationIndex, canRegister, canMutate bool, discovery contest.Discovery, turnKey string) []tool.CoreTool {
 	var out []tool.CoreTool
 	if canRegister {
 		out = append(out, tool.Build(tool.Spec{
@@ -615,7 +615,7 @@ func (r *Runtime) registrationToolsForTurn(server string, index *observationInde
 	out = append(out, observationReadTool(server, index))
 	if canMutate {
 		out = append(out, r.bindSubmissionTool(server, discovery))
-		if r.modePolicy().AutonomousHints() {
+		if r.autonomousHints() {
 			out = append(out, r.bindHintTool(server, discovery))
 		}
 		out = append(out, spec("record_submission_observation",
@@ -631,11 +631,11 @@ func (r *Runtime) registrationToolsForTurn(server string, index *observationInde
 	return out
 }
 
-func (r *Runtime) challengeFromObservation(ctx context.Context, server string, index *observationIndex, observationRef string, spec registrationSpec) (any, error) {
+func (r *Engine) challengeFromObservation(ctx context.Context, server string, index *observationIndex, observationRef string, spec registrationSpec) (any, error) {
 	return r.challengeFromObservationForTurn(ctx, server, index, observationRef, spec, "")
 }
 
-func (r *Runtime) challengeFromObservationForTurn(ctx context.Context, server string, index *observationIndex, observationRef string, spec registrationSpec, turnKey string) (any, error) {
+func (r *Engine) challengeFromObservationForTurn(ctx context.Context, server string, index *observationIndex, observationRef string, spec registrationSpec, turnKey string) (any, error) {
 	if _, ok := index.get(observationRef); !ok || index.server != server {
 		return nil, errors.New("observation_ref 不属于当前项目平台保存的返回，或已被清理")
 	}
@@ -855,7 +855,7 @@ func (r *Runtime) challengeFromObservationForTurn(ctx context.Context, server st
 	}, nil
 }
 
-func (r *Runtime) recordSubmissionObservation(server string, index *observationIndex, a args) (any, error) {
+func (r *Engine) recordSubmissionObservation(server string, index *observationIndex, a args) (any, error) {
 	item, ok := index.get(a["observation_ref"])
 	if !ok || index.server != server {
 		return nil, errors.New("observation_ref 不属于当前项目平台保存的返回，或已被清理")
@@ -919,7 +919,7 @@ func (r *Runtime) recordSubmissionObservation(server string, index *observationI
 	}
 	values := map[string]bool{}
 	collectScalars(item.args, values)
-	if err := r.P.RecordReceipt(f.ID, status, marshal(receipt), receipt.ObservationRef, values); err != nil {
+	if err := r.recordReceipt(f.ID, status, marshal(receipt), receipt.ObservationRef, values); err != nil {
 		return nil, err
 	}
 	data, _ := item.data.(map[string]any)

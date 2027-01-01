@@ -7,7 +7,7 @@ import (
 )
 
 // Reports end a turn, never the task. Only an idle root notifies Main of a blocker.
-func (r *Runtime) routeOutcome(s project.Session, turnID int64, end *project.TurnEnd) error {
+func (r *Engine) routeOutcome(s project.Session, turnID int64, end *project.TurnEnd) error {
 	status := end.Status
 	if isHelperRole(s.Role) {
 		if r.ctx.Err() != nil || status == "paused" {

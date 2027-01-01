@@ -100,7 +100,7 @@ func cachedWebSearch(ctx context.Context, key string, fetch func() (reference.Re
 
 // Search is granted per project and per turn. Recheck at call time too, so
 // revoking the permission also applies to old tool handles.
-func (r *Runtime) webSearch() tool.CoreTool {
+func (r *Engine) webSearch() tool.CoreTool {
 	return ctxSpec("web_search", "调用 DeepSeek 搜索互联网。默认遵循全局正文设置。detail=snippet 返回每条 160 字摘要，detail=page 请求正文预览。read_web_result 只回读已保存的搜索结果；读取指定 URL 或保留代码排版请用 web_fetch。相同查询在 5 分钟内可复用缓存。支持自然语言及 site:、引号、排除词等查询运算符。", []field{
 		{name: "query", description: "搜索词或检索表达式，例如 site:example.com osint username"},
 		{name: "ori_question", optional: true, description: "触发搜索的原始问题，可选，用于改善搜索理解"},
@@ -256,7 +256,7 @@ func searchPreview(s string, maxRunes int) string {
 	return string(runes[:maxRunes]) + "…"
 }
 
-func (r *Runtime) readWebResultTool() tool.CoreTool {
+func (r *Engine) readWebResultTool() tool.CoreTool {
 	return storedObservationReadTool("read_web_result", "search_ref", "web", newObservationIndex(r.P, "web"),
 		"web_search 返回的 search_ref；同一项目跨轮可用。",
 		"分页读取已保存的搜索结果 JSON，不重新联网。第一个文本块是元数据，第二个文本块是 JSON 片段；按 next_byte_offset 续读。需要网页原文用 web_fetch。")

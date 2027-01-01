@@ -14,7 +14,7 @@ import (
 // before Main has fetched details or attachments. It is a display/intake
 // skeleton, not a Challenge: it does not consume admission capacity or start
 // Triage. The first real Import promotes it and removes the skeleton.
-func (r *Runtime) RecordSkeleton(server, externalID, name, difficulty string) error {
+func (r *Engine) RecordSkeleton(server, externalID, name, difficulty string) error {
 	server, externalID, name = strings.TrimSpace(server), strings.TrimSpace(externalID), strings.TrimSpace(name)
 	if server == "" || externalID == "" {
 		return nil
@@ -56,7 +56,7 @@ func (r *Runtime) RecordSkeleton(server, externalID, name, difficulty string) er
 	return nil
 }
 
-func (r *Runtime) promoteSkeleton(c project.Challenge) error {
+func (r *Engine) promoteSkeleton(c project.Challenge) error {
 	if c.ExternalID == "" || c.Source == "" {
 		return nil
 	}
@@ -93,7 +93,7 @@ func (r *Runtime) promoteSkeleton(c project.Challenge) error {
 // setChallengeDifficulty records the difficulty reported by a platform
 // observation. It is used for automatic-project environment prioritization
 // (easy first) without changing the immutable source snapshot digest.
-func (r *Runtime) setChallengeDifficulty(challengeID, difficulty string) error {
+func (r *Engine) setChallengeDifficulty(challengeID, difficulty string) error {
 	challengeID, difficulty = strings.TrimSpace(challengeID), strings.TrimSpace(difficulty)
 	if challengeID == "" || difficulty == "" {
 		return nil
@@ -106,7 +106,7 @@ func (r *Runtime) setChallengeDifficulty(challengeID, difficulty string) error {
 
 // pendingChallenges returns lightweight conversation entries for skeletons
 // that have no real challenge row yet.
-func (r *Runtime) pendingChallenges() ([]map[string]any, error) {
+func (r *Engine) PendingChallenges() ([]map[string]any, error) {
 	rows, err := r.P.DB.Query(`SELECT s.server,s.external_id,s.name,s.difficulty,s.created_ms
  FROM challenge_skeletons s
  WHERE NOT EXISTS(SELECT 1 FROM challenges c WHERE c.source=s.server AND c.external_id=s.external_id)

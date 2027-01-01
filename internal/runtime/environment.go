@@ -29,7 +29,7 @@ type EnvironmentState struct {
 	UpdatedMS     int64  `json:"updated_ms,omitempty"`
 }
 
-func (r *Runtime) readEnvironment(challengeID string, version int) (EnvironmentState, error) {
+func (r *Engine) readEnvironment(challengeID string, version int) (EnvironmentState, error) {
 	var e EnvironmentState
 	var expected int
 	err := r.P.DB.QueryRow(`SELECT challenge_id,version,expected,state,reason,detail,static_summary,required_access,requested_by,priority,lease_id,lease_until_ms,updated_ms
@@ -39,7 +39,7 @@ func (r *Runtime) readEnvironment(challengeID string, version int) (EnvironmentS
 	return e, err
 }
 
-func (r *Runtime) difficultyFor(challengeID string) string {
+func (r *Engine) difficultyFor(challengeID string) string {
 	var d string
 	if err := r.P.DB.QueryRow(`SELECT difficulty FROM challenge_meta WHERE challenge_id=?`, challengeID).Scan(&d); err == nil && strings.TrimSpace(d) != "" {
 		return strings.TrimSpace(d)
@@ -59,7 +59,7 @@ func environmentPriority(difficulty string) int {
 	}
 }
 
-func (r *Runtime) requestEnvironmentTool(s project.Session) tool.CoreTool {
+func (r *Engine) requestEnvironmentTool(s project.Session) tool.CoreTool {
 	return spec("request_environment",
 		"确认本题静态分析完成且必须使用容器/远端靶机时调用。手动项目会请求用户提供连接信息或授权（先完成静态分析，不要擅自找容器）；自动项目进入宿主环境队列，由调度器按难度分配名额，等待期间不要反复重试。reason 填为什么必须用环境；static_summary 简述已完成静态工作；required_access 填需要什么地址/端口/镜像/权限。",
 		fields("reason", "static_summary", "required_access"), func(a args) (any, error) {
@@ -79,7 +79,22 @@ func limitText(s string, max int) string {
 	return string(rs) + "…"
 }
 
-func (r *Runtime) RequestEnvironment(sessionID, reason, staticSummary, requiredAccess string) (map[string]any, error) {
+func (r *Engine) RequestEnvironment(sessionID, reason, staticSummary, requiredAccess string) (map[string]any, error) {
+	if controller, ok := r.app.(EnvironmentController); ok {
+		return controller.RequestEnvironment(r, sessionID, reason, staticSummary, requiredAccess)
+	}
+	return r.requestEnvironment(sessionID, reason, staticSummary, requiredAccess, r.P.Info.Mode == "auto")
+}
+
+func (r *Engine) RequestEnvironmentAsUser(sessionID, reason, staticSummary, requiredAccess string) (map[string]any, error) {
+	return r.requestEnvironment(sessionID, reason, staticSummary, requiredAccess, false)
+}
+
+func (r *Engine) RequestEnvironmentAsAutomatic(sessionID, reason, staticSummary, requiredAccess string) (map[string]any, error) {
+	return r.requestEnvironment(sessionID, reason, staticSummary, requiredAccess, true)
+}
+
+func (r *Engine) requestEnvironment(sessionID, reason, staticSummary, requiredAccess string, automatic bool) (map[string]any, error) {
 	s, err := r.P.Session(sessionID)
 	if err != nil {
 		return nil, err
@@ -118,7 +133,7 @@ func (r *Runtime) RequestEnvironment(sessionID, reason, staticSummary, requiredA
 		return nil, err
 	}
 	if hadOpen {
-		if existing.State == "awaiting_user" && r.P.Info.Mode == "manual" {
+		if existing.State == "awaiting_user" && !automatic {
 			_, e := r.P.DB.Exec(`UPDATE challenge_environment SET reason=?,detail=?,static_summary=?,required_access=?,requested_by=?,updated_ms=?
  WHERE challenge_id=? AND version=?`, reason, requiredAccess, staticSummary, requiredAccess, s.ID, time.Now().UnixMilli(), c.ID, c.Version)
 			if e != nil {
@@ -128,7 +143,7 @@ func (r *Runtime) RequestEnvironment(sessionID, reason, staticSummary, requiredA
 		return map[string]any{"challenge_id": c.ID, "version": c.Version, "status": existing.State, "duplicate": true}, nil
 	}
 	now := time.Now().UnixMilli()
-	if r.P.Info.Mode == "manual" {
+	if !automatic {
 		if _, err = r.P.DB.Exec(`INSERT INTO challenge_environment
  (challenge_id,version,expected,state,reason,detail,static_summary,required_access,requested_by,priority,updated_ms)
  VALUES(?,?,1,'awaiting_user',?,?,?,?,?,2,?)
@@ -169,7 +184,7 @@ func (r *Runtime) RequestEnvironment(sessionID, reason, staticSummary, requiredA
 	return map[string]any{"challenge_id": c.ID, "version": c.Version, "status": "queued", "priority": priority}, nil
 }
 
-func (r *Runtime) provideEnvironmentTool() tool.CoreTool {
+func (r *Engine) provideEnvironmentTool() tool.CoreTool {
 	return spec("provide_environment",
 		"手动项目专属且只在真实用户直聊回合提供：用户在对话中明确给出容器地址、连接信息或启动授权后，把 env 原文写入该题的 primary 环境槽位并恢复等待会话。环境更新不会生成新的材料版本，也不会新建 Command；不要自行编造环境或替用户启动。",
 		fields("challenge_id", "environment"), func(a args) (any, error) {
@@ -177,10 +192,7 @@ func (r *Runtime) provideEnvironmentTool() tool.CoreTool {
 		})
 }
 
-func (r *Runtime) ProvideEnvironment(challengeID, environmentText string) (map[string]any, error) {
-	if r.P.Info.Mode != "manual" {
-		return nil, errors.New("自动项目由环境调度器管理，不能手工写入用户容器")
-	}
+func (r *Engine) ProvideEnvironment(challengeID, environmentText string) (map[string]any, error) {
 	challengeID, environmentText = strings.TrimSpace(challengeID), strings.TrimSpace(environmentText)
 	if challengeID == "" || environmentText == "" {
 		return nil, errors.New("challenge_id 和 environment 不能为空")
@@ -233,7 +245,7 @@ func (r *Runtime) ProvideEnvironment(challengeID, environmentText string) (map[s
 
 // markEnvironmentReady promotes an imported environment to the current
 // revision's ready environment and extends the lease to its normal TTL.
-func (r *Runtime) markEnvironmentReady(c project.Challenge, in project.Input, leaseID string) error {
+func (r *Engine) markEnvironmentReady(c project.Challenge, in project.Input, leaseID string) error {
 	if len(in.Environment) == 0 {
 		return nil
 	}
@@ -278,7 +290,7 @@ func (r *Runtime) markEnvironmentReady(c project.Challenge, in project.Input, le
 	return r.P.Emit("challenge_environment_ready", c.ID, requestedBy, leaseID)
 }
 
-func (r *Runtime) environmentStartFailedTool(server string) tool.CoreTool {
+func (r *Engine) environmentStartFailedTool(server string) tool.CoreTool {
 	return spec("environment_start_failed",
 		"仅在收到宿主环境调度消息后使用：当真实平台工具明确显示环境配额仍被占用或启动失败时，报告 external_id 和真实原因。调度器会释放本租约并安排重试；不要自行换题或重复启动。",
 		fields("external_id", "reason"), func(a args) (any, error) {
@@ -286,7 +298,7 @@ func (r *Runtime) environmentStartFailedTool(server string) tool.CoreTool {
 		})
 }
 
-func (r *Runtime) EnvironmentStartFailed(server, externalID, reason string) (map[string]any, error) {
+func (r *Engine) EnvironmentStartFailed(server, externalID, reason string) (map[string]any, error) {
 	server, externalID, reason = strings.TrimSpace(server), strings.TrimSpace(externalID), limitText(reason, 1000)
 	if server == "" || externalID == "" {
 		return nil, errors.New("external_id 不能为空")
@@ -330,7 +342,7 @@ func (r *Runtime) EnvironmentStartFailed(server, externalID, reason string) (map
 	return map[string]any{"challenge_id": c.ID, "status": "queued", "retry_after_ms": 30_000, "reason": reason}, nil
 }
 
-func (r *Runtime) environmentReadyTool(server string) tool.CoreTool {
+func (r *Engine) environmentReadyTool(server string) tool.CoreTool {
 	return spec("environment_ready",
 		"仅在收到宿主环境调度消息后使用：若已用 challenge_from_observation 在同一 external_id 登记 environment，可确认 primary 环境槽位是否就绪。槽位尚未写入时返回 pending，不要伪造 ready。",
 		fields("external_id"), func(a args) (any, error) {
@@ -338,7 +350,7 @@ func (r *Runtime) environmentReadyTool(server string) tool.CoreTool {
 		})
 }
 
-func (r *Runtime) EnvironmentReady(server, externalID string) (map[string]any, error) {
+func (r *Engine) EnvironmentReady(server, externalID string) (map[string]any, error) {
 	server, externalID = strings.TrimSpace(server), strings.TrimSpace(externalID)
 	var c project.Challenge
 	err := r.P.DB.QueryRow(`SELECT id,name,folder,source,external_id,category,version,digest FROM challenges WHERE source=? AND external_id=?`, server, externalID).

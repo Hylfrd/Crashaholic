@@ -92,7 +92,7 @@ func TestExtensionSessionLifetime(t *testing.T) {
 }
 
 func TestExtensionIdleExpiryAndCancellation(t *testing.T) {
-	r := &Runtime{ctx: t.Context()}
+	r := &Engine{ctx: t.Context()}
 	s := project.Session{ID: "fixture", ChallengeID: "test"}
 	for _, cancelled := range []bool{false, true} {
 		life, stop := context.WithCancel(t.Context())

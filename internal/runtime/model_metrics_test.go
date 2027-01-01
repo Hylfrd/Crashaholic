@@ -22,7 +22,7 @@ func TestModelMetricsRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := &Runtime{P: p}
+	r := &Engine{P: p}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
 		var body struct {
 			Stream bool `json:"stream"`
