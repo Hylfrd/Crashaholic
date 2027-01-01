@@ -7,6 +7,8 @@ import (
 	"database/sql"
 	"errors"
 	"time"
+
+	"github.com/Hylfrd/Crashaholic/internal/dbschema"
 )
 
 const autoSchema = `
@@ -56,7 +58,7 @@ func ensureStore(db *sql.DB) error {
 	if _, err := db.Exec(autoSchema); err != nil {
 		return err
 	}
-	if err := ensureSeenDifficulty(db); err != nil {
+	if err := dbschema.EnsureColumns(db, "auto_seen", dbschema.Column{Name: "difficulty", Definition: "TEXT NOT NULL DEFAULT ''"}); err != nil {
 		return err
 	}
 	now := time.Now().UnixMilli()
@@ -73,40 +75,6 @@ func ensureStore(db *sql.DB) error {
 	// Main turns. Visibility reconciliation will hide genuinely unavailable
 	// rows; visible rows return to the backlog instead of being lost forever.
 	_, err := db.Exec(`UPDATE auto_seen SET status='backlog',attempts=0,updated_ms=0 WHERE status='failed'`)
-	return err
-}
-
-// Existing automatic projects predate the difficulty hint used by the
-// environment scheduler. Add the column in place; old rows stay unknown.
-func ensureSeenDifficulty(db *sql.DB) error {
-	rows, err := db.Query("PRAGMA table_info(auto_seen)")
-	if err != nil {
-		return err
-	}
-	found := false
-	for rows.Next() {
-		var cid, notNull, primary int
-		var name, kind string
-		var fallback any
-		if err := rows.Scan(&cid, &name, &kind, &notNull, &fallback, &primary); err != nil {
-			rows.Close()
-			return err
-		}
-		if name == "difficulty" {
-			found = true
-		}
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return err
-	}
-	if err := rows.Close(); err != nil {
-		return err
-	}
-	if found {
-		return nil
-	}
-	_, err = db.Exec("ALTER TABLE auto_seen ADD COLUMN difficulty TEXT NOT NULL DEFAULT ''")
 	return err
 }
 

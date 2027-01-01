@@ -365,7 +365,7 @@ func TestScheduleConfirmationRejectsQuestionsAndOppositeActions(t *testing.T) {
 	}
 }
 
-func TestOptionsMigrationAddsManualStart(t *testing.T) {
+func TestOptionsMigrationAddsManualStartAndPreservesSettings(t *testing.T) {
 	p, err := project.Create(t.TempDir(), "migration", "auto")
 	if err != nil {
 		t.Fatal(err)
@@ -377,11 +377,25 @@ func TestOptionsMigrationAddsManualStart(t *testing.T) {
 	if _, err = p.DB.Exec("INSERT INTO options(id) VALUES(1)"); err != nil {
 		t.Fatal(err)
 	}
-	if err := ensureOptionsManualStart(p.DB); err != nil {
+	if err := ensureOptionsColumns(p.DB); err != nil {
 		t.Fatal(err)
 	}
-	var manual int
-	if err := p.DB.QueryRow("SELECT manual_start FROM options WHERE id=1").Scan(&manual); err != nil || manual != 0 {
-		t.Fatalf("manual_start migration failed: value=%d err=%v", manual, err)
+	check := func(want [3]int) {
+		t.Helper()
+		var got [3]int
+		if err := p.DB.QueryRow("SELECT manual_start,gpt_helper,gemini_helper FROM options WHERE id=1").Scan(&got[0], &got[1], &got[2]); err != nil {
+			t.Fatal(err)
+		}
+		if got != want {
+			t.Fatalf("options after migration = %v, want %v", got, want)
+		}
 	}
+	check([3]int{0, 1, 1})
+	if _, err := p.DB.Exec("UPDATE options SET manual_start=1,gpt_helper=0,gemini_helper=0"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureOptionsColumns(p.DB); err != nil {
+		t.Fatal(err)
+	}
+	check([3]int{1, 0, 0})
 }

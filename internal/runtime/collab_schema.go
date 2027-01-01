@@ -1,12 +1,9 @@
 package runtime
 
-import "database/sql"
-
 // Collaboration tables cover the three user-facing runtime flows that do not
 // belong in a single challenge_control row: structured user-help requests,
 // environment leases (manual and automatic), and fast intake skeletons.
 const collabSchema = `
-CREATE TABLE IF NOT EXISTS turns_priority_marker(id INTEGER PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS human_requests(
  id TEXT PRIMARY KEY,
  challenge_id TEXT NOT NULL REFERENCES challenges(id),
@@ -72,37 +69,3 @@ CREATE TABLE IF NOT EXISTS challenge_skeletons(
  updated_ms INTEGER NOT NULL,
  PRIMARY KEY(server,external_id));
 `
-
-// ensureTurnPriority adds the scheduler priority to databases created before
-// the column existed. Existing queued rows keep priority 0.
-func ensureTurnPriority(db *sql.DB) error {
-	rows, err := db.Query("PRAGMA table_info(turns)")
-	if err != nil {
-		return err
-	}
-	found := false
-	for rows.Next() {
-		var cid, notNull, primary int
-		var name, kind string
-		var fallback any
-		if err := rows.Scan(&cid, &name, &kind, &notNull, &fallback, &primary); err != nil {
-			rows.Close()
-			return err
-		}
-		if name == "priority" {
-			found = true
-		}
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return err
-	}
-	if err := rows.Close(); err != nil {
-		return err
-	}
-	if found {
-		return nil
-	}
-	_, err = db.Exec("ALTER TABLE turns ADD COLUMN priority INTEGER NOT NULL DEFAULT 0")
-	return err
-}

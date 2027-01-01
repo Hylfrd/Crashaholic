@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Hylfrd/Crashaholic/agent"
+	"github.com/Hylfrd/Crashaholic/internal/dbschema"
 	"github.com/Hylfrd/Crashaholic/internal/project"
 	"github.com/Hylfrd/Crashaholic/internal/settings"
 	"golang.org/x/sync/singleflight"
@@ -84,7 +85,7 @@ CREATE INDEX IF NOT EXISTS platform_events_delivery ON platform_events(server,ro
 CREATE TABLE IF NOT EXISTS turns(
  id INTEGER PRIMARY KEY,session_id TEXT NOT NULL REFERENCES sessions(id), message TEXT NOT NULL,
  status TEXT NOT NULL DEFAULT 'queued', result TEXT NOT NULL DEFAULT '', queued_ms INTEGER NOT NULL,
- started_ms INTEGER, finished_ms INTEGER, request_key TEXT UNIQUE);
+ started_ms INTEGER, finished_ms INTEGER, request_key TEXT UNIQUE, priority INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS pending ON turns(status,id);
 CREATE INDEX IF NOT EXISTS session_pending ON turns(session_id,id) WHERE status='queued';
 CREATE TABLE IF NOT EXISTS scope_changes(
@@ -171,13 +172,10 @@ func openRuntime(parent context.Context, p *project.Project, c settings.Config, 
 	if _, e := p.DB.Exec(collabSchema); e != nil {
 		return nil, e
 	}
-	if err := ensureTurnPriority(p.DB); err != nil {
+	if err := dbschema.EnsureColumns(p.DB, "turns", dbschema.Column{Name: "priority", Definition: "INTEGER NOT NULL DEFAULT 0"}); err != nil {
 		return nil, err
 	}
-	if err := ensureOptionsManualStart(p.DB); err != nil {
-		return nil, err
-	}
-	if err := ensureOptionsHelpers(p.DB); err != nil {
+	if err := ensureOptionsColumns(p.DB); err != nil {
 		return nil, err
 	}
 	if _, e := p.DB.Exec("INSERT OR IGNORE INTO options(id,writeups) VALUES(1,?)", p.Info.Mode == "manual"); e != nil {
@@ -242,75 +240,12 @@ func openRuntime(parent context.Context, p *project.Project, c settings.Config, 
 	return r, nil
 }
 
-// Older project databases predate the manual early-start override. Add the
-// column in place so they keep their configured schedule and paused state.
-func ensureOptionsManualStart(db *sql.DB) error {
-	rows, err := db.Query("PRAGMA table_info(options)")
-	if err != nil {
-		return err
-	}
-	found := false
-	for rows.Next() {
-		var cid, notNull, primary int
-		var name, kind string
-		var fallback any
-		if err := rows.Scan(&cid, &name, &kind, &notNull, &fallback, &primary); err != nil {
-			rows.Close()
-			return err
-		}
-		if name == "manual_start" {
-			found = true
-		}
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return err
-	}
-	if err := rows.Close(); err != nil {
-		return err
-	}
-	if found {
-		return nil
-	}
-	_, err = db.Exec("ALTER TABLE options ADD COLUMN manual_start INTEGER NOT NULL DEFAULT 0")
-	return err
-}
-
-func ensureOptionsHelpers(db *sql.DB) error {
-	rows, err := db.Query("PRAGMA table_info(options)")
-	if err != nil {
-		return err
-	}
-	foundGPT, foundGemini := false, false
-	for rows.Next() {
-		var cid, notNull, primary int
-		var name, kind string
-		var fallback any
-		if err := rows.Scan(&cid, &name, &kind, &notNull, &fallback, &primary); err != nil {
-			rows.Close()
-			return err
-		}
-		foundGPT = foundGPT || name == "gpt_helper"
-		foundGemini = foundGemini || name == "gemini_helper"
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return err
-	}
-	if err := rows.Close(); err != nil {
-		return err
-	}
-	if !foundGPT {
-		if _, err := db.Exec("ALTER TABLE options ADD COLUMN gpt_helper INTEGER NOT NULL DEFAULT 1"); err != nil {
-			return err
-		}
-	}
-	if !foundGemini {
-		if _, err := db.Exec("ALTER TABLE options ADD COLUMN gemini_helper INTEGER NOT NULL DEFAULT 1"); err != nil {
-			return err
-		}
-	}
-	return nil
+func ensureOptionsColumns(db *sql.DB) error {
+	return dbschema.EnsureColumns(db, "options",
+		dbschema.Column{Name: "manual_start", Definition: "INTEGER NOT NULL DEFAULT 0"},
+		dbschema.Column{Name: "gpt_helper", Definition: "INTEGER NOT NULL DEFAULT 1"},
+		dbschema.Column{Name: "gemini_helper", Definition: "INTEGER NOT NULL DEFAULT 1"},
+	)
 }
 func (r *Runtime) Close() {
 	r.cancel(agent.AbortShutdown)
