@@ -7,6 +7,7 @@ import (
 
 	"github.com/Hylfrd/Crashaholic/internal/settings"
 	"github.com/gdamore/tcell/v2"
+	rw "github.com/mattn/go-runewidth"
 )
 
 type preferences struct {
@@ -21,10 +22,16 @@ type preferences struct {
 	auth      contestAuthorization
 }
 
-const searchPage = 5
+const (
+	searchPage = 5
+	apiPage    = 6
+	sdkPage    = 7
+)
 
-var prefTabs = []string{"运行", "角色", "模型", "比赛 MCP", "提供商", "搜索"}
-var prefOrder = []int{0, providerPage, 1, 3, searchPage}
+var prefTabs = []string{"运行", "角色", "模型", "比赛 MCP", "提供商", "搜索", "比赛 API", "比赛 SDK"}
+var prefOrder = []int{0, providerPage, 1, 3, apiPage, sdkPage, searchPage}
+
+func competitionPage(page int) bool { return page == 3 || page == apiPage || page == sdkPage }
 
 func (p *preferences) tab() int {
 	return p.page
@@ -37,6 +44,10 @@ func (p *preferences) profiles(c settings.Config) []string {
 		ids = slices.Sorted(maps.Keys(c.Providers))
 	case 3:
 		ids = slices.Sorted(maps.Keys(c.Servers))
+	case apiPage:
+		ids = slices.Sorted(maps.Keys(c.APIs))
+	case sdkPage:
+		ids = slices.Sorted(maps.Keys(c.SDKs))
 	case searchPage:
 		ids = []string{"deepseek"}
 	}
@@ -64,7 +75,7 @@ func (a *app) configView() {
 	ids := p.profiles(a.cfg)
 	fields := p.pageFields(a.cfg, ids)
 	p.row = settleRow(fields, p.row)
-	w := min(a.w-6, 90)
+	w := min(a.w-6, 126)
 	x, y := (a.w-w)/2, max(2, (a.h-25)/2)
 	a.top("设置", "Esc 返回主页")
 	for ix, i := range prefOrder {
@@ -75,7 +86,9 @@ func (a *app) configView() {
 			bg, fg = active, mint
 		}
 		a.fill(left, y, w/len(prefOrder)-1, 1, bg)
-		a.put(left+2, y, w/len(prefOrder)-4, tab, fg, bg, true)
+		tabWidth := w / len(prefOrder)
+		padding := max(0, (tabWidth-rw.StringWidth(tab))/2)
+		a.put(left+padding, y, tabWidth-padding, tab, fg, bg, true)
 		a.hits = append(a.hits, hit{left, y, w / len(prefOrder), 1, func() { *p = preferences{page: i} }})
 	}
 	y += 2
@@ -88,6 +101,16 @@ func (a *app) configView() {
 				if len(ids) > 1 {
 					titleWidth -= 16
 					a.put(x+w-14, y, 14, "[ ] 切换 MCP", mint, ground, false)
+				}
+			case apiPage:
+				if len(ids) > 1 {
+					titleWidth -= 16
+					a.put(x+w-14, y, 14, "[ ] 切换 API", mint, ground, false)
+				}
+			case sdkPage:
+				if len(ids) > 1 {
+					titleWidth -= 16
+					a.put(x+w-14, y, 14, "[ ] 切换 SDK", mint, ground, false)
 				}
 			case providerPage:
 				title = providerTitle(a.cfg, p.profile)
@@ -103,6 +126,10 @@ func (a *app) configView() {
 			a.put(x, y, w, "按 N 添加提供商 · 预设或自定义模型 API", mint, ground, true)
 		} else if p.page == 3 {
 			a.put(x, y, w, "直接粘贴比赛 MCP JSON，或按 N 添加服务", text, ground, false)
+		} else if p.page == apiPage {
+			a.put(x, y, w, "按 N 添加比赛 API · 地址与 Token 分开保存", text, ground, false)
+		} else if p.page == sdkPage {
+			a.put(x, y, w, "按 N 添加比赛 SDK · 使用本机 Python 环境", text, ground, false)
 		} else {
 			a.put(x, y, w, "运行设置", white, ground, true)
 		}
@@ -114,8 +141,9 @@ func (a *app) configView() {
 		a.configDialog(x, w)
 		return
 	}
-	canDelete := (p.page == providerPage || p.page == 3) && p.profile != ""
-	a.footer(settingsFooter(p.page == providerPage || p.page == 3, canDelete), text)
+	canAdd := p.page == providerPage || competitionPage(p.page)
+	canDelete := canAdd && p.profile != ""
+	a.footer(settingsFooter(canAdd, canDelete), text)
 }
 
 func settingsFooter(canAdd, canDelete bool) string {
@@ -325,7 +353,7 @@ func (a *app) configKey(e *tcell.EventKey) {
 		p.row = moveRow(fields, p.row, -1)
 	case k == tcell.KeyDown:
 		p.row = moveRow(fields, p.row, 1)
-	case (p.page == 3 || p.page == providerPage) && len(ids) > 1 && (r == '[' || r == ']'):
+	case (competitionPage(p.page) || p.page == providerPage) && len(ids) > 1 && (r == '[' || r == ']'):
 		step := 1
 		if r == '[' {
 			step = -1
@@ -340,7 +368,7 @@ func (a *app) configKey(e *tcell.EventKey) {
 		return
 	case k == tcell.KeyEnter && p.row < len(fields) && (fields[p.row].set != nil || fields[p.row].submit != nil):
 		p.edit = &fields[p.row]
-	case (r == 'n' || r == 'N') && p.page == 3:
+	case (r == 'n' || r == 'N') && competitionPage(p.page):
 		f := p.newEntry()
 		p.edit = &f
 		p.adding = true
@@ -349,6 +377,12 @@ func (a *app) configKey(e *tcell.EventKey) {
 		return
 	case k == tcell.KeyDelete && p.page == 3 && p.profile != "":
 		a.deleteContest(p.profile)
+		return
+	case k == tcell.KeyDelete && p.page == apiPage && p.profile != "":
+		a.deletePlatformProfile(settings.AccessAPI, p.profile)
+		return
+	case k == tcell.KeyDelete && p.page == sdkPage && p.profile != "":
+		a.deletePlatformProfile(settings.AccessSDK, p.profile)
 		return
 	}
 	if p.edit != nil {

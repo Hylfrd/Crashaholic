@@ -81,25 +81,24 @@ func (r *Runtime) SaveOptions(before, after Options) error {
 	if (after.Start != 0 || after.End != 0) && (after.Start <= 0 || after.End <= after.Start) {
 		return errors.New("请填写完整赛程，结束时间须晚于开始时间")
 	}
-	// A user may register a new service while this manual project is open.
-	// Refresh only the MCP catalog on explicit binding, not the run switch.
-	servers := r.Config.Servers
+	// A user may register a new platform while this project is open. Refresh
+	// the access catalogs on explicit binding, not the run switch. In-memory
+	// configurations from tests and embedding callers remain valid fallbacks.
+	activeConfig := r.Config
 	if r.managed && after.Server != "" && before.Server != after.Server {
 		if len(r.active) > 0 {
-			return errors.New("请在当前会话结束后切换比赛 MCP")
+			return errors.New("请在当前会话结束后切换比赛接入")
 		}
 		latest, e := settings.Load(r.Config.Root)
 		if e != nil {
 			return e
 		}
-		if _, ok := latest.Servers[after.Server]; ok {
-			servers = latest.Servers
+		if latest.PlatformExists(after.Server) {
+			activeConfig = latest
 		}
 	}
-	if after.Server != "" {
-		if _, ok := servers[after.Server]; !ok {
-			return errors.New("请选择有效的 MCP 服务")
-		}
+	if after.Server != "" && !activeConfig.PlatformExists(after.Server) {
+		return errors.New("请选择有效的比赛接入")
 	}
 	if r.P.Info.Mode == "auto" && after.Server != before.Server && before.Server != "" {
 		cs, err := r.P.Challenges()
@@ -139,8 +138,11 @@ func (r *Runtime) SaveOptions(before, after Options) error {
 	if err != nil {
 		return err
 	}
-	if r.managed && after.Server != "" && before.Server != after.Server {
-		r.Config.Servers = servers
+	if activeConfig.Root == r.Config.Root {
+		r.Config = activeConfig
+	}
+	if err = r.ensurePlatformBindings(after.Server); err != nil {
+		return err
 	}
 	if r.P.Info.Mode == "auto" {
 		r.hold = false
@@ -265,10 +267,10 @@ func (r *Runtime) setAutoPausedLocked(o Options, pause, user bool) error {
 	var manualStart bool
 	if !pause {
 		if o.Server == "" {
-			return errors.New("请按 S 选择有效的比赛 MCP 服务")
+			return errors.New("请按 S 选择有效的比赛接入")
 		}
-		if _, ok := r.Config.Servers[o.Server]; !ok {
-			return errors.New("请按 S 选择有效的比赛 MCP 服务")
+		if !r.Config.PlatformExists(o.Server) {
+			return errors.New("请按 S 选择有效的比赛接入")
 		}
 		if o.Unscheduled() {
 			manualStart = true

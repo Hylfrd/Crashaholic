@@ -51,6 +51,8 @@ type Config struct {
 	Agents    map[string]Role
 	Tools     Tools
 	Servers   map[string]contest.Config
+	APIs      map[string]APIConfig
+	SDKs      map[string]SDKConfig
 	Search    SearchConfig
 }
 
@@ -111,12 +113,15 @@ func Load(root string) (Config, error) {
 		c.Agents[role] = Role{Model: "default", Effort: "max", Enabled: &enabled}
 	}
 	c.Servers = map[string]contest.Config{}
+	c.APIs = map[string]APIConfig{}
+	c.SDKs = map[string]SDKConfig{}
 	c.Search = DefaultSearchConfig()
 	files := []struct {
 		name   string
 		target any
 	}{
-		{"settings", &c.Limits}, {"agents", &c.Agents}, {"providers", &c.Providers}, {"models", &c.Models}, {"mcp", &c.Servers}, {"search", &c.Search},
+		{"settings", &c.Limits}, {"agents", &c.Agents}, {"providers", &c.Providers}, {"models", &c.Models}, {"mcp", &c.Servers},
+		{"api", &c.APIs}, {"sdk", &c.SDKs}, {"search", &c.Search},
 	}
 	for _, file := range files {
 		path := filepath.Join(dir, "config", file.name+".toml")
@@ -126,6 +131,20 @@ func Load(root string) (Config, error) {
 	}
 	if err := c.Search.Validate(); err != nil {
 		return c, fmt.Errorf("search.toml: %w", err)
+	}
+	for id, profile := range c.APIs {
+		profile.Normalize()
+		if err := profile.Validate(id); err != nil {
+			return c, fmt.Errorf("api.toml: %w", err)
+		}
+		c.APIs[id] = profile
+	}
+	for id, profile := range c.SDKs {
+		profile.Normalize()
+		if err := profile.Validate(id); err != nil {
+			return c, fmt.Errorf("sdk.toml: %w", err)
+		}
+		c.SDKs[id] = profile
 	}
 	// Brave image search was removed. Drop its orphaned credential if an older
 	// installation left one behind; no active code reads or writes this ID.

@@ -58,6 +58,24 @@ func Update(current Config, section string, edit func(*Config) error) (Config, e
 		doc = next.Models
 	case "mcp":
 		doc = next.Servers
+	case "api":
+		for id, profile := range next.APIs {
+			profile.Normalize()
+			if err := profile.Validate(id); err != nil {
+				return current, err
+			}
+			next.APIs[id] = profile
+		}
+		doc = next.APIs
+	case "sdk":
+		for id, profile := range next.SDKs {
+			profile.Normalize()
+			if err := profile.Validate(id); err != nil {
+				return current, err
+			}
+			next.SDKs[id] = profile
+		}
+		doc = next.SDKs
 	case "search":
 		if err := next.Search.Validate(); err != nil {
 			return current, err

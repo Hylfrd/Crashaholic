@@ -83,6 +83,10 @@ func (p *preferences) fields(c settings.Config) []preference {
 		return providerPreferences(c, profile)
 	case searchPage:
 		return searchPreferences(c)
+	case apiPage:
+		return apiPreferences(c, profile)
+	case sdkPage:
+		return sdkPreferences(c, profile)
 	case 3:
 		srv, ok := c.Servers[profile]
 		if !ok {
@@ -193,6 +197,33 @@ func rolePreferences(c settings.Config) []preference {
 }
 
 func (p *preferences) newEntry() preference {
+	if p.page == apiPage || p.page == sdkPage {
+		kind := settings.AccessAPI
+		label := "新比赛 API"
+		section := "api"
+		if p.page == sdkPage {
+			kind, label, section = settings.AccessSDK, "新比赛 SDK", "sdk"
+		}
+		return preference{label: label, section: section, hint: "输入 名称 地址，用空格分开", set: func(c *settings.Config, v string) error {
+			parts := strings.Fields(v)
+			if len(parts) != 2 || !aliasName.MatchString(parts[0]) {
+				return errors.New("请填写接入名称和地址")
+			}
+			if c.PlatformExists(settings.PlatformKey(kind, parts[0])) {
+				return errors.New("接入名称已存在")
+			}
+			if !settings.ValidContestEndpoint(parts[1]) {
+				return errors.New("请填写 HTTPS 地址（本机可用 HTTP），不含凭据、查询或片段")
+			}
+			switch kind {
+			case settings.AccessAPI:
+				c.APIs[parts[0]] = settings.APIConfig{Endpoint: parts[1]}
+			case settings.AccessSDK:
+				c.SDKs[parts[0]] = settings.SDKConfig{Python: "python3", Endpoint: parts[1]}
+			}
+			return nil
+		}}
+	}
 	return preference{label: "新比赛 MCP", section: "mcp", hint: "粘贴单个 mcpServers JSON，或输入 名称 网址", set: func(c *settings.Config, v string) error {
 		parts := strings.Fields(v)
 		if len(parts) != 2 || !aliasName.MatchString(parts[0]) {

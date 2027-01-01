@@ -225,6 +225,10 @@ func openRuntime(parent context.Context, p *project.Project, c settings.Config, 
 		cancel(err)
 		return nil, err
 	}
+	if err := r.ensurePlatformBindings(initial.Server); err != nil {
+		cancel(err)
+		return nil, err
+	}
 	r.syncSchedule(initial)
 	if err := r.recoverMaterialBatches(); err != nil {
 		cancel(err)

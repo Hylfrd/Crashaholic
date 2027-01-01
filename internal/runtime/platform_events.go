@@ -183,6 +183,7 @@ func (r *Runtime) ingestPlatformBatch(server string, batch *contest.EventBatch) 
 	}
 	defer tx.Rollback()
 	lastEvent := int64(0)
+	var progressEvents []contest.PlatformEvent
 	for _, event := range batch.Events {
 		payload, err := json.Marshal(event)
 		if err != nil {
@@ -205,6 +206,9 @@ func (r *Runtime) ingestPlatformBatch(server string, batch *contest.EventBatch) 
 			server, event.ID, event.Type, event.Route, challengeID, occurred, now, string(payload)); err != nil {
 			return err
 		}
+		if event.Subject != nil {
+			progressEvents = append(progressEvents, event)
+		}
 	}
 	cursor := strings.TrimSpace(batch.Cursor)
 	if cursor != "" {
@@ -224,7 +228,16 @@ func (r *Runtime) ingestPlatformBatch(server string, batch *contest.EventBatch) 
 			return err
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	for _, event := range progressEvents {
+		r.ingestPlatformProgressFor(server, event.Subject.ID, event.Data)
+	}
+	if len(batch.Events) > 0 {
+		pulse(r.network)
+	}
+	return nil
 }
 
 func (r *Runtime) deliverPlatformEvents() error {

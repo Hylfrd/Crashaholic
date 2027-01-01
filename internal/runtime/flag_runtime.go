@@ -106,6 +106,10 @@ func (r *Runtime) ingestPlatformProgress(server string, data any) {
 	r.walkPlatformProgress(server, "", data)
 }
 
+func (r *Runtime) ingestPlatformProgressFor(server, externalID string, data any) {
+	r.walkPlatformProgress(server, strings.TrimSpace(externalID), data)
+}
+
 func (r *Runtime) walkPlatformProgress(server, currentExternalID string, data any) {
 	switch value := data.(type) {
 	case map[string]any:

@@ -16,6 +16,7 @@ import (
 	"github.com/Autumn-27/norma/tool"
 	"github.com/Hylfrd/Crashaholic/internal/contest"
 	"github.com/Hylfrd/Crashaholic/internal/project"
+	"github.com/Hylfrd/Crashaholic/internal/settings"
 )
 
 const bindSubmissionToolName = "bind_flag_submission"
@@ -677,10 +678,19 @@ func (r *Runtime) submissionSessionKey(server string) string {
 	r.mu.Lock()
 	cfg := r.Config.Servers[server]
 	root := r.Config.Root
+	kind, _ := settings.SplitPlatformKey(server)
+	var access any
+	if kind == settings.AccessAPI || kind == settings.AccessSDK {
+		if resolved, err := r.Config.ResolvePlatform(server); err == nil {
+			access = []any{resolved.Kind, resolved.Endpoint, resolved.Python, resolved.SkipVPNCheck, resolved.Token}
+		} else {
+			access = []any{kind, err.Error()}
+		}
+	}
 	r.mu.Unlock()
 	raw, _ := json.Marshal([]any{
 		r.P.Info.ID, r.P.Info.Dir, root, server,
-		cfg.URL, cfg.Command, cfg.Args, cfg.TokenEnv,
+		cfg.URL, cfg.Command, cfg.Args, cfg.TokenEnv, access,
 	})
 	sum := sha256.Sum256(raw)
 	return r.P.Info.ID + ":" + hex.EncodeToString(sum[:])

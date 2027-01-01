@@ -3,10 +3,8 @@ package settings
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"net/url"
@@ -177,11 +175,7 @@ func (c Config) saveContest(id string, server contest.Config, change *string) (C
 var contestName = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 
 func contestKeyID(id string) string {
-	if credentialID.MatchString("mcp-" + id) {
-		return "mcp-" + id
-	}
-	sum := sha256.Sum256([]byte(id))
-	return fmt.Sprintf("contest-%x", sum[:20])
+	return platformCredentialID("mcp", id)
 }
 
 func (c Config) HasContestToken(id string) (bool, error) {

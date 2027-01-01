@@ -40,8 +40,8 @@ func (r *Runtime) projectTools(ctx context.Context, s project.Session, turn *age
 		turn.Tools = append(turn.Tools, spec("discover_contest", "查看当前项目平台连接状态。", nil, func(args) (any, error) {
 			return map[string]any{"server": o.Server, "connected": false, "reason": reason}, nil
 		}))
-		turn.Prompt += "\n项目 MCP 本轮未能读取工具清单。本地交互仍可用，不要把连接错误当成平台缺少接口。"
-		r.mainEvent("tool_unavailable", s, "项目 MCP 发现失败："+o.Server)
+		turn.Prompt += "\n项目平台本轮未能读取能力清单。本地交互仍可用，不要把连接错误当成平台缺少接口。"
+		r.mainEvent("tool_unavailable", s, "项目平台发现失败："+o.Server)
 		return nil, nil
 	}
 	c, err := r.openPlatform(ctx, o.Server)
@@ -72,7 +72,7 @@ func (r *Runtime) projectTools(ctx context.Context, s project.Session, turn *age
 		turn.Tools = append(turn.Tools, builtin)
 		names[builtin.Name()] = true
 	}
-	turn.Prompt += "\n当前项目 MCP：" + o.Server + "。仅本轮列出的接口有效；接口变更后不能再使用上一平台的调用名称。"
+	turn.Prompt += "\n当前比赛接入：" + o.Server + "。仅本轮列出的接口有效；接口变更后不能再使用上一平台的调用名称。"
 	available := map[string]string{}
 	excluded := map[string]string{}
 	bound, _, err := r.submissionBinding(o.Server)

@@ -2,7 +2,6 @@ package tui
 
 import (
 	"fmt"
-	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -11,6 +10,7 @@ import (
 	autop "github.com/Hylfrd/Crashaholic/internal/auto"
 	"github.com/Hylfrd/Crashaholic/internal/runtime"
 	"github.com/Hylfrd/Crashaholic/internal/service"
+	"github.com/Hylfrd/Crashaholic/internal/settings"
 	"github.com/gdamore/tcell/v2"
 	rw "github.com/mattn/go-runewidth"
 )
@@ -64,7 +64,7 @@ func (a *app) openProjectPanel() {
 		a.note = "项目时区无效"
 		return
 	}
-	p.servers = append([]string{""}, slices.Sorted(maps.Keys(a.cfg.Servers))...)
+	p.servers = append([]string{""}, a.cfg.PlatformKeys()...)
 	a.note = ""
 	a.panelOptions = p
 }
@@ -79,15 +79,17 @@ func (a *app) projectSummary(x, bottom int) {
 	o := a.board.Options
 	if a.board.Mode == "manual" {
 		if o.Server != "" {
-			a.put(x+2, 14, 22, "项目 MCP", dim, panel, false)
-			a.put(x+2, 15, 22, o.Server, text, panel, false)
+			a.put(x+2, 14, 22, "比赛接入", dim, panel, false)
+			a.put(x+2, 15, 22, settings.PlatformLabel(o.Server), text, panel, false)
 		}
 		return
 	}
-	a.put(x+2, 14, 22, "项目 MCP", dim, panel, false)
+	a.put(x+2, 14, 22, "比赛接入", dim, panel, false)
 	server := o.Server
 	if server == "" {
 		server = "未选择"
+	} else {
+		server = settings.PlatformLabel(server)
 	}
 	a.put(x+2, 15, 22, server, text, panel, false)
 	if bottom < 17 {
@@ -133,7 +135,7 @@ func (p *projectPanel) fields() []string {
 }
 
 func projectFieldNames(mode string) []string {
-	names := []string{"比赛时区", "开始时间", "结束时间", "生成 Writeup", "网络搜索", "项目 MCP"}
+	names := []string{"比赛时区", "开始时间", "结束时间", "生成 Writeup", "网络搜索", "比赛接入"}
 	if mode == "auto" {
 		names = append(names, "自动接题上限")
 	}
@@ -305,7 +307,7 @@ func (a *app) projectKey(e *tcell.EventKey) {
 			p.next.WebSearch = !p.next.WebSearch
 		case projectServer:
 			if len(p.servers) <= 1 {
-				a.note = "可在 Main 中单独粘贴 MCP 配置"
+				a.note = "可在设置中添加比赛 MCP、API 或 SDK"
 				return
 			}
 			d := 1
@@ -361,6 +363,9 @@ func (a *app) drawProjectPanel() {
 		a.fill(x+2, row, w-4, 1, bg)
 		a.put(x+3, row, 17, name, fg, bg, true)
 		v := values[i]
+		if i == projectServer && v != "" {
+			v = settings.PlatformLabel(v)
+		}
 		placeholder := false
 		if v == "" {
 			placeholder = true
