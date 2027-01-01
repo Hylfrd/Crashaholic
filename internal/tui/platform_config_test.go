@@ -59,14 +59,14 @@ func TestSettingsShowsMCPAPISDKAsSeparateTabs(t *testing.T) {
 	}
 	a.prefs = preferences{page: apiPage}
 	got = text()
-	for _, want := range []string{"bench", "地址", "Token", "验证连接"} {
+	for _, want := range []string{"bench", "地址", "Token"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("API settings missing %q:\n%s", want, got)
 		}
 	}
 	a.prefs = preferences{page: sdkPage}
 	got = text()
-	for _, want := range []string{"local", "Python", "Base URL", "跳过 VPN 检查", "Token", "验证连接"} {
+	for _, want := range []string{"local", "Python 运行时", "服务地址", "Token"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("SDK settings missing %q:\n%s", want, got)
 		}

@@ -126,3 +126,21 @@ func TestPlatformCatalogsStayDistinctAndValidateEndpoints(t *testing.T) {
 		}
 	}
 }
+
+func TestPythonPlatformDoesNotRequireHTTPEndpoint(t *testing.T) {
+	cfg, err := Load(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = Update(cfg, "sdk", func(next *Config) error {
+		next.SDKs["local"] = SDKConfig{Python: "python3"}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("endpoint should be optional for the generic Python transport: %v", err)
+	}
+	resolved, err := cfg.ResolvePlatform("sdk:local")
+	if err != nil || resolved.Endpoint != "" || resolved.Python != "python3" {
+		t.Fatalf("resolved=%+v err=%v", resolved, err)
+	}
+}

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Hylfrd/Crashaholic/internal/contest"
+	"github.com/Hylfrd/Crashaholic/internal/settings"
 )
 
 const platformEventTurnPrefix = "platform:"
@@ -35,12 +36,16 @@ func (r *Engine) platformEventsLoop() {
 	defer ticker.Stop()
 	var client platformSession
 	var clientServer string
+	var clientVersion string
+	var clientSnapshot bool
 	backoff := time.Second
 	closeClient := func() {
 		if client != nil {
 			_ = client.Close()
 			client = nil
 			clientServer = ""
+			clientVersion = ""
+			clientSnapshot = false
 		}
 	}
 	defer closeClient()
@@ -63,7 +68,8 @@ func (r *Engine) platformEventsLoop() {
 			_ = r.recordPlatformSyncError(opts.Server, err)
 			continue
 		}
-		if client != nil && clientServer != opts.Server {
+		version := r.platformVersion(opts.Server)
+		if client != nil && (clientServer != opts.Server || clientVersion != version) {
 			closeClient()
 		}
 		if client == nil {
@@ -89,20 +95,59 @@ func (r *Engine) platformEventsLoop() {
 					break
 				}
 			}
-			if !found {
-				_ = client.Close()
-				client = nil
-				_ = r.recordPlatformSyncError(opts.Server, errors.New("server does not expose the canonical sync_events stream"))
-				// Do not reconnect and re-run MCP initialization every second
-				// against a server that has no event stream. Keep the backoff
-				// bounded so an adapter that gains sync_events is picked up
-				// without restarting the service.
-				if !waitPlatformBackoff(r.ctx, 30*time.Second) {
-					return
+			kind, _ := settings.SplitPlatformKey(opts.Server)
+			if kind != settings.AccessMCP {
+				found = false
+			}
+			if kind != settings.AccessMCP {
+				if _, configured, profileErr := r.platformProfile(opts.Server); profileErr != nil || !configured {
+					closeClient()
+					_ = r.enqueueProfileSetup(opts.Server)
+					cause := profileErr
+					if cause == nil {
+						cause = errors.New("平台接入尚未生成 platform profile")
+					}
+					_ = r.recordPlatformSyncError(opts.Server, cause)
+					if !waitPlatformBackoff(r.ctx, 2*time.Second) {
+						return
+					}
+					continue
 				}
-				continue
+			}
+			clientSnapshot = !found
+			if !found {
+				source, ok, sourceErr := r.platformSource(opts.Server)
+				if sourceErr != nil {
+					closeClient()
+					_ = r.recordPlatformSyncError(opts.Server, sourceErr)
+					if !waitPlatformBackoff(r.ctx, 2*time.Second) {
+						return
+					}
+					continue
+				}
+				if !ok {
+					closeClient()
+					if r.P.Info.Mode == "auto" && len(discovery.Tools) > 0 {
+						_ = r.enqueuePlatformSourceSetup(opts.Server)
+					}
+					_ = r.recordPlatformSyncError(opts.Server, errors.New("平台没有原生 sync_events，且尚未绑定只读题目列表快照；运行 Main 完成 bind_event_source 或 platform_profile_set"))
+					if !waitPlatformBackoff(r.ctx, 2*time.Second) {
+						return
+					}
+					continue
+				}
+				def, exists := findContestTool(discovery, source.Method)
+				if !exists || def.Annotations["readOnlyHint"] != true {
+					closeClient()
+					_ = r.recordPlatformSyncError(opts.Server, errors.New("已绑定的题目快照方法不存在或未声明 readOnlyHint=true"))
+					if !waitPlatformBackoff(r.ctx, 2*time.Second) {
+						return
+					}
+					continue
+				}
 			}
 			clientServer = opts.Server
+			clientVersion = version
 		}
 		cursor, err := r.platformCursor(opts.Server)
 		if err != nil {
@@ -112,7 +157,22 @@ func (r *Engine) platformEventsLoop() {
 			}
 			continue
 		}
-		batch, err := client.SyncEvents(r.ctx, cursor, 8*time.Second, 100)
+		var batch *contest.EventBatch
+		if clientSnapshot {
+			source, ok, sourceErr := r.platformSource(opts.Server)
+			if sourceErr != nil {
+				_ = r.recordPlatformSyncError(opts.Server, sourceErr)
+				closeClient()
+				continue
+			}
+			if !ok {
+				closeClient()
+				continue
+			}
+			batch, err = r.pollPlatformSnapshot(r.ctx, opts.Server, client, source, cursor, 8*time.Second)
+		} else {
+			batch, err = client.SyncEvents(r.ctx, cursor, 8*time.Second, 100)
+		}
 		if err != nil {
 			_ = r.recordPlatformSyncError(opts.Server, err)
 			closeClient()
@@ -208,6 +268,18 @@ func (r *Engine) ingestPlatformBatch(server string, batch *contest.EventBatch) e
 		}
 		if event.Subject != nil {
 			progressEvents = append(progressEvents, event)
+		}
+	}
+	for _, state := range batch.Snapshot {
+		hidden := 0
+		if state.Hidden {
+			hidden = 1
+		}
+		if _, err := tx.Exec(`INSERT INTO platform_snapshot_seen(server,external_id,digest,hidden,updated_ms)
+ VALUES(?,?,?,?,?) ON CONFLICT(server,external_id) DO UPDATE SET digest=excluded.digest,
+ hidden=excluded.hidden,updated_ms=excluded.updated_ms`,
+			server, state.ID, state.Digest, hidden, now); err != nil {
+			return err
 		}
 	}
 	cursor := strings.TrimSpace(batch.Cursor)

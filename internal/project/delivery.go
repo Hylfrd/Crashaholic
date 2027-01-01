@@ -117,7 +117,7 @@ func (p *Project) ReportFlag(sessionID, value string) (Flag, bool, error) {
 	var conflict bool
 	err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM flags f WHERE f.challenge_id=? AND f.value=?
  AND NOT EXISTS(SELECT 1 FROM flag_sources fs WHERE fs.flag_id=f.id AND fs.version=?)
- AND (f.status IN ('UNKNOWN','SUBMITTING') OR f.status IN ('ACCEPTED','REJECTED')))`,
+ AND (f.status IN ('UNKNOWN','SUBMITTING') OR f.status IN ('ACCEPTED','REJECTED','DUPLICATE')))`,
 		cid, value, current).Scan(&conflict)
 	if err != nil {
 		return f, false, err
@@ -217,8 +217,8 @@ func (p *Project) RecordReceiptWithPolicy(id, status, receipt, ref string, nativ
 	case "DELIVERED":
 		valid = f.Status == "FOUND"
 	case "SUBMITTING":
-		valid = f.Status == "FOUND" || (policy.DeliveredMaySubmit && f.Status == "DELIVERED")
-	case "ACCEPTED", "REJECTED":
+		valid = f.Status == "FOUND" || f.Status == "ERROR" || (policy.DeliveredMaySubmit && f.Status == "DELIVERED")
+	case "ACCEPTED", "REJECTED", "DUPLICATE", "ERROR":
 		valid = f.Status == "SUBMITTING" || f.Status == "DELIVERED" || f.Status == "UNKNOWN" || f.Status == "FOUND"
 	case "UNKNOWN":
 		valid = f.Status == "SUBMITTING" || nativeArgs != nil && (f.Status == "FOUND" || f.Status == "DELIVERED")

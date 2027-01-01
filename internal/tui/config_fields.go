@@ -116,7 +116,7 @@ func (p *preferences) fields(c settings.Config) []preference {
 		tokenEnv := preference{label: "Token 变量", section: "mcp", value: envName, hint: "只保存环境变量名；凭据从进程环境读取", set: func(next *settings.Config, v string) error {
 			name := strings.TrimSpace(v)
 			if !settings.ValidEnvName(name) {
-				return errors.New("请输入有效的环境变量名，例如 BENCHMARK_TOKEN")
+				return errors.New("请输入有效的环境变量名，例如 COMPETITION_TOKEN")
 			}
 			if name == settings.DefaultMCPTokenEnv(profile) {
 				name = ""

@@ -183,13 +183,12 @@ func TestControlledSubmissionAndCrossTurnObservation(t *testing.T) {
 	if !strings.Contains(bound, `"bound":true`) {
 		t.Fatalf("binding failed: %s", bound)
 	}
-	// A previously advertised native tool remains directly callable. Runtime
-	// does not add a second pre-send policy after MCP has exposed the tool.
+	// Binding takes effect immediately for tools already exposed in this turn.
 	rawSent := call(t, mainOne.turn, rawTool, map[string]any{
 		"solution": "good-flag", "target": "18", "confirmation": true,
-	}, false)
-	if !strings.Contains(rawSent, "accepted by fixture") || answerCalls.Load() != 2 {
-		t.Fatalf("native tool did not reach the MCP: %s calls=%d", rawSent, answerCalls.Load())
+	}, true)
+	if !strings.Contains(rawSent, "submit_flag") || answerCalls.Load() != 1 {
+		t.Fatalf("bound raw method was not blocked: %s calls=%d", rawSent, answerCalls.Load())
 	}
 	var rawObservation struct {
 		Ref string `json:"observation_ref"`

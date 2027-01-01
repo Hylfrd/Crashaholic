@@ -36,7 +36,7 @@ func apiPreferences(c settings.Config, id string) []preference {
 	tokenEnv := preference{label: "Token 变量", section: "api", value: envName, hint: "只保存环境变量名；凭据从进程环境读取", set: func(next *settings.Config, value string) error {
 		name := strings.TrimSpace(value)
 		if !settings.ValidEnvName(name) {
-			return errors.New("请输入有效的环境变量名，例如 BENCHMARK_TOKEN")
+			return errors.New("请输入有效的环境变量名，例如 COMPETITION_TOKEN")
 		}
 		if name == settings.DefaultAPITokenEnv(id) {
 			name = ""
@@ -47,8 +47,7 @@ func apiPreferences(c settings.Config, id string) []preference {
 		return nil
 	}}
 	tokenStatus := preference{label: "Token 状态", display: status}
-	check := preference{label: "验证连接", display: "读取题目列表", action: func(a *app) { a.checkPlatform(settings.PlatformKey(settings.AccessAPI, id)) }}
-	return []preference{endpoint, tokenEnv, tokenStatus, check}
+	return []preference{endpoint, tokenEnv, tokenStatus}
 }
 
 func sdkPreferences(c settings.Config, id string) []preference {
@@ -56,7 +55,7 @@ func sdkPreferences(c settings.Config, id string) []preference {
 	if !ok {
 		return nil
 	}
-	python := preference{label: "Python", section: "sdk", value: profile.Python, hint: "Python 可执行文件，例如 python3；SDK 包需已安装在该环境", set: func(next *settings.Config, value string) error {
+	python := preference{label: "Python 运行时", section: "sdk", value: profile.Python, hint: "运行 SDK 的 Python 可执行文件，例如 python3", set: func(next *settings.Config, value string) error {
 		value = strings.TrimSpace(value)
 		if value == "" || strings.ContainsAny(value, "\r\n\x00") {
 			return errors.New("请输入 Python 可执行文件")
@@ -66,20 +65,16 @@ func sdkPreferences(c settings.Config, id string) []preference {
 		next.SDKs[id] = candidate
 		return nil
 	}}
-	endpoint := preference{label: "Base URL", section: "sdk", value: profile.Endpoint, set: func(next *settings.Config, value string) error {
-		if !settings.ValidContestEndpoint(value) {
+	endpoint := preference{label: "服务地址", section: "sdk", value: profile.Endpoint, set: func(next *settings.Config, value string) error {
+		value = strings.TrimRight(strings.TrimSpace(value), "/")
+		if value != "" && !settings.ValidContestEndpoint(value) {
 			return errors.New("请填写 HTTPS 地址（本机可用 HTTP），不含凭据、查询或片段")
 		}
 		candidate := profile
-		candidate.Endpoint = strings.TrimRight(strings.TrimSpace(value), "/")
+		candidate.Endpoint = value
 		next.SDKs[id] = candidate
 		return nil
 	}}
-	vpn := toggle("跳过 VPN 检查", "sdk", profile.SkipVPNCheck, func(next *settings.Config, on bool) {
-		candidate := profile
-		candidate.SkipVPNCheck = on
-		next.SDKs[id] = candidate
-	})
 	envName := profile.EffectiveTokenEnv(id)
 	status := "未设置"
 	if value, err := settings.ReadEnvSecret(envName); err != nil {
@@ -90,7 +85,7 @@ func sdkPreferences(c settings.Config, id string) []preference {
 	tokenEnv := preference{label: "Token 变量", section: "sdk", value: envName, hint: "只保存环境变量名；凭据从进程环境读取", set: func(next *settings.Config, value string) error {
 		name := strings.TrimSpace(value)
 		if !settings.ValidEnvName(name) {
-			return errors.New("请输入有效的环境变量名，例如 BENCHMARK_TOKEN")
+			return errors.New("请输入有效的环境变量名，例如 COMPETITION_TOKEN")
 		}
 		if name == settings.DefaultSDKTokenEnv(id) {
 			name = ""
@@ -101,8 +96,7 @@ func sdkPreferences(c settings.Config, id string) []preference {
 		return nil
 	}}
 	tokenStatus := preference{label: "Token 状态", display: status}
-	check := preference{label: "验证连接", display: "读取题目列表", action: func(a *app) { a.checkPlatform(settings.PlatformKey(settings.AccessSDK, id)) }}
-	return []preference{python, endpoint, vpn, tokenEnv, tokenStatus, check}
+	return []preference{python, endpoint, tokenEnv, tokenStatus}
 }
 
 func (a *app) checkPlatform(key string) {

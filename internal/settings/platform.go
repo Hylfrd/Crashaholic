@@ -37,10 +37,12 @@ func (c APIConfig) Validate(id string) error {
 
 // SDKConfig drives an installed competition SDK through its Python package.
 type SDKConfig struct {
-	Python       string `toml:"python"`
-	Endpoint     string `toml:"endpoint"`
-	TokenEnv     string `toml:"token_env,omitempty"`
-	SkipVPNCheck bool   `toml:"skip_vpn_check,omitempty"`
+	Python   string `toml:"python"`
+	Endpoint string `toml:"endpoint"`
+	TokenEnv string `toml:"token_env,omitempty"`
+	// Deprecated: accepted only so existing sdk.toml files still load. SDK
+	// constructor options now belong to the declarative platform profile.
+	SkipVPNCheck bool `toml:"skip_vpn_check,omitempty"`
 }
 
 func (c *SDKConfig) Normalize() {
@@ -58,7 +60,7 @@ func (c SDKConfig) Validate(id string) error {
 	if c.Python == "" || strings.ContainsAny(c.Python, "\r\n\x00") {
 		return errors.New("Python 路径不能为空或包含控制字符")
 	}
-	if !ValidContestEndpoint(c.Endpoint) {
+	if c.Endpoint != "" && !ValidContestEndpoint(c.Endpoint) {
 		return errors.New("比赛平台 Base URL 须为 HTTPS；本机测试可使用 loopback HTTP，且不得包含凭据、查询或片段")
 	}
 	if c.TokenEnv != "" && !ValidEnvName(c.TokenEnv) {
@@ -126,7 +128,6 @@ func PlatformLabel(key string) string {
 // adapters. MCP continues to resolve its token through Config.OpenContest.
 type ResolvedPlatform struct {
 	Kind, ID, Endpoint, Python string
-	SkipVPNCheck               bool
 	Token                      string
 }
 
@@ -152,8 +153,7 @@ func (c Config) ResolvePlatform(key string) (ResolvedPlatform, error) {
 		if err != nil {
 			return ResolvedPlatform{}, err
 		}
-		return ResolvedPlatform{Kind: kind, ID: id, Endpoint: profile.Endpoint, Python: profile.Python,
-			SkipVPNCheck: profile.SkipVPNCheck, Token: token}, nil
+		return ResolvedPlatform{Kind: kind, ID: id, Endpoint: profile.Endpoint, Python: profile.Python, Token: token}, nil
 	default:
 		return ResolvedPlatform{}, errors.New("该接入方式不是比赛 API 或 SDK")
 	}

@@ -655,7 +655,7 @@ func admissionMessage(batchID string, ids, names []string) string {
 		}
 		fmt.Fprintf(&b, "- external_id=%s，题名=%s\n", id, name)
 	}
-	b.WriteString("请只处理以上这些题：使用本轮实际暴露的原生只读 MCP 工具读取题面，再用 challenge_from_observation 按真实 schema 尽早登记已可读取的题面/附件（environment 可先省略，有真实难度时填 difficulty），让 Triage 先静态分析；确认需要容器后由题内 request_environment 进入宿主环境队列，收到环境调度租约再启动并补登记 environment。只有题面本身必须先启动环境才能读取时才在接题阶段启动；若此时配额已满或没有可用环境，调用 wait_for_environment(external_id=...) 将该候选项标记为等待环境并结束本轮，不要当作普通暂缓反复重试。不要扫描或登记列表中的其他题目，不要处理其他批次。")
+	b.WriteString("请只处理以上这些题：使用本轮实际暴露的只读平台操作读取题面，再用 challenge_from_observation 按真实 schema 尽早登记已可读取的题面/附件（environment 可先省略，有真实难度时填 difficulty），让 Triage 先静态分析。确认需要容器后由题内 request_environment 进入环境请求队列；先查看 container_board，再由 Main 用 container_allocate 明确分配名额，收到环境调度租约后使用本轮真实平台操作启动并补登记 environment，最后由 Main 决定保留、释放或转移。只有题面本身必须先启动环境才能读取时才在接题阶段请求；若配额已满或没有可用环境，可将候选项标记为等待环境并结束本轮，不要当作普通暂缓反复重试。不要扫描或登记列表中的其他题目，不要处理其他批次。")
 	return b.String()
 }
 

@@ -133,7 +133,19 @@ func (c *Client) DownloadPublicFile(ctx context.Context, rawURL, target string, 
 	return c.downloadPublicFile(ctx, rawURL, target, systemNetwork(), progress)
 }
 
+// DownloadPublicFile provides the same guarded public-file transfer without
+// requiring an MCP client. Declarative platform profiles use it for attachment
+// URLs; credentials are never attached to a different origin.
+func DownloadPublicFile(ctx context.Context, rawURL, target string, progress func(offset, total int64)) (PublicDownloadResult, error) {
+	client := &Client{http: &http.Client{}}
+	return client.DownloadPublicFile(ctx, rawURL, target, progress)
+}
+
 func (c *Client) downloadPublicFile(ctx context.Context, rawURL, target string, network fileNetwork, progress func(offset, total int64)) (PublicDownloadResult, error) {
+	return c.downloadPublicFileWithHeaders(ctx, rawURL, target, network, progress, nil)
+}
+
+func (c *Client) downloadPublicFileWithHeaders(ctx context.Context, rawURL, target string, network fileNetwork, progress func(offset, total int64), headers http.Header) (PublicDownloadResult, error) {
 	_, raw, err := c.validateFileURL(map[string]any{"download_url": rawURL, "requires_auth": false})
 	if err != nil {
 		return PublicDownloadResult{}, err
@@ -158,6 +170,11 @@ func (c *Client) downloadPublicFile(ctx context.Context, rawURL, target string, 
 	req, err := http.NewRequestWithContext(attemptCtx, http.MethodGet, raw, nil)
 	if err != nil {
 		return PublicDownloadResult{}, errors.New("附件地址无效")
+	}
+	for key, values := range headers {
+		for _, value := range values {
+			req.Header.Add(key, value)
+		}
 	}
 	if offset > 0 {
 		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", offset))

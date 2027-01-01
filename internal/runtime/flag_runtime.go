@@ -37,6 +37,9 @@ func (r *Engine) applySubmissionProgress(flag project.Flag, status string, data 
 	if err != nil {
 		return err
 	}
+	if options, optionErr := r.Options(); optionErr == nil {
+		data = r.canonicalProgressData(options.Server, data)
+	}
 	progress, progressErr := r.P.FlagProgress(c.ID, c.Version)
 	if progressErr != nil && !errors.Is(progressErr, sql.ErrNoRows) {
 		return progressErr
@@ -113,6 +116,7 @@ func (r *Engine) ingestPlatformProgressFor(server, externalID string, data any) 
 func (r *Engine) walkPlatformProgress(server, currentExternalID string, data any) {
 	switch value := data.(type) {
 	case map[string]any:
+		value = r.canonicalProgressData(server, value)
 		if externalID := platformExternalID(value); externalID != "" {
 			currentExternalID = externalID
 		}

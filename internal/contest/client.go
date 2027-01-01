@@ -26,12 +26,16 @@ type Config struct {
 	Command  string   `json:"command,omitempty" toml:"command,omitempty"`
 	Args     []string `json:"args,omitempty" toml:"args,omitempty"`
 	TokenEnv string   `json:"token_env,omitempty" toml:"token_env,omitempty"`
+	// Headers maps HTTP header names to environment-variable templates such
+	// as "Bearer ${COMPETITION_TOKEN}". Literal credential values are rejected.
+	Headers map[string]string `json:"headers,omitempty" toml:"headers,omitempty"`
 }
 
 type Client struct {
 	cfg                 Config
 	http                *http.Client
 	token, sid, version string
+	headers             http.Header
 	cmd                 *exec.Cmd
 	in                  io.WriteCloser
 	lines               *bufio.Scanner
@@ -62,7 +66,14 @@ func OpenWithToken(ctx context.Context, cfg Config, token string) (*Client, erro
 	if (cfg.Command == "") == (cfg.URL == "") {
 		return nil, errors.New("configure exactly one MCP URL or command")
 	}
-	c := &Client{cfg: cfg, version: "2025-06-18", token: token}
+	c := &Client{cfg: cfg, version: "2025-06-18", token: token, headers: http.Header{}}
+	for name, template := range cfg.Headers {
+		value, err := ResolveHeaderTemplate(template)
+		if err != nil {
+			return nil, fmt.Errorf("invalid MCP header %s", name)
+		}
+		c.headers.Set(name, value)
+	}
 	if cfg.TokenEnv != "" && c.token == "" {
 		c.token = os.Getenv(cfg.TokenEnv)
 		if c.token == "" {
@@ -80,6 +91,15 @@ func OpenWithToken(ctx context.Context, cfg Config, token string) (*Client, erro
 		cmd.Env = secureenv.Sanitize(os.Environ())
 		if cfg.TokenEnv != "" && c.token != "" {
 			cmd.Env = secureenv.WithValue(cmd.Env, cfg.TokenEnv, c.token)
+		}
+		for _, template := range cfg.Headers {
+			name, err := HeaderTemplateEnv(template)
+			if err != nil {
+				return nil, errors.New("invalid MCP header environment template")
+			}
+			if value, ok := os.LookupEnv(name); ok {
+				cmd.Env = secureenv.WithValue(cmd.Env, name, value)
+			}
 		}
 		in, err := cmd.StdinPipe()
 		if err != nil {
@@ -270,6 +290,12 @@ func (c *Client) request(ctx context.Context, method string, data []byte) (*http
 	}
 	if c.token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
+	for key, values := range c.headers {
+		req.Header.Del(key)
+		for _, value := range values {
+			req.Header.Add(key, value)
+		}
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {

@@ -34,6 +34,15 @@ type EventBatch struct {
 	Reset   bool            `json:"reset,omitempty"`
 	HasMore bool            `json:"has_more,omitempty"`
 	Events  []PlatformEvent `json:"events"`
+	// Snapshot is local bookkeeping for adapters that synthesize events from a
+	// point-in-time list operation. It is never serialized into platform data.
+	Snapshot []SnapshotState `json:"-"`
+}
+
+type SnapshotState struct {
+	ID     string `json:"id"`
+	Digest string `json:"digest"`
+	Hidden bool   `json:"hidden,omitempty"`
 }
 
 // SyncEvents long-polls the adapter's canonical event stream. wait may be

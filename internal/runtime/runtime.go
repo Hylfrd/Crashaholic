@@ -80,6 +80,30 @@ CREATE TABLE IF NOT EXISTS platform_sync(
  last_event_ms INTEGER NOT NULL DEFAULT 0,
  last_error TEXT NOT NULL DEFAULT '',
  updated_ms INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS platform_profiles(
+ server TEXT PRIMARY KEY,
+ profile TEXT NOT NULL,
+ digest TEXT NOT NULL,
+ updated_ms INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS platform_sources(
+ server TEXT PRIMARY KEY,
+ method TEXT NOT NULL,
+ arguments TEXT NOT NULL DEFAULT '{}',
+ items_path TEXT NOT NULL DEFAULT '',
+ id_path TEXT NOT NULL,
+ name_path TEXT NOT NULL DEFAULT '',
+ difficulty_path TEXT NOT NULL DEFAULT '',
+ hidden_path TEXT NOT NULL DEFAULT '',
+ next_path TEXT NOT NULL DEFAULT '',
+ cursor_argument TEXT NOT NULL DEFAULT '',
+ updated_ms INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS platform_snapshot_seen(
+ server TEXT NOT NULL,
+ external_id TEXT NOT NULL,
+ digest TEXT NOT NULL,
+ hidden INTEGER NOT NULL DEFAULT 0,
+ updated_ms INTEGER NOT NULL,
+ PRIMARY KEY(server,external_id));
 CREATE TABLE IF NOT EXISTS platform_events(
  server TEXT NOT NULL,
  event_id TEXT NOT NULL,
@@ -160,7 +184,7 @@ CREATE TABLE IF NOT EXISTS submission_bindings(
  server TEXT PRIMARY KEY,method TEXT NOT NULL,flag_path TEXT NOT NULL,
  challenge_path TEXT NOT NULL DEFAULT '',constants TEXT NOT NULL DEFAULT '{}',
  verdict_path TEXT NOT NULL DEFAULT '',accepted_values TEXT NOT NULL DEFAULT '[]',
- rejected_values TEXT NOT NULL DEFAULT '[]',updated_ms INTEGER NOT NULL);
+ rejected_values TEXT NOT NULL DEFAULT '[]',duplicate_values TEXT NOT NULL DEFAULT '[]',updated_ms INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS hint_bindings(
  server TEXT PRIMARY KEY,method TEXT NOT NULL,challenge_path TEXT NOT NULL,
  constants TEXT NOT NULL DEFAULT '{}',cost_type TEXT NOT NULL DEFAULT 'unknown',
@@ -215,6 +239,10 @@ func openRuntime(parent context.Context, p *project.Project, c settings.Config, 
 		dbschema.Column{Name: "cost_value", Definition: "INTEGER NOT NULL DEFAULT 0"},
 		dbschema.Column{Name: "cost_scope", Definition: "TEXT NOT NULL DEFAULT ''"},
 		dbschema.Column{Name: "cost_note", Definition: "TEXT NOT NULL DEFAULT ''"}); err != nil {
+		return nil, err
+	}
+	if err := dbschema.EnsureColumns(p.DB, "submission_bindings",
+		dbschema.Column{Name: "duplicate_values", Definition: "TEXT NOT NULL DEFAULT '[]'"}); err != nil {
 		return nil, err
 	}
 	// Older projects received an unconfigured implicit single-slot policy.

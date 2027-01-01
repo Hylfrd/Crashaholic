@@ -67,7 +67,7 @@ func (r *Engine) dispatch() error {
   WHERE t.status='queued'
     AND (? OR (t.session_id=? AND (
       (t.started_ms IS NULL AND t.id>? AND
-        (t.request_key LIKE 'user:%' OR t.request_key LIKE 'upload:%'))
+        (t.request_key LIKE 'user:%' OR t.request_key LIKE 'upload:%' OR t.request_key LIKE 'platform-setup:%'))
       OR t.request_key LIKE 'auto:env-release:%')))
  ) picked
  JOIN (

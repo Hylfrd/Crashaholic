@@ -225,14 +225,15 @@ func (p *submissionSessionPool) closePrefix(prefix string) {
 }
 
 type submissionBinding struct {
-	Server         string
-	Method         string
-	FlagPath       string
-	ChallengePath  string
-	Constants      map[string]any
-	VerdictPath    string
-	AcceptedValues []string
-	RejectedValues []string
+	Server          string
+	Method          string
+	FlagPath        string
+	ChallengePath   string
+	Constants       map[string]any
+	VerdictPath     string
+	AcceptedValues  []string
+	RejectedValues  []string
+	DuplicateValues []string
 }
 
 func (r *Engine) bindSubmissionTool(server string, discovery contest.Discovery) tool.CoreTool {
@@ -246,6 +247,7 @@ func (r *Engine) bindSubmissionTool(server string, discovery contest.Discovery) 
 			{name: "verdict_path", optional: true, description: "响应中判定字段的 JSON Pointer；留空时每次提交先记为 UNKNOWN，由 Main 读取原始回执后复核或再绑定明确映射。"},
 			{name: "accepted_values", optional: true, description: "JSON 数组字符串，例如 [true] 或 [\"accepted\"]。"},
 			{name: "rejected_values", optional: true, description: "JSON 数组字符串，例如 [false] 或 [\"rejected\"]。"},
+			{name: "duplicate_values", optional: true, description: "明确表示候选此前已经提交过的 JSON 标量数组，例如 [\"duplicate\"]；它会保存为 DUPLICATE，不归入 UNKNOWN。"},
 		}, func(a args) (any, error) {
 			return r.bindSubmission(server, discovery, a)
 		})
@@ -299,39 +301,55 @@ func (r *Engine) bindSubmission(server string, discovery contest.Discovery, a ar
 	if err != nil {
 		return nil, errors.New("rejected_values 必须是 JSON 标量数组")
 	}
+	duplicate, err := decodeValueList(a["duplicate_values"])
+	if err != nil {
+		return nil, errors.New("duplicate_values 必须是 JSON 标量数组")
+	}
 	for _, value := range accepted {
 		if containsString(rejected, strings.ToLower(strings.TrimSpace(value))) {
 			return nil, errors.New("accepted_values 与 rejected_values 不能包含同一取值")
+		}
+		if containsString(duplicate, strings.ToLower(strings.TrimSpace(value))) {
+			return nil, errors.New("accepted_values 与 duplicate_values 不能包含同一取值")
+		}
+	}
+	for _, value := range rejected {
+		if containsString(duplicate, strings.ToLower(strings.TrimSpace(value))) {
+			return nil, errors.New("rejected_values 与 duplicate_values 不能包含同一取值")
 		}
 	}
 	if verdictPath != "" {
 		if _, err := pointerTokens(verdictPath); err != nil {
 			return nil, errors.New("verdict_path 必须是 JSON Pointer")
 		}
-		if len(accepted) == 0 && len(rejected) == 0 {
-			return nil, errors.New("设置 verdict_path 时至少提供 accepted_values 或 rejected_values")
+		if len(accepted) == 0 && len(rejected) == 0 && len(duplicate) == 0 {
+			return nil, errors.New("设置 verdict_path 时至少提供 accepted_values、rejected_values 或 duplicate_values")
 		}
-	} else if len(accepted) != 0 || len(rejected) != 0 {
-		return nil, errors.New("accepted_values/rejected_values 需要配合 verdict_path")
+	} else if len(accepted) != 0 || len(rejected) != 0 || len(duplicate) != 0 {
+		return nil, errors.New("verdict value lists 需要配合 verdict_path")
 	}
 	rawConstants, _ := json.Marshal(constants)
 	rawAccepted, _ := json.Marshal(accepted)
 	rawRejected, _ := json.Marshal(rejected)
+	rawDuplicate, _ := json.Marshal(duplicate)
 	now := time.Now().UnixMilli()
 	if _, err := r.P.DB.Exec(`INSERT INTO submission_bindings
- (server,method,flag_path,challenge_path,constants,verdict_path,accepted_values,rejected_values,updated_ms)
- VALUES(?,?,?,?,?,?,?,?,?)
+ (server,method,flag_path,challenge_path,constants,verdict_path,accepted_values,rejected_values,duplicate_values,updated_ms)
+ VALUES(?,?,?,?,?,?,?,?,?,?)
  ON CONFLICT(server) DO UPDATE SET method=excluded.method,flag_path=excluded.flag_path,
  challenge_path=excluded.challenge_path,constants=excluded.constants,verdict_path=excluded.verdict_path,
- accepted_values=excluded.accepted_values,rejected_values=excluded.rejected_values,updated_ms=excluded.updated_ms`,
-		server, method, flagPath, challengePath, string(rawConstants), verdictPath, string(rawAccepted), string(rawRejected), now); err != nil {
+ accepted_values=excluded.accepted_values,rejected_values=excluded.rejected_values,
+ duplicate_values=excluded.duplicate_values,updated_ms=excluded.updated_ms`,
+		server, method, flagPath, challengePath, string(rawConstants), verdictPath,
+		string(rawAccepted), string(rawRejected), string(rawDuplicate), now); err != nil {
 		return nil, err
 	}
 	return map[string]any{
 		"server": server, "method": method, "flag_path": flagPath,
 		"challenge_path": challengePath, "constants": constants,
 		"verdict_path": verdictPath, "accepted_values": accepted, "rejected_values": rejected,
-		"bound": true,
+		"duplicate_values": duplicate,
+		"bound":            true,
 	}, nil
 }
 
@@ -361,6 +379,18 @@ func validateInputPointer(def contest.Tool, path, label string) error {
 	child := props[tokens[0]]
 	for _, token := range tokens[1:] {
 		obj, _ := child.(map[string]any)
+		if obj["type"] == "array" {
+			index, err := strconv.Atoi(token)
+			if err != nil || index < 0 {
+				return fmt.Errorf("%s 的数组下标 %q 无效", label, token)
+			}
+			items, _ := obj["items"].(map[string]any)
+			if items == nil {
+				return nil
+			}
+			child = items
+			continue
+		}
 		nested, _ := obj["properties"].(map[string]any)
 		if len(nested) == 0 {
 			// Schema composition or free-form objects can hide nested fields;
@@ -462,10 +492,10 @@ func scalarText(value any) (string, bool) {
 
 func (r *Engine) submissionBinding(server string) (submissionBinding, bool, error) {
 	var b submissionBinding
-	var constants, accepted, rejected string
-	err := r.P.DB.QueryRow(`SELECT server,method,flag_path,challenge_path,constants,verdict_path,accepted_values,rejected_values
+	var constants, accepted, rejected, duplicate string
+	err := r.P.DB.QueryRow(`SELECT server,method,flag_path,challenge_path,constants,verdict_path,accepted_values,rejected_values,duplicate_values
  FROM submission_bindings WHERE server=?`, server).Scan(
-		&b.Server, &b.Method, &b.FlagPath, &b.ChallengePath, &constants, &b.VerdictPath, &accepted, &rejected,
+		&b.Server, &b.Method, &b.FlagPath, &b.ChallengePath, &constants, &b.VerdictPath, &accepted, &rejected, &duplicate,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return submissionBinding{}, false, nil
@@ -481,6 +511,9 @@ func (r *Engine) submissionBinding(server string) (submissionBinding, bool, erro
 	}
 	if err = json.Unmarshal([]byte(rejected), &b.RejectedValues); err != nil {
 		return submissionBinding{}, false, errors.New("保存的拒绝判定无效，请由 Main 重新绑定")
+	}
+	if err = json.Unmarshal([]byte(duplicate), &b.DuplicateValues); err != nil {
+		return submissionBinding{}, false, errors.New("保存的重复判定无效，请由 Main 重新绑定")
 	}
 	return b, true, nil
 }
@@ -498,7 +531,7 @@ func (r *Engine) submitFlagAvailable() bool {
 
 func (r *Engine) submitFlagTool(s project.Session) tool.CoreTool {
 	return ctxSpec("submit_flag",
-		"提交本题候选 Flag 并核验平台回执。优先传 report_flag 返回的 flag_id；解题角色也可只传 value，由宿主先登记再去重。Engine 使用 Main 绑定的当前平台提交接口，单题只发送一次，保存完整回执并更新 ACCEPTED/REJECTED/UNKNOWN。返回 BINDING_REQUIRED、SUBMITTING、UNKNOWN、ACCEPTED 或 REJECTED 时都不要再次提交。",
+		"提交本题候选 Flag 并核验平台回执。优先传 report_flag 返回的 flag_id；解题角色也可只传 value，由宿主先登记再去重。Engine 使用 Main 绑定的当前平台提交接口，单题只发送一次，保存完整回执并更新 ACCEPTED/REJECTED/DUPLICATE/ERROR/UNKNOWN。除 ERROR 在配置或工具修复后由 Main 明确重投外，其他状态不要再次提交。",
 		[]field{
 			{name: "flag_id", optional: true, description: "report_flag 返回的候选编号。"},
 			{name: "value", optional: true, description: "尚未登记过的原始候选值；已登记候选请改用 flag_id。"},
@@ -533,7 +566,7 @@ func (r *Engine) submitFlag(ctx context.Context, s project.Session, a args) (any
 		}
 	}
 	switch f.Status {
-	case "ACCEPTED", "REJECTED", "SUBMITTING", "UNKNOWN":
+	case "ACCEPTED", "REJECTED", "DUPLICATE", "SUBMITTING", "UNKNOWN":
 		return submissionState(f, true), nil
 	}
 	o, err := r.Options()
@@ -569,7 +602,7 @@ func (r *Engine) submitFlag(ctx context.Context, s project.Session, a args) (any
 	if !r.live(o.Server) {
 		return nil, errors.New("项目已暂停、未运行或平台绑定已变更，未发送提交")
 	}
-	_, rawArgs, err := buildSubmissionArguments(binding, c, f.Value)
+	payload, rawArgs, err := buildSubmissionArguments(binding, c, f.Value)
 	if err != nil {
 		return nil, err
 	}
@@ -627,19 +660,34 @@ func (r *Engine) submitFlag(ctx context.Context, s project.Session, a args) (any
 		}
 		return nil, err
 	}
-	result, callErr := submitTool.Call(ctx, rawArgs, nil)
-	if callErr != nil || result.IsError {
+	callValue, callErr := client.Call(ctx, binding.Method, payload)
+	var platformErr *contest.ProfileCallError
+	if callErr != nil && !errors.As(callErr, &platformErr) {
 		discardSession = true
 		return r.finishSubmission(f, contest.Receipt{Status: "unknown", Unresolved: "提交调用中断，结果未知；不要重复提交，等待 Main 核对"}, nil)
 	}
-	text := result.Flatten()
+	rawData := callValue
+	isError := false
+	if platformErr != nil {
+		isError = true
+		rawData = platformErr.Data
+		if rawData == nil {
+			rawData = map[string]any{
+				"status": platformErr.Status, "code": platformErr.Code,
+				"type": platformErr.Type, "message": platformErr.Message,
+			}
+		}
+	} else if callValue == nil {
+		rawData = map[string]any{}
+	}
+	text := marshal(rawData)
 	data := observationData(text)
 	ref := ""
 	if len(text) <= maxObservationBytes {
 		index := newObservationIndex(r.P, o.Server)
 		ref = index.add(binding.Method, rawArgs, text, data)
 	}
-	status, evidence := binding.interpret(data, result.IsError)
+	status, evidence := binding.interpret(data, isError)
 	receipt := contest.Receipt{
 		Status: strings.ToLower(status), Feedback: submissionFeedback(data, text), Evidence: evidence,
 		ObservationRef: ref,
@@ -675,6 +723,7 @@ func (r *Engine) finishSubmission(f project.Flag, receipt contest.Receipt, data 
 // configuration. Credentials stay inside the existing client; changing a
 // credential is picked up after at most submissionSessionTTL.
 func (r *Engine) submissionSessionKey(server string) string {
+	version := r.platformVersion(server)
 	r.mu.Lock()
 	cfg := r.Config.Servers[server]
 	root := r.Config.Root
@@ -682,7 +731,7 @@ func (r *Engine) submissionSessionKey(server string) string {
 	var access any
 	if kind == settings.AccessAPI || kind == settings.AccessSDK {
 		if resolved, err := r.Config.ResolvePlatform(server); err == nil {
-			access = []any{resolved.Kind, resolved.Endpoint, resolved.Python, resolved.SkipVPNCheck, resolved.Token}
+			access = []any{resolved.Kind, resolved.Endpoint, resolved.Python, resolved.Token, version}
 		} else {
 			access = []any{kind, err.Error()}
 		}
@@ -753,35 +802,86 @@ func setSubmissionPointer(root map[string]any, path string, value any) error {
 	if err != nil || len(tokens) == 0 {
 		return errors.New("必须是 JSON Pointer")
 	}
-	current := root
-	for _, token := range tokens[:len(tokens)-1] {
-		next, ok := current[token].(map[string]any)
-		if !ok {
-			if existing, exists := current[token]; exists && existing != nil {
-				return errors.New("中间字段不是对象")
-			}
-			next = map[string]any{}
-			current[token] = next
-		}
-		current = next
+	_, err = setSubmissionValue(root, tokens, value)
+	return err
+}
+
+func setSubmissionValue(current any, tokens []string, value any) (any, error) {
+	if len(tokens) == 0 {
+		return value, nil
 	}
-	current[tokens[len(tokens)-1]] = value
-	return nil
+	token := tokens[0]
+	switch container := current.(type) {
+	case map[string]any:
+		child, exists := container[token]
+		if !exists || child == nil {
+			child = submissionContainer(tokens[1:])
+		}
+		updated, err := setSubmissionValue(child, tokens[1:], value)
+		if err != nil {
+			return nil, err
+		}
+		container[token] = updated
+		return container, nil
+	case []any:
+		index, err := strconv.Atoi(token)
+		if err != nil || index < 0 || index > len(container) {
+			return nil, errors.New("数组下标无效")
+		}
+		if index == len(container) {
+			container = append(container, submissionContainer(tokens[1:]))
+		}
+		if len(tokens) > 1 && container[index] == nil {
+			container[index] = submissionContainer(tokens[1:])
+		}
+		updated, err := setSubmissionValue(container[index], tokens[1:], value)
+		if err != nil {
+			return nil, err
+		}
+		container[index] = updated
+		return container, nil
+	default:
+		return nil, errors.New("中间字段不是对象或数组")
+	}
+}
+
+func submissionContainer(rest []string) any {
+	if len(rest) == 0 {
+		return any(nil)
+	}
+	if _, err := strconv.Atoi(rest[0]); err == nil {
+		return []any{}
+	}
+	return map[string]any{}
 }
 
 func (b submissionBinding) interpret(data any, isError bool) (string, string) {
-	if isError {
-		return "UNKNOWN", ""
-	}
 	if b.VerdictPath == "" {
+		if isError {
+			return "ERROR", submissionErrorEvidence(data)
+		}
 		return "UNKNOWN", ""
 	}
 	value, err := jsonPointer(data, b.VerdictPath)
 	if err != nil {
+		if object, ok := data.(map[string]any); ok {
+			if nested, ok := object["error"].(map[string]any); ok {
+				value, err = jsonPointer(nested, b.VerdictPath)
+				data = nested
+			}
+		}
+	}
+	if err != nil {
+		if isError {
+			return "ERROR", submissionErrorEvidence(data)
+		}
 		return "UNKNOWN", ""
 	}
 	textValue, ok := scalarText(value)
 	if !ok {
+		if isError {
+			return "ERROR", submissionErrorEvidence(data)
+		}
 		return "UNKNOWN", ""
 	}
 	normalized := strings.ToLower(strings.TrimSpace(textValue))
@@ -791,7 +891,26 @@ func (b submissionBinding) interpret(data any, isError bool) (string, string) {
 	if containsString(b.RejectedValues, normalized) {
 		return "REJECTED", b.VerdictPath + "=" + textValue
 	}
+	if containsString(b.DuplicateValues, normalized) {
+		return "DUPLICATE", b.VerdictPath + "=" + textValue
+	}
+	if isError {
+		return "ERROR", b.VerdictPath + "=" + textValue
+	}
 	return "UNKNOWN", ""
+}
+
+func submissionErrorEvidence(data any) string {
+	if object, ok := data.(map[string]any); ok {
+		for _, key := range []string{"code", "error_code", "errorCode", "type", "status", "message", "detail", "error"} {
+			if value, exists := object[key]; exists {
+				if text, ok := scalarText(value); ok {
+					return key + "=" + text
+				}
+			}
+		}
+	}
+	return excerpt(strings.TrimSpace(marshal(data)))
 }
 
 func containsString(items []string, want string) bool {
@@ -805,6 +924,9 @@ func containsString(items []string, want string) bool {
 
 func submissionFeedback(data any, text string) string {
 	if obj, ok := data.(map[string]any); ok {
+		if nested, ok := obj["error"].(map[string]any); ok {
+			obj = nested
+		}
 		for _, key := range []string{"message", "msg", "feedback", "detail", "reason"} {
 			if value, ok := obj[key].(string); ok && strings.TrimSpace(value) != "" {
 				return excerpt(strings.TrimSpace(value))

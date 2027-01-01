@@ -179,8 +179,8 @@ func observationTextPage(s string, start, limit int) (string, int, int, error) {
 
 func observationReadTool(server string, index *observationIndex) tool.CoreTool {
 	return storedObservationReadTool("read_observation", "observation_ref", server, index,
-		"当前项目与当前平台保存的成功原生 MCP 返回中的 observation_ref；同一题跨轮可继续使用。",
-		"分页读取当前项目、当前平台保存的某次原生 MCP 成功返回原文，不重新调用平台；同一题跨轮仍可读取，过期清理后需重新调用平台。第一个文本块是 JSON 元数据（含 observation_ref、byte_offset、total_bytes、truncated、next_byte_offset），第二个文本块是原始文本片段；用 next_byte_offset 续读。")
+		"当前项目与当前平台保存的成功操作返回中的 observation_ref；同一题跨轮可继续使用。",
+		"分页读取当前项目、当前平台保存的某次成功操作返回原文，不重新调用平台；同一题跨轮仍可读取，过期清理后需重新调用平台。第一个文本块是 JSON 元数据（含 observation_ref、byte_offset、total_bytes、truncated、next_byte_offset），第二个文本块是原始文本片段；用 next_byte_offset 续读。")
 }
 
 func storedObservationReadTool(name, refField, server string, index *observationIndex, refDescription, description string) tool.CoreTool {
@@ -545,7 +545,7 @@ func challengeRegistrationSchema() map[string]any {
 		"additionalProperties": false,
 		"required":             []any{"observation_ref", "spec"},
 		"properties": map[string]any{
-			"observation_ref": map[string]any{"type": "string", "description": "当前项目平台成功原生 MCP 返回中的 observation_ref；同题跨轮可用。"},
+			"observation_ref": map[string]any{"type": "string", "description": "当前项目平台成功操作返回中的 observation_ref；同题跨轮可用。"},
 			"spec": map[string]any{
 				"type":                 "object",
 				"additionalProperties": false,
@@ -580,7 +580,7 @@ func (r *Engine) registrationToolsForTurn(server string, index *observationIndex
 	if canRegister {
 		out = append(out, tool.Build(tool.Spec{
 			Name:        "challenge_from_observation",
-			Description: "把当前项目平台已保存的原生 MCP 返回中的一道题显式登记为项目 Challenge。spec 的 from 相对 observation 的 data；附件签名或环境地址来自另一次调用时，在该 from 对象里填 observation_ref。附件 URL 会进入持久化后台流式下载/Range 续传，立即返回 downloading 与 material_batch_id；本轮应汇报下载中并结束，不占用回合等待。自动项目应尽早登记已可读取的题面/附件（environment 可先省略，difficulty 可填 easy/medium/hard），容器需求由 Triage 调用 request_environment 进入宿主调度队列；只有题面本身必须先启动环境才能读取时才先启动再登记。再次用同一 external_id 登记时，只有不可变原件变化才生成材料新版本；environment 只更新 primary 环境槽位。成功后复用现有 Triage；不要用 conversation_create 转述平台题。",
+			Description: "把当前项目平台已保存的操作返回中的一道题显式登记为项目 Challenge。spec 的 from 相对 observation 的 data；附件签名或环境地址来自另一次调用时，在该 from 对象里填 observation_ref。附件 URL 会进入持久化后台流式下载/Range 续传，立即返回 downloading 与 material_batch_id；本轮应汇报下载中并结束，不占用回合等待。自动项目应尽早登记已可读取的题面/附件（environment 可先省略，difficulty 可填 easy/medium/hard），容器需求由 Triage 调用 request_environment 进入宿主环境请求队列，Main 再按 container_board 分配；只有题面本身必须先启动环境才能读取时才先启动再登记。再次用同一 external_id 登记时，只有不可变原件变化才生成材料新版本；environment 只更新 primary 环境槽位。成功后复用现有 Triage；不要用 conversation_create 转述平台题。",
 			Schema:      challengeRegistrationSchema(),
 			Permissions: func(context.Context, json.RawMessage, permission.Context) permission.Decision {
 				return permission.Allowed()
@@ -613,11 +613,14 @@ func (r *Engine) registrationToolsForTurn(server string, index *observationIndex
 	// Main may need to inspect an old submission or challenge response in a
 	// later notification turn, so the read tool is not limited to direct turns.
 	out = append(out, observationReadTool(server, index))
-	if canMutate {
+	if len(discovery.Tools) > 0 {
+		out = append(out, r.bindEventSourceTool(server, discovery))
 		out = append(out, r.bindSubmissionTool(server, discovery))
 		if r.autonomousHints() {
 			out = append(out, r.bindHintTool(server, discovery))
 		}
+	}
+	if canMutate {
 		out = append(out, spec("record_submission_observation",
 			"核对当前项目保存的提交 observation 并登记唯一的 flag_id。必须匹配平台、候选和已绑定的字段，跨轮仍可用。accepted/rejected 必须给出返回中完整的 evidence 原文（完整字符串字段或完整返回，不是子串）；无法判定用 unknown。",
 			[]field{
