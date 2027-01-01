@@ -204,6 +204,10 @@ func openRuntime(parent context.Context, p *project.Project, c settings.Config, 
 	if err := ensureOptionsColumns(p.DB); err != nil {
 		return nil, err
 	}
+	if err := dbschema.EnsureColumns(p.DB, "challenge_environment",
+		dbschema.Column{Name: "ready", Definition: "INTEGER NOT NULL DEFAULT 0"}); err != nil {
+		return nil, err
+	}
 	if err := initTokenUsage(p.DB); err != nil {
 		return nil, err
 	}

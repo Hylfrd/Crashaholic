@@ -335,7 +335,7 @@ func TestManualEnvironmentWaitsThenProvideUpdatesSlotWithoutNewVersion(t *testin
 	}
 }
 
-func TestAutoEnvironmentEasyFirstLeaseReleaseAndNextAllocation(t *testing.T) {
+func TestAutoEnvironmentMainDecisionLeaseReleaseAndHandoff(t *testing.T) {
 	r, p := openCollabRuntime(t, "auto")
 	if _, err := p.DB.Exec(`UPDATE environment_policy SET max_environments=1,lease_ms=1200000 WHERE id=1`); err != nil {
 		t.Fatal(err)
@@ -352,23 +352,44 @@ func TestAutoEnvironmentEasyFirstLeaseReleaseAndNextAllocation(t *testing.T) {
 		x.c = importCollabChallenge(t, r, x.name, x.ext)
 		all = append(all, x)
 	}
-	// Queue in hard, easy, medium order; scheduler must still choose easy first.
+	// Queue in hard, easy, medium order. Runtime asks Main but selects nothing.
 	for _, x := range all {
 		triage := triageFor(t, r, x.c.ID)
 		if _, err := r.RequestEnvironment(triage.ID, "need container", "static done", "tcp"); err != nil {
 			t.Fatal(err)
 		}
 	}
-	// ProcessEnvironments uses the snapshot active ids; auto test runtime is
-	// paused by default, so hand it the active list explicitly.
+	if _, err := r.RequestEnvironmentReady(triageFor(t, r, all[1].c.ID).ID, "", "", "", true); err != nil {
+		t.Fatal(err)
+	}
+	board, err := r.EnvironmentBoard("fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	waiting, _ := board["waiting"].([]map[string]any)
+	if len(waiting) != 3 || waiting[0]["challenge_id"] != all[1].c.ID || waiting[0]["ready"] != true {
+		t.Fatalf("ready request was not ordered first: %+v", waiting)
+	}
+	// ProcessEnvironments uses the snapshot active ids.
 	var ids []string
 	for _, x := range all {
 		ids = append(ids, x.c.ID)
 	}
 	snapshot := AutoWorkSnapshot{Mode: "auto", InWindow: true, Server: "fixture", ActiveChallengeIDs: ids}
-	// Window/server checks are in the caller; ProcessEnvironments itself only
-	// needs mode/window/server and active ids.
+	if _, err := p.DB.Exec(`UPDATE options SET server='fixture',paused=0,manual_start=1 WHERE id=1`); err != nil {
+		t.Fatal(err)
+	}
 	if err := r.ProcessEnvironments(snapshot); err != nil {
+		t.Fatal(err)
+	}
+	var reviewTurns, activeLeases int
+	if err := p.DB.QueryRow(`SELECT count(*) FROM turns WHERE request_key LIKE 'auto:env-review:%'`).Scan(&reviewTurns); err != nil || reviewTurns != 1 {
+		t.Fatalf("review turns=%d err=%v", reviewTurns, err)
+	}
+	if err := p.DB.QueryRow(`SELECT count(*) FROM environment_leases WHERE state IN ('active','releasing')`).Scan(&activeLeases); err != nil || activeLeases != 0 {
+		t.Fatalf("runtime allocated without Main: leases=%d err=%v", activeLeases, err)
+	}
+	if _, err := r.AllocateEnvironment("fixture", all[1].c.ID, ""); err != nil {
 		t.Fatal(err)
 	}
 	easy, _ := r.readEnvironment(all[1].c.ID, all[1].c.Version)
@@ -409,13 +430,9 @@ func TestAutoEnvironmentEasyFirstLeaseReleaseAndNextAllocation(t *testing.T) {
 	if err := p.DB.QueryRow(`SELECT version FROM environment_leases WHERE id=? AND state='active'`, easy.LeaseID).Scan(&leaseVersion); err != nil || leaseVersion != updated.Version {
 		t.Fatalf("lease version=%d want=%d err=%v", leaseVersion, updated.Version, err)
 	}
-	// Completing the easy challenge releases its lease through a cleanup turn,
-	// and only after cleanup finishes is medium allocated.
-	if _, err := p.DB.Exec(`UPDATE challenge_control SET reason='complete' WHERE challenge_id=?`, updated.ID); err != nil {
-		t.Fatal(err)
-	}
-	snapshot.ActiveChallengeIDs = []string{all[0].c.ID, all[2].c.ID}
-	if err := r.ProcessEnvironments(snapshot); err != nil {
+	// Main explicitly hands easy's slot to medium. The decision is durable only
+	// after the old platform environment has finished cleanup.
+	if _, err := r.AllocateEnvironment("fixture", all[2].c.ID, updated.ID); err != nil {
 		t.Fatal(err)
 	}
 	var leaseState string
@@ -452,9 +469,9 @@ func TestAutoEnvironmentEasyFirstLeaseReleaseAndNextAllocation(t *testing.T) {
 	if err := r.ProcessEnvironments(closed); err != nil {
 		t.Fatal(err)
 	}
-	var activeLeases int
-	if err := p.DB.QueryRow(`SELECT count(*) FROM environment_leases WHERE state IN ('active','releasing')`).Scan(&activeLeases); err != nil || activeLeases != 0 {
-		t.Fatalf("leases after closed cleanup=%d err=%v", activeLeases, err)
+	var remainingLeases int
+	if err := p.DB.QueryRow(`SELECT count(*) FROM environment_leases WHERE state IN ('active','releasing')`).Scan(&remainingLeases); err != nil || remainingLeases != 0 {
+		t.Fatalf("leases after closed cleanup=%d err=%v", remainingLeases, err)
 	}
 	medium, _ = r.readEnvironment(all[2].c.ID, all[2].c.Version)
 	if medium.State != "queued" {

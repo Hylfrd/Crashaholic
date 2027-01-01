@@ -471,7 +471,8 @@ func (r *Engine) prompt(s project.Session) string {
 		parts = append(parts, memberInstructions,
 			fmt.Sprintf("本轮材料版本 %d。会话 ID %s，上级 %s。", s.Version, s.ID, s.ParentID))
 		if s.Role == "triage" || s.Role == "command" || s.Role == "solver" {
-			parts = append(parts, environmentInstructions)
+			parts = append(parts, environmentInstructions,
+				"环境分配更新：request_environment 只登记需求；是否分配、抢占或换题由当前模式的控制者决定。Manual 由用户决定，Auto 由 Main 查看容器资源板后决定。不要依据题目 difficulty 或预计使用时长要求优先名额；已有可立即使用的具体准备结果时传 ready=true，普通探索请求省略。")
 			if controller, ok := r.mainController(); ok {
 				if extra := strings.TrimSpace(controller.MemberInstructions(r, s)); extra != "" {
 					parts = append(parts, extra)

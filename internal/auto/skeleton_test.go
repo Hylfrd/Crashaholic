@@ -81,7 +81,7 @@ func TestCoordinatorRecordsVisibleSkeletonAndDifficultyBeforeAdmission(t *testin
 	}
 }
 
-func TestCoordinatorDrivesEnvironmentSchedulerEasyFirst(t *testing.T) {
+func TestCoordinatorRequestsMainContainerDecision(t *testing.T) {
 	cfg := eventStreamFixture(t)
 	mainStarted := make(chan string, 4)
 	r, p := openAutoRuntime(t, cfg, func(_ context.Context, _ agent.Config, turn agent.LocalTurn) (string, error) {
@@ -115,26 +115,18 @@ func TestCoordinatorDrivesEnvironmentSchedulerEasyFirst(t *testing.T) {
 	t.Cleanup(coordinator.Close)
 	coordinator.Start()
 
-	waitAuto(t, "environment lease allocated", func() bool {
-		var leases, starting int
+	waitAuto(t, "container board review", func() bool {
+		var leases, queued int
 		_ = p.DB.QueryRow("SELECT count(*) FROM environment_leases WHERE state='active'").Scan(&leases)
-		_ = p.DB.QueryRow("SELECT count(*) FROM challenge_environment WHERE state='starting'").Scan(&starting)
-		return leases == 1 && starting == 1
+		_ = p.DB.QueryRow("SELECT count(*) FROM challenge_environment WHERE state='queued'").Scan(&queued)
+		return leases == 0 && queued == 2
 	})
-	var selected string
-	if err := p.DB.QueryRow(`SELECT c.external_id FROM challenge_environment e JOIN challenges c ON c.id=e.challenge_id
- WHERE e.state='starting'`).Scan(&selected); err != nil {
-		t.Fatal(err)
-	}
-	if selected != "env-easy" {
-		t.Fatalf("environment scheduler started %q, want easy challenge first", selected)
-	}
 	select {
 	case message := <-mainStarted:
-		if !strings.Contains(message, "env-easy") || !strings.Contains(message, "环境调度租约") {
-			t.Fatalf("unexpected environment start turn: %s", message)
+		if !strings.Contains(message, "容器资源板更新") {
+			t.Fatalf("unexpected Main review turn: %s", message)
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("Main did not receive the environment start turn")
+		t.Fatal("Main did not receive the container board review")
 	}
 }

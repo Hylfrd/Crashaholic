@@ -44,7 +44,7 @@ func (r *Runtime) DefaultAttachmentMessage() string {
 
 func (r *Runtime) UserHelpEnabled() bool { return true }
 
-func (r *Runtime) RequestEnvironment(core *runtime.Engine, sessionID, reason, staticSummary, requiredAccess string) (map[string]any, error) {
+func (r *Runtime) RequestEnvironment(core *runtime.Engine, sessionID, reason, staticSummary, requiredAccess string, _ bool) (map[string]any, error) {
 	return core.RequestEnvironmentAsUser(sessionID, reason, staticSummary, requiredAccess)
 }
 

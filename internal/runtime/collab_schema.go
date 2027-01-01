@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS challenge_environment(
  required_access TEXT NOT NULL DEFAULT '',
  requested_by TEXT NOT NULL DEFAULT '',
  priority INTEGER NOT NULL DEFAULT 2,
+ ready INTEGER NOT NULL DEFAULT 0,
  lease_id TEXT NOT NULL DEFAULT '',
  lease_until_ms INTEGER NOT NULL DEFAULT 0,
  not_before_ms INTEGER NOT NULL DEFAULT 0,
@@ -53,6 +54,17 @@ CREATE TABLE IF NOT EXISTS environment_policy(
  lease_ms INTEGER NOT NULL DEFAULT 1200000,
  updated_ms INTEGER NOT NULL DEFAULT 0);
 INSERT OR IGNORE INTO environment_policy(id,max_environments,lease_ms,updated_ms) VALUES(1,1,1200000,0);
+
+CREATE TABLE IF NOT EXISTS environment_handoffs(
+ lease_id TEXT PRIMARY KEY,
+ challenge_id TEXT NOT NULL,
+ version INTEGER NOT NULL,
+ created_ms INTEGER NOT NULL);
+
+CREATE TABLE IF NOT EXISTS environment_review_state(
+ id INTEGER PRIMARY KEY CHECK(id=1),
+ signature TEXT NOT NULL DEFAULT '',
+ updated_ms INTEGER NOT NULL DEFAULT 0);
 
 CREATE TABLE IF NOT EXISTS challenge_meta(
  challenge_id TEXT PRIMARY KEY REFERENCES challenges(id),

@@ -12,20 +12,63 @@ import (
 )
 
 func (r *Runtime) MainTools(core *runtime.Engine, _ project.Session) []tool.CoreTool {
-	if core == nil || !core.HintAvailable() {
+	if core == nil {
 		return nil
 	}
-	return []tool.CoreTool{runtime.NewContextTool(
-		"redeem_hint",
-		"由 Runtime 兑换一道题的平台 Hint 并记录实际返回。仅在判断 Hint 能解除当前关键不确定性、且潜在扣分值得时调用；同一个未知结果不要自动重试。首次使用前若尚未绑定，先用 discover_contest 查看真实 schema，再调用 bind_hint_request；conversation_get 可查看 hints_used 和 hint_limit。",
-		[]runtime.ToolField{
-			runtime.TextField("challenge_id", "本地题目 ID 或平台题号。", false),
-			runtime.TextField("reason", "为什么此刻值得兑换 Hint。", false),
+	out := []tool.CoreTool{runtime.NewTool(
+		"container_board",
+		"读取自动项目的容器资源板：容量、活动/回收中的容器、待分配请求、Ready/Explore、平台槽位状态和未经验证的健康标记。只读，不改变分配。",
+		nil,
+		func(runtime.ToolArgs) (any, error) {
+			o, err := core.Options()
+			if err != nil {
+				return nil, err
+			}
+			return core.EnvironmentBoard(o.Server)
 		},
-		func(ctx context.Context, a runtime.ToolArgs) (any, error) {
-			return core.RedeemHint(ctx, a["challenge_id"], a["reason"])
+	), runtime.NewTool(
+		"container_allocate",
+		"执行 Main 的容器分配决定。把一个已排队题目分配为 starting；名额已满时可省略 replace_challenge_id 并等待，或指定一个 Explore 占用题，在旧容器清理完成后自动把名额交给新题。Runtime 不会替你选择题目。",
+		[]runtime.ToolField{
+			runtime.TextField("challenge_id", "要分配容器的本地题目 ID。", false),
+			runtime.TextField("replace_challenge_id", "可选：要释放并让出名额的当前占用题目 ID。", true),
+		},
+		func(a runtime.ToolArgs) (any, error) {
+			o, err := core.Options()
+			if err != nil {
+				return nil, err
+			}
+			return core.AllocateEnvironment(o.Server, a["challenge_id"], a["replace_challenge_id"])
+		},
+	), runtime.NewTool(
+		"container_release",
+		"释放 Main 指定的一个活动容器名额。Runtime 会进入 releasing、通知平台清理并保持原题排队；清理完成前不会把名额重复分给别题。",
+		[]runtime.ToolField{
+			runtime.TextField("challenge_id", "要释放容器的本地题目 ID。", false),
+			runtime.TextField("reason", "可选：释放原因。", true),
+		},
+		func(a runtime.ToolArgs) (any, error) {
+			o, err := core.Options()
+			if err != nil {
+				return nil, err
+			}
+			return core.ReleaseEnvironment(o.Server, a["challenge_id"], a["reason"])
 		},
 	)}
+	if core.HintAvailable() {
+		out = append(out, runtime.NewContextTool(
+			"redeem_hint",
+			"由 Runtime 兑换一道题的平台 Hint 并记录实际返回。仅在判断 Hint 能解除当前关键不确定性、且潜在扣分值得时调用；同一个未知结果不要自动重试。首次使用前若尚未绑定，先用 discover_contest 查看真实 schema，再调用 bind_hint_request；conversation_get 可查看 hints_used 和 hint_limit。",
+			[]runtime.ToolField{
+				runtime.TextField("challenge_id", "本地题目 ID 或平台题号。", false),
+				runtime.TextField("reason", "为什么此刻值得兑换 Hint。", false),
+			},
+			func(ctx context.Context, a runtime.ToolArgs) (any, error) {
+				return core.RedeemHint(ctx, a["challenge_id"], a["reason"])
+			},
+		))
+	}
+	return out
 }
 
 func (r *Runtime) RoleTools(*runtime.Engine, project.Session) []tool.CoreTool {

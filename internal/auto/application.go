@@ -20,11 +20,22 @@ const autoMainInstructions = `自动项目：赛程按项目设置的时间窗�
 多 Flag：同一道题可以有多枚 Flag。提交统一走 Runtime 的 submit_flag；成功回执中的 flag_count、correct_flag_count、is_completed、分数和 matched_flag_index 会由 Runtime 自动更新。若还可以调用只读平台方法查询整题进度，Runtime 也会读取其中的进度字段；不要自建进度表。单枚 Flag 通过只表示进度，不能停止 Command、释放环境或开始写题解；只有平台明确 is_completed=true，或进度达到当前完成条件，才按整题完成处理。不要重复提交已通过或 duplicate 的候选。
 Hint：平台 Hint 只能通过 Runtime 的 redeem_hint 兑换。首次使用时若尚未绑定，先按真实工具 description 和 schema 调用 bind_hint_request，绑定后原平台方法会被 Runtime 隐藏。由你根据剩余时间、题目分值、难度、已解 Flag、已有证据和 conversation_get 返回的 hints_used/hint_limit 自主决定是否兑换，不需要向用户确认；只有 Hint 能解决当前最关键的不确定性且预期收益值得潜在扣分时才调用。Runtime 在调用前检查次数，调用成功后保存实际返回；不要直接调用原平台 Hint 方法，也不要另写一条 Hint 记录。redeem_hint 返回 LIMIT_REACHED 或 UNKNOWN 时不要自动重试。`
 
+const autoContainerInstructions = `
+
+自动容器分配（以本节为准，覆盖上文“由宿主调度器分配”的旧描述）：
+- 容器名额由你决定，Go 调度器不会替你从小到大或按难度选题。
+- 收到容器请求或资源板更新后先调用 container_board，查看容量、占用、等待队列、ready 标记和槽位状态。
+- Ready 表示已有可以立即使用的具体准备结果，优先于普通 Explore；不要预测题目难度或剩余时长。
+- 用 container_allocate 明确指定 challenge_id。名额已满且确有更高优先级需求时，可把较低优先级占用题填进 replace_challenge_id；Runtime 会先释放旧容器，清理完成后再执行这次移交。不要同时启动两个容器冒充抢占。
+- 用 container_release 主动让出名额。释放后只有收到[环境调度租约 ...]时才为其中唯一 external_id 启动平台环境。
+- container_board 的 health=unverified 表示本地槽位状态不等于服务健康；不要把未拿到 Flag 或普通尝试失败当作容器损坏。
+- 同类请求默认先来后到。只有明确价值、紧迫度或恢复代价差异时才调整顺序，不计算预计使用时长。`
+
 // Mode is the immutable application identity for automatic projects.
 func (r *Runtime) Mode() string { return "auto" }
 
 func (r *Runtime) MainInstructions(core *runtime.Engine, s project.Session) string {
-	return autoMainInstructions
+	return autoMainInstructions + autoContainerInstructions
 }
 
 func (r *Runtime) MemberInstructions(*runtime.Engine, project.Session) string {

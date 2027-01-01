@@ -24,6 +24,7 @@ type EnvironmentState struct {
 	Required      string `json:"required_access,omitempty"`
 	RequestedBy   string `json:"requested_by,omitempty"`
 	Priority      int    `json:"priority,omitempty"`
+	Ready         bool   `json:"ready,omitempty"`
 	LeaseID       string `json:"lease_id,omitempty"`
 	LeaseUntilMS  int64  `json:"lease_until_ms,omitempty"`
 	UpdatedMS     int64  `json:"updated_ms,omitempty"`
@@ -32,9 +33,9 @@ type EnvironmentState struct {
 func (r *Engine) readEnvironment(challengeID string, version int) (EnvironmentState, error) {
 	var e EnvironmentState
 	var expected int
-	err := r.P.DB.QueryRow(`SELECT challenge_id,version,expected,state,reason,detail,static_summary,required_access,requested_by,priority,lease_id,lease_until_ms,updated_ms
+	err := r.P.DB.QueryRow(`SELECT challenge_id,version,expected,state,reason,detail,static_summary,required_access,requested_by,priority,ready,lease_id,lease_until_ms,updated_ms
  FROM challenge_environment WHERE challenge_id=? AND version=?`, challengeID, version).
-		Scan(&e.ChallengeID, &e.Version, &expected, &e.State, &e.Reason, &e.Detail, &e.StaticSummary, &e.Required, &e.RequestedBy, &e.Priority, &e.LeaseID, &e.LeaseUntilMS, &e.UpdatedMS)
+		Scan(&e.ChallengeID, &e.Version, &expected, &e.State, &e.Reason, &e.Detail, &e.StaticSummary, &e.Required, &e.RequestedBy, &e.Priority, &e.Ready, &e.LeaseID, &e.LeaseUntilMS, &e.UpdatedMS)
 	e.Expected = expected != 0
 	return e, err
 }
@@ -61,9 +62,18 @@ func environmentPriority(difficulty string) int {
 
 func (r *Engine) requestEnvironmentTool(s project.Session) tool.CoreTool {
 	return spec("request_environment",
-		"确认本题静态分析完成且必须使用容器/远端靶机时调用。手动项目会请求用户提供连接信息或授权（先完成静态分析，不要擅自找容器）；自动项目进入宿主环境队列，由调度器按难度分配名额，等待期间不要反复重试。reason 填为什么必须用环境；static_summary 简述已完成静态工作；required_access 填需要什么地址/端口/镜像/权限。",
-		fields("reason", "static_summary", "required_access"), func(a args) (any, error) {
-			return r.RequestEnvironment(s.ID, a["reason"], a["static_summary"], a["required_access"])
+		"需要容器继续工作时调用。手动项目会请求用户提供连接信息或授权；自动项目进入 Main 资源板等待分配。只有已有可立即使用的具体准备结果时才传 ready=true；普通探索请求省略。其余说明均为可选的简短补充，不要为了填表等待。",
+		[]field{
+			{name: "reason", optional: true, description: "可选：为什么现在需要环境。"},
+			{name: "static_summary", optional: true, description: "可选：已完成的关键静态工作。"},
+			{name: "required_access", optional: true, description: "可选：需要的访问或资源能力。"},
+			func() field {
+				f := choice("ready", "true", "false")
+				f.optional = true
+				return f
+			}(),
+		}, func(a args) (any, error) {
+			return r.RequestEnvironmentReady(s.ID, a["reason"], a["static_summary"], a["required_access"], a["ready"] == "true")
 		})
 }
 
@@ -80,21 +90,25 @@ func limitText(s string, max int) string {
 }
 
 func (r *Engine) RequestEnvironment(sessionID, reason, staticSummary, requiredAccess string) (map[string]any, error) {
+	return r.RequestEnvironmentReady(sessionID, reason, staticSummary, requiredAccess, false)
+}
+
+func (r *Engine) RequestEnvironmentReady(sessionID, reason, staticSummary, requiredAccess string, ready bool) (map[string]any, error) {
 	if controller, ok := r.app.(EnvironmentController); ok {
-		return controller.RequestEnvironment(r, sessionID, reason, staticSummary, requiredAccess)
+		return controller.RequestEnvironment(r, sessionID, reason, staticSummary, requiredAccess, ready)
 	}
-	return r.requestEnvironment(sessionID, reason, staticSummary, requiredAccess, r.P.Info.Mode == "auto")
+	return r.requestEnvironment(sessionID, reason, staticSummary, requiredAccess, r.P.Info.Mode == "auto", ready)
 }
 
 func (r *Engine) RequestEnvironmentAsUser(sessionID, reason, staticSummary, requiredAccess string) (map[string]any, error) {
-	return r.requestEnvironment(sessionID, reason, staticSummary, requiredAccess, false)
+	return r.requestEnvironment(sessionID, reason, staticSummary, requiredAccess, false, false)
 }
 
-func (r *Engine) RequestEnvironmentAsAutomatic(sessionID, reason, staticSummary, requiredAccess string) (map[string]any, error) {
-	return r.requestEnvironment(sessionID, reason, staticSummary, requiredAccess, true)
+func (r *Engine) RequestEnvironmentAsAutomatic(sessionID, reason, staticSummary, requiredAccess string, ready bool) (map[string]any, error) {
+	return r.requestEnvironment(sessionID, reason, staticSummary, requiredAccess, true, ready)
 }
 
-func (r *Engine) requestEnvironment(sessionID, reason, staticSummary, requiredAccess string, automatic bool) (map[string]any, error) {
+func (r *Engine) requestEnvironment(sessionID, reason, staticSummary, requiredAccess string, automatic, ready bool) (map[string]any, error) {
 	s, err := r.P.Session(sessionID)
 	if err != nil {
 		return nil, err
@@ -140,9 +154,20 @@ func (r *Engine) requestEnvironment(sessionID, reason, staticSummary, requiredAc
 				return nil, e
 			}
 		}
+		if automatic && ready && !existing.Ready &&
+			(existing.State == "queued" || existing.State == "starting" || existing.State == "ready") {
+			if _, e := r.P.DB.Exec(`UPDATE challenge_environment SET ready=1,updated_ms=? WHERE challenge_id=? AND version=? AND state IN ('queued','starting','ready')`,
+				time.Now().UnixMilli(), c.ID, c.Version); e != nil {
+				return nil, e
+			}
+		}
 		return map[string]any{"challenge_id": c.ID, "version": c.Version, "status": existing.State, "duplicate": true}, nil
 	}
 	now := time.Now().UnixMilli()
+	readyInt := 0
+	if ready {
+		readyInt = 1
+	}
 	if !automatic {
 		if _, err = r.P.DB.Exec(`INSERT INTO challenge_environment
  (challenge_id,version,expected,state,reason,detail,static_summary,required_access,requested_by,priority,updated_ms)
@@ -165,12 +190,12 @@ func (r *Engine) requestEnvironment(sessionID, reason, staticSummary, requiredAc
 	}
 	priority := environmentPriority(r.difficultyFor(c.ID))
 	if _, err = r.P.DB.Exec(`INSERT INTO challenge_environment
- (challenge_id,version,expected,state,reason,detail,static_summary,required_access,requested_by,priority,updated_ms)
- VALUES(?,?,1,'queued',?,?,?,?,?,?,?)
+ (challenge_id,version,expected,state,reason,detail,static_summary,required_access,requested_by,priority,ready,updated_ms)
+ VALUES(?,?,1,'queued',?,?,?,?,?,?,?,?)
  ON CONFLICT(challenge_id,version) DO UPDATE SET expected=1,state='queued',reason=excluded.reason,detail=excluded.detail,
   static_summary=excluded.static_summary,required_access=excluded.required_access,requested_by=excluded.requested_by,
-  priority=excluded.priority,lease_id='',lease_until_ms=0,not_before_ms=0,updated_ms=excluded.updated_ms`,
-		c.ID, c.Version, reason, requiredAccess, staticSummary, requiredAccess, s.ID, priority, now); err != nil {
+  priority=excluded.priority,ready=max(challenge_environment.ready,excluded.ready),lease_id='',lease_until_ms=0,not_before_ms=0,updated_ms=excluded.updated_ms`,
+		c.ID, c.Version, reason, requiredAccess, staticSummary, requiredAccess, s.ID, priority, readyInt, now); err != nil {
 		return nil, err
 	}
 	if err = r.P.Emit("challenge_environment_queued", c.ID, s.ID, reason); err != nil {

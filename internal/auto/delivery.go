@@ -45,8 +45,8 @@ func (r *Runtime) DefaultAttachmentMessage() string { return "" }
 
 func (r *Runtime) UserHelpEnabled() bool { return false }
 
-func (r *Runtime) RequestEnvironment(core *runtime.Engine, sessionID, reason, staticSummary, requiredAccess string) (map[string]any, error) {
-	return core.RequestEnvironmentAsAutomatic(sessionID, reason, staticSummary, requiredAccess)
+func (r *Runtime) RequestEnvironment(core *runtime.Engine, sessionID, reason, staticSummary, requiredAccess string, ready bool) (map[string]any, error) {
+	return core.RequestEnvironmentAsAutomatic(sessionID, reason, staticSummary, requiredAccess, ready)
 }
 
 func (r *Runtime) ValidateContestImport(_ *runtime.Engine, o runtime.Options, servers map[string]json.RawMessage) error {

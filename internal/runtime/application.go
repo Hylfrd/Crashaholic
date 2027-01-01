@@ -72,7 +72,7 @@ type ConfirmationController interface {
 }
 
 type EnvironmentController interface {
-	RequestEnvironment(*Engine, string, string, string, string) (map[string]any, error)
+	RequestEnvironment(*Engine, string, string, string, string, bool) (map[string]any, error)
 }
 
 type AccessController interface {

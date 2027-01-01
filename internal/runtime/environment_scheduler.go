@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"strings"
 	"time"
-
-	"github.com/google/uuid"
 )
 
 type envLease struct {
@@ -20,10 +18,8 @@ type envLease struct {
 }
 
 // ProcessEnvironments is called by the automatic-project coordinator after
-// ordinary admission. It owns only challenge environment capacity: one lease
-// per allocated platform environment, easy-first queue ordering, TTL expiry,
-// and a two-step release so a freed slot is not reused before Main has had a
-// chance to stop the old platform environment.
+// ordinary admission. It enforces leases, TTL expiry, and two-step release;
+// allocation choices belong to Main through container_board/allocate/release.
 func (r *Engine) ProcessEnvironments(snapshot AutoWorkSnapshot) error {
 	if snapshot.Mode != "auto" || snapshot.Server == "" {
 		return nil
@@ -32,16 +28,6 @@ func (r *Engine) ProcessEnvironments(snapshot AutoWorkSnapshot) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	now := time.Now().UnixMilli()
-	var maxEnv, leaseMS int64
-	if err := r.P.DB.QueryRow(`SELECT max_environments,lease_ms FROM environment_policy WHERE id=1`).Scan(&maxEnv, &leaseMS); err != nil {
-		return err
-	}
-	if maxEnv < 1 {
-		maxEnv = 1
-	}
-	if leaseMS <= 0 {
-		leaseMS = 1200000
-	}
 	activeSet := map[string]bool{}
 	for _, id := range snapshot.ActiveChallengeIDs {
 		activeSet[id] = true
@@ -65,6 +51,7 @@ func (r *Engine) ProcessEnvironments(snapshot AutoWorkSnapshot) error {
 	}
 
 	// First advance releasing leases whose cleanup turn has finished.
+	var releasedNow []envLease
 	for _, l := range leases {
 		if l.State != "releasing" {
 			continue
@@ -78,6 +65,31 @@ func (r *Engine) ProcessEnvironments(snapshot AutoWorkSnapshot) error {
 		if errors.Is(err, sql.ErrNoRows) || status != "queued" && status != "running" {
 			if _, err = r.P.DB.Exec(`UPDATE environment_leases SET state='released',released_ms=? WHERE id=? AND state='releasing'`, now, l.ID); err != nil {
 				return err
+			}
+			releasedNow = append(releasedNow, l)
+		}
+	}
+	// A Main-approved handoff is executed only after the old platform cleanup
+	// finished. The decision stays durable in environment_handoffs.
+	for _, l := range releasedNow {
+		var challengeID string
+		var version int
+		err := r.P.DB.QueryRow(`SELECT challenge_id,version FROM environment_handoffs WHERE lease_id=?`, l.ID).Scan(&challengeID, &version)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if _, err = r.P.DB.Exec(`DELETE FROM environment_handoffs WHERE lease_id=?`, l.ID); err != nil {
+			return err
+		}
+		if canAllocate && snapshot.Server != "" {
+			if _, _, grantErr := r.grantEnvironmentLocked(snapshot.Server, challengeID, now); grantErr != nil {
+				// The request stays queued and the normal resource-board review
+				// gives Main the new facts instead of silently choosing another.
+				_, _ = r.P.DB.Exec(`UPDATE challenge_environment SET updated_ms=? WHERE challenge_id=? AND version=? AND state='queued'`, now, challengeID, version)
+				continue
 			}
 		}
 	}
@@ -128,76 +140,7 @@ func (r *Engine) ProcessEnvironments(snapshot AutoWorkSnapshot) error {
 		}
 	}
 
-	var occupied int
-	if err = r.P.DB.QueryRow(`SELECT count(*) FROM environment_leases WHERE state IN ('active','releasing')`).Scan(&occupied); err != nil {
-		return err
-	}
-	capacity := int(maxEnv) - occupied
-	if capacity <= 0 || !canAllocate {
-		return nil
-	}
-	type queuedEnv struct {
-		ChallengeID, ExternalID, Name string
-		Version, Priority             int
-		Reason, Static, Required      string
-	}
-	qrows, err := r.P.DB.Query(`SELECT e.challenge_id,c.external_id,c.name,e.version,e.priority,e.reason,e.static_summary,e.required_access
- FROM challenge_environment e JOIN challenges c ON c.id=e.challenge_id AND c.version=e.version
- WHERE e.state='queued' AND e.not_before_ms<=? AND c.source=? AND c.external_id<>''
- ORDER BY e.priority ASC,e.updated_ms ASC,e.rowid ASC LIMIT ?`, now, snapshot.Server, capacity+8)
-	if err != nil {
-		return err
-	}
-	var queued []queuedEnv
-	for qrows.Next() {
-		var q queuedEnv
-		if err = qrows.Scan(&q.ChallengeID, &q.ExternalID, &q.Name, &q.Version, &q.Priority, &q.Reason, &q.Static, &q.Required); err != nil {
-			qrows.Close()
-			return err
-		}
-		queued = append(queued, q)
-	}
-	if err = errors.Join(qrows.Err(), qrows.Close()); err != nil {
-		return err
-	}
-	for _, q := range queued {
-		if capacity <= 0 {
-			break
-		}
-		if !activeSet[q.ChallengeID] {
-			continue
-		}
-		leaseID := uuid.NewString()
-		// A start turn gets a bounded deadline; markEnvironmentReady extends
-		// the same lease to the normal ready TTL once the environment lands.
-		startDeadline := now + 5*60*1000
-		if leaseMS < 5*60*1000 {
-			startDeadline = now + leaseMS
-		}
-		if _, err = r.P.DB.Exec(`INSERT INTO environment_leases(id,challenge_id,version,lease_until_ms,created_ms,state)
- VALUES(?,?,?,?,?,'active')`, leaseID, q.ChallengeID, q.Version, startDeadline, now); err != nil {
-			return err
-		}
-		if _, err = r.P.DB.Exec(`UPDATE challenge_environment SET state='starting',lease_id=?,lease_until_ms=?,updated_ms=?
- WHERE challenge_id=? AND version=? AND state='queued'`, leaseID, startDeadline, now, q.ChallengeID, q.Version); err != nil {
-			return err
-		}
-		if err = r.P.Emit("challenge_environment_starting", q.ChallengeID, "", leaseID); err != nil {
-			return err
-		}
-		msg := fmt.Sprintf("[环境调度租约 %s]\n调度器已把环境名额分配给题目 %s（external_id=%s，本地编号 %s，v%d，难度优先级 %d）。\n请求原因：%s\n需要访问：%s\n请使用本轮真实可用的平台 MCP 工具，只为这道题启动/获取容器环境；读取实际返回，成功后按同一 external_id 用 challenge_from_observation 登记 environment（真实返回，不要转述），Engine 只更新 primary 环境槽位，不改变材料版本。\n若平台明确显示配额仍满或环境暂时无法启动，调用 environment_start_failed(external_id=%q, reason=\"真实原因\")。不要自行换题、不要为其他题启动环境、不要重复启动同一租约。",
-			leaseID, q.Name, q.ExternalID, q.ChallengeID, q.Version, q.Priority,
-			valueOrNone(q.Reason), valueOrNone(q.Required), q.ExternalID)
-		main, serr := r.P.Session(r.P.Info.MainID)
-		if serr != nil {
-			return serr
-		}
-		if _, err = r.enqueuePriority(main, msg, "auto:env:"+leaseID, 60); err != nil {
-			return err
-		}
-		capacity--
-	}
-	return nil
+	return r.notifyEnvironmentDecision(snapshot.Server, canAllocate)
 }
 
 type projectChallenge struct {
