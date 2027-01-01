@@ -56,6 +56,14 @@ func (r *Runtime) MainTools(core *runtime.Engine, _ project.Session) []tool.Core
 		},
 	)}
 	if core.HintAvailable() {
+		out = append(out, runtime.NewTool(
+			"hint_board",
+			"只读查看付费 Hint 的机会成本事实：本题分数与 Flag 进度、Hint 成本类型/数值/作用范围、已用次数、剩余比赛时间、环境状态、容器容量、其他可处理题目和项目分数汇总。它不替 Main 决定是否兑换，也不预测解题时长。",
+			[]runtime.ToolField{runtime.TextField("challenge_id", "本地题目 ID 或平台题号。", false)},
+			func(a runtime.ToolArgs) (any, error) {
+				return core.HintBoard(a["challenge_id"])
+			},
+		))
 		out = append(out, runtime.NewContextTool(
 			"redeem_hint",
 			"由 Runtime 兑换一道题的平台 Hint 并记录实际返回。仅在判断 Hint 能解除当前关键不确定性、且潜在扣分值得时调用；同一个未知结果不要自动重试。首次使用前若尚未绑定，先用 discover_contest 查看真实 schema，再调用 bind_hint_request；conversation_get 可查看 hints_used 和 hint_limit。",

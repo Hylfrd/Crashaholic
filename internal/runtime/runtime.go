@@ -163,7 +163,9 @@ CREATE TABLE IF NOT EXISTS submission_bindings(
  rejected_values TEXT NOT NULL DEFAULT '[]',updated_ms INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS hint_bindings(
  server TEXT PRIMARY KEY,method TEXT NOT NULL,challenge_path TEXT NOT NULL,
- constants TEXT NOT NULL DEFAULT '{}',updated_ms INTEGER NOT NULL);
+ constants TEXT NOT NULL DEFAULT '{}',cost_type TEXT NOT NULL DEFAULT 'unknown',
+ cost_value INTEGER NOT NULL DEFAULT 0,cost_scope TEXT NOT NULL DEFAULT '',
+ cost_note TEXT NOT NULL DEFAULT '',updated_ms INTEGER NOT NULL);
 ` + activitySchema + materialSchema
 
 func Open(parent context.Context, p *project.Project, c settings.Config, run Runner) (*Engine, error) {
@@ -206,6 +208,13 @@ func openRuntime(parent context.Context, p *project.Project, c settings.Config, 
 	}
 	if err := dbschema.EnsureColumns(p.DB, "challenge_environment",
 		dbschema.Column{Name: "ready", Definition: "INTEGER NOT NULL DEFAULT 0"}); err != nil {
+		return nil, err
+	}
+	if err := dbschema.EnsureColumns(p.DB, "hint_bindings",
+		dbschema.Column{Name: "cost_type", Definition: "TEXT NOT NULL DEFAULT 'unknown'"},
+		dbschema.Column{Name: "cost_value", Definition: "INTEGER NOT NULL DEFAULT 0"},
+		dbschema.Column{Name: "cost_scope", Definition: "TEXT NOT NULL DEFAULT ''"},
+		dbschema.Column{Name: "cost_note", Definition: "TEXT NOT NULL DEFAULT ''"}); err != nil {
 		return nil, err
 	}
 	if err := initTokenUsage(p.DB); err != nil {

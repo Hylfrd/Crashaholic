@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Hylfrd/Crashaholic/internal/dbschema"
 	"github.com/google/uuid"
 )
 
@@ -27,6 +28,7 @@ CREATE TABLE IF NOT EXISTS hint_redemptions(
  version INTEGER NOT NULL,
  reason TEXT NOT NULL,
  result TEXT NOT NULL,
+ decision_json TEXT NOT NULL DEFAULT '',
  created_ms INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS hint_redemptions_challenge
@@ -59,6 +61,7 @@ type HintRecord struct {
 	Version     int    `json:"version"`
 	Reason      string `json:"reason"`
 	Result      string `json:"result"`
+	Decision    string `json:"decision,omitempty"`
 	CreatedMS   int64  `json:"created_ms"`
 }
 
@@ -66,6 +69,10 @@ func (p *Project) ensureFlagProgress() error {
 	p.progressOnce.Do(func() {
 		if _, err := p.DB.Exec(flagProgressSchema); err != nil {
 			p.progressErr = err
+			return
+		}
+		if p.progressErr = dbschema.EnsureColumns(p.DB, "hint_redemptions",
+			dbschema.Column{Name: "decision_json", Definition: "TEXT NOT NULL DEFAULT ''"}); p.progressErr != nil {
 			return
 		}
 		// The previous automatic-only ledger used auto_* names. Copy it once
@@ -209,6 +216,10 @@ func (p *Project) HintStatus(challengeID string, version int) (limit, used int, 
 }
 
 func (p *Project) RecordHint(challengeID string, version int, reason, result string) (HintRecord, error) {
+	return p.RecordHintDecision(challengeID, version, reason, result, "")
+}
+
+func (p *Project) RecordHintDecision(challengeID string, version int, reason, result, decision string) (HintRecord, error) {
 	if err := p.ensureFlagProgress(); err != nil {
 		return HintRecord{}, err
 	}
@@ -224,9 +235,9 @@ func (p *Project) RecordHint(challengeID string, version int, reason, result str
 		return HintRecord{}, errors.New("hint limit reached")
 	}
 	record := HintRecord{ID: uuid.NewString(), ChallengeID: challengeID, Version: version,
-		Reason: reason, Result: result, CreatedMS: time.Now().UnixMilli()}
-	_, err = p.DB.Exec(`INSERT INTO hint_redemptions(id,challenge_id,version,reason,result,created_ms)
- VALUES(?,?,?,?,?,?)`, record.ID, record.ChallengeID, record.Version, record.Reason, record.Result, record.CreatedMS)
+		Reason: reason, Result: result, Decision: strings.TrimSpace(decision), CreatedMS: time.Now().UnixMilli()}
+	_, err = p.DB.Exec(`INSERT INTO hint_redemptions(id,challenge_id,version,reason,result,decision_json,created_ms)
+ VALUES(?,?,?,?,?,?,?)`, record.ID, record.ChallengeID, record.Version, record.Reason, record.Result, record.Decision, record.CreatedMS)
 	if err == nil {
 		_ = emit(p.DB, "hint_redeemed", challengeID, "", record.ID)
 	}
@@ -237,7 +248,7 @@ func (p *Project) HintRecords(challengeID string, version int) ([]HintRecord, er
 	if err := p.ensureFlagProgress(); err != nil {
 		return nil, err
 	}
-	rows, err := p.DB.Query(`SELECT id,challenge_id,version,reason,result,created_ms
+	rows, err := p.DB.Query(`SELECT id,challenge_id,version,reason,result,decision_json,created_ms
  FROM hint_redemptions WHERE challenge_id=? AND version=? ORDER BY created_ms,id`, challengeID, version)
 	if err != nil {
 		return nil, err
@@ -246,7 +257,7 @@ func (p *Project) HintRecords(challengeID string, version int) ([]HintRecord, er
 	out := []HintRecord{}
 	for rows.Next() {
 		var record HintRecord
-		if err = rows.Scan(&record.ID, &record.ChallengeID, &record.Version, &record.Reason, &record.Result, &record.CreatedMS); err != nil {
+		if err = rows.Scan(&record.ID, &record.ChallengeID, &record.Version, &record.Reason, &record.Result, &record.Decision, &record.CreatedMS); err != nil {
 			return nil, err
 		}
 		out = append(out, record)

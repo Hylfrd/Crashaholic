@@ -31,11 +31,21 @@ const autoContainerInstructions = `
 - container_board 的 health=unverified 表示本地槽位状态不等于服务健康；不要把未拿到 Flag 或普通尝试失败当作容器损坏。
 - 同类请求默认先来后到。只有明确价值、紧迫度或恢复代价差异时才调整顺序，不计算预计使用时长。`
 
+const autoHintOpportunityInstructions = `
+
+付费 Hint 的机会成本（由 Main 判断）：
+- 只有工作经过实际探索仍无新增可验证进展、当前所需环境合适可用、剩余时间足够采取行动时才考虑付费 Hint。
+- 决定前必须调用 hint_board，比较本题分数与 Hint 扣分、项目分数位置、剩余时间、容器名额及等待队列、其他可处理题目和最近 Hint 决策。需要排名或目标线时，先调用平台只读记分板/排行工具；本地汇总不能冒充权威排名。
+- 不要把“题分低/高”或“总分低/高”单独当规则：低分题看是否能解锁后续价值；高分题看高收益是否值得高扣分；落后时看破局价值，领先时看这次得分是否真的改变排名或资格。
+- 不预测精确解题时长。继续探索的成本是这段时间、容器名额和原本可转去处理其他题的机会；买 Hint 的成本是明确扣分的分数和可能浪费的一次 Hint 额度。
+- redeem_hint 的 reason 必须用一两句说明：为什么已卡住、Hint 将解除哪个关键未知、为此放弃的机会是什么，以及为什么现在兑换仍更值得。
+- hint_cost.known=false 时先重新绑定真实成本；不要盲买。结果 UNKNOWN 时不要重试。`
+
 // Mode is the immutable application identity for automatic projects.
 func (r *Runtime) Mode() string { return "auto" }
 
 func (r *Runtime) MainInstructions(core *runtime.Engine, s project.Session) string {
-	return autoMainInstructions + autoContainerInstructions
+	return autoMainInstructions + autoContainerInstructions + autoHintOpportunityInstructions
 }
 
 func (r *Runtime) MemberInstructions(*runtime.Engine, project.Session) string {

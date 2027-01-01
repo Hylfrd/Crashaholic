@@ -198,7 +198,20 @@ func TestRedeemHintUsesRuntimeBindingAndEnforcesLimit(t *testing.T) {
 	if err = p.SetHintLimit(challenge.ID, challenge.Version, 1); err != nil {
 		t.Fatal(err)
 	}
-	got, err := runtime.RedeemHint(context.Background(), challenge.ID, "resolve the remaining encoding ambiguity")
+	got, err := runtime.RedeemHint(context.Background(), challenge.ID, "cost is not yet known")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.(map[string]any)["status"] != "COST_UNKNOWN" || hintCalls.Load() != 0 {
+		t.Fatalf("unknown cost unexpectedly redeemed: %+v calls=%d", got, hintCalls.Load())
+	}
+	if _, err = runtime.bindHint("fixture", discovery, args{
+		"method": "get_hint", "challenge_path": "/challenge_id",
+		"cost_type": "none", "cost_value": "0", "cost_scope": "none",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, err = runtime.RedeemHint(context.Background(), challenge.ID, "resolve the remaining encoding ambiguity")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -212,6 +225,14 @@ func TestRedeemHintUsesRuntimeBindingAndEnforcesLimit(t *testing.T) {
 	limit, used, err := p.HintStatus(challenge.ID, challenge.Version)
 	if err != nil || limit != 1 || used != 1 {
 		t.Fatalf("hint status=%d/%d err=%v", used, limit, err)
+	}
+	records, err := p.HintRecords(challenge.ID, challenge.Version)
+	if err != nil || len(records) != 1 || !strings.Contains(records[0].Decision, "hint_cost") || !strings.Contains(records[0].Decision, "alternatives") {
+		t.Fatalf("decision snapshot missing: records=%+v err=%v", records, err)
+	}
+	board, err := runtime.HintBoard(challenge.ID)
+	if err != nil || board["hint_cost"] == nil || board["alternatives"] == nil {
+		t.Fatalf("hint board=%+v err=%v", board, err)
 	}
 	got, err = runtime.RedeemHint(context.Background(), challenge.ID, "second call must not spend again")
 	if err != nil {
