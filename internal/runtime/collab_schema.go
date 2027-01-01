@@ -50,10 +50,10 @@ CREATE INDEX IF NOT EXISTS environment_leases_active ON environment_leases(state
 
 CREATE TABLE IF NOT EXISTS environment_policy(
  id INTEGER PRIMARY KEY CHECK(id=1),
- max_environments INTEGER NOT NULL DEFAULT 1,
- lease_ms INTEGER NOT NULL DEFAULT 1200000,
+ max_environments INTEGER NOT NULL DEFAULT 0,
+ lease_ms INTEGER NOT NULL DEFAULT 0,
  updated_ms INTEGER NOT NULL DEFAULT 0);
-INSERT OR IGNORE INTO environment_policy(id,max_environments,lease_ms,updated_ms) VALUES(1,1,1200000,0);
+INSERT OR IGNORE INTO environment_policy(id,max_environments,lease_ms,updated_ms) VALUES(1,0,0,0);
 
 CREATE TABLE IF NOT EXISTS environment_handoffs(
  lease_id TEXT PRIMARY KEY,

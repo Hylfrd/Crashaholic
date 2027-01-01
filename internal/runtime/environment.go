@@ -298,9 +298,11 @@ func (r *Engine) markEnvironmentReady(c project.Challenge, in project.Input, lea
 	}
 	until := int64(0)
 	if leaseID != "" {
-		var leaseMS int64 = 1200000
+		var leaseMS int64
 		_ = r.P.DB.QueryRow(`SELECT lease_ms FROM environment_policy WHERE id=1`).Scan(&leaseMS)
-		until = now + leaseMS
+		if leaseMS > 0 {
+			until = now + leaseMS
+		}
 		_, _ = r.P.DB.Exec(`UPDATE environment_leases SET lease_until_ms=?,version=? WHERE id=? AND state='active'`, until, c.Version, leaseID)
 	}
 	if _, err = r.P.DB.Exec(`INSERT INTO challenge_environment

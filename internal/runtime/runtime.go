@@ -217,6 +217,13 @@ func openRuntime(parent context.Context, p *project.Project, c settings.Config, 
 		dbschema.Column{Name: "cost_note", Definition: "TEXT NOT NULL DEFAULT ''"}); err != nil {
 		return nil, err
 	}
+	// Older projects received an unconfigured implicit single-slot policy.
+	// Rows never explicitly updated keep updated_ms=0 so they can be reset once
+	// to the generic "unconfigured" state instead of baking in a mode default.
+	if _, err := p.DB.Exec(`UPDATE environment_policy
+ SET max_environments=0,lease_ms=0 WHERE id=1 AND updated_ms=0 AND max_environments=1 AND lease_ms=1200000`); err != nil {
+		return nil, err
+	}
 	if err := initTokenUsage(p.DB); err != nil {
 		return nil, err
 	}

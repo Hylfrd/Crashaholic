@@ -167,17 +167,6 @@ func (r *Engine) enqueueEnvironmentRelease(server string, l envLease, name, exte
 	return err
 }
 
-// ensureEnvironmentPolicy exists so tests or future settings can adjust the
-// scheduler capacity without changing the default automatic policy table.
-func (r *Engine) setEnvironmentPolicy(maxEnvironments, leaseMS int64) error {
-	if maxEnvironments < 1 || leaseMS < 1 {
-		return errors.New("environment policy requires positive limits")
-	}
-	_, err := r.P.DB.Exec(`UPDATE environment_policy SET max_environments=?,lease_ms=?,updated_ms=? WHERE id=1`,
-		maxEnvironments, leaseMS, time.Now().UnixMilli())
-	return err
-}
-
 func envDetail(state string) string {
 	return strings.TrimSpace(state)
 }

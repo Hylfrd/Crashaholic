@@ -170,13 +170,28 @@ func (r *Engine) environmentPolicy() (int64, int64, error) {
 	if err := r.P.DB.QueryRow(`SELECT max_environments,lease_ms FROM environment_policy WHERE id=1`).Scan(&maxEnv, &leaseMS); err != nil {
 		return 0, 0, err
 	}
-	if maxEnv < 1 {
-		maxEnv = 1
-	}
-	if leaseMS <= 0 {
-		leaseMS = 1200000
-	}
 	return maxEnv, leaseMS, nil
+}
+
+// EnvironmentPolicy returns the explicit automatic-project container policy.
+// Zero capacity means Main has not configured capacity yet; zero lease means
+// no time-based expiry (Main/runtime release still applies).
+func (r *Engine) EnvironmentPolicy() (maxEnvironments, leaseMS int64, err error) {
+	return r.environmentPolicy()
+}
+
+func (r *Engine) ConfigureEnvironmentPolicy(maxEnvironments, leaseMS int64) error {
+	if maxEnvironments < 0 || leaseMS < 0 {
+		return errors.New("容器容量和租约时间不能为负数")
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	_, err := r.P.DB.Exec(`UPDATE environment_policy SET max_environments=?,lease_ms=?,updated_ms=? WHERE id=1`,
+		maxEnvironments, leaseMS, time.Now().UnixMilli())
+	if err == nil {
+		r.signal()
+	}
+	return err
 }
 
 func (r *Engine) environmentOccupied() (int, error) {
@@ -189,6 +204,9 @@ func (r *Engine) grantEnvironmentLocked(server, challengeID string, now int64) (
 	maxEnv, leaseMS, err := r.environmentPolicy()
 	if err != nil {
 		return "", 0, err
+	}
+	if maxEnv <= 0 {
+		return "", 0, errors.New("容器容量尚未配置")
 	}
 	occupied, err := r.environmentOccupied()
 	if err != nil {
@@ -216,9 +234,12 @@ func (r *Engine) grantEnvironmentLocked(server, challengeID string, now int64) (
 		return "", 0, fmt.Errorf("该题平台启动失败后的冷却尚未结束，还需等待 %d 秒", (notBefore-now+999)/1000)
 	}
 	leaseID := uuid.NewString()
-	startDeadline := now + 5*60*1000
-	if leaseMS < 5*60*1000 {
-		startDeadline = now + leaseMS
+	startDeadline := int64(0)
+	if leaseMS > 0 {
+		startDeadline = now + 5*60*1000
+		if leaseMS < 5*60*1000 {
+			startDeadline = now + leaseMS
+		}
 	}
 	if _, err := r.P.DB.Exec(`INSERT INTO environment_leases(id,challenge_id,version,lease_until_ms,created_ms,state)
  VALUES(?,?,?,?,?,'active')`, leaseID, challengeID, version, startDeadline, now); err != nil {
