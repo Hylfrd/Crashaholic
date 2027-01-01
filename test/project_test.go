@@ -135,7 +135,7 @@ func TestDeleteOnlySelectedClosedProject(t *testing.T) {
 }
 
 func TestSingleCandidateUntilRejection(t *testing.T) {
-	p, err := project.Create(t.TempDir(), "single", "auto")
+	p, err := project.Create(t.TempDir(), "single", "manual")
 	check(t, err)
 	defer p.Close()
 	c, _, err := p.Import(project.Input{Name: "sample"})

@@ -36,6 +36,8 @@ type topic struct {
 	Sessions                                      []session
 	Environment                                   *project.EnvironmentSlot
 	Checkpoint                                    project.CommandCheckpointSummary
+	AutoProgress                                  *project.AutoProgress
+	HintLimit, HintsUsed                          int
 }
 
 type session struct {
@@ -113,6 +115,9 @@ func (b *backend) snapshot() (board, error) {
 			SubmissionStatus string                           `json:"submission_status"`
 			EnvironmentSlot  *project.EnvironmentSlot         `json:"environment_slot"`
 			Checkpoint       project.CommandCheckpointSummary `json:"checkpoint"`
+			AutoProgress     *project.AutoProgress            `json:"auto_progress"`
+			HintLimit        int                              `json:"hint_limit"`
+			HintsUsed        int                              `json:"hints_used"`
 		}
 	}
 	if err := b.call(service.Request{Action: "snapshot"}, &raw); err != nil {
@@ -190,6 +195,7 @@ func (b *backend) snapshot() (board, error) {
 			Reviewable: reviewable, Unlinked: item.SubmissionStatus == "unlinked",
 			Calls: item.ModelCalls, Writeup: item.WriteupState, TaskState: item.TaskState,
 			Sessions: team(states), Environment: item.EnvironmentSlot, Checkpoint: item.Checkpoint,
+			AutoProgress: item.AutoProgress, HintLimit: item.HintLimit, HintsUsed: item.HintsUsed,
 		})
 	}
 	if view.Summary.Sessions == 0 && len(usage) > 0 {

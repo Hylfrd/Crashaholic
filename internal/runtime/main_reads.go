@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -71,6 +72,20 @@ func (r *Runtime) conversationGet(a args) (any, error) {
 		return nil, err
 	}
 	item["flag_id"] = current
+	if r.P.Info.Mode == "auto" {
+		progress, progressErr := r.P.AutoProgress(c.ID, c.Version)
+		if progressErr == nil {
+			item["auto_progress"] = progress
+		} else if !errors.Is(progressErr, sql.ErrNoRows) {
+			return nil, progressErr
+		}
+		limit, used, hintErr := r.P.AutoHintStatus(c.ID, c.Version)
+		if hintErr != nil {
+			return nil, hintErr
+		}
+		item["hint_limit"] = limit
+		item["hints_used"] = used
+	}
 	delete(item, "sessions")
 	item["in_window"] = o.InWindow(r.P.Info.Mode)
 	return item, nil

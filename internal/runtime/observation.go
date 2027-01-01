@@ -915,6 +915,10 @@ func (r *Runtime) recordSubmissionObservation(server string, index *observationI
 	if err := r.P.RecordReceipt(f.ID, status, marshal(receipt), receipt.ObservationRef, values); err != nil {
 		return nil, err
 	}
+	data, _ := item.data.(map[string]any)
+	if err := r.applyAutoSubmissionProgress(f, status, data); err != nil {
+		return nil, err
+	}
 	pulse(r.network)
 	return map[string]string{
 		"flag_id": f.ID, "status": status, "observation_ref": a["observation_ref"],

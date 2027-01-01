@@ -25,6 +25,8 @@ type Project struct {
 	mu        sync.Mutex // serialize version allocation and publication of files
 	stateOnce sync.Once
 	stateErr  error
+	autoOnce  sync.Once
+	autoErr   error
 }
 
 type Input struct {

@@ -23,10 +23,27 @@ type ChallengeControl struct {
 }
 
 func (r *Runtime) control(id string) (ChallengeControl, error) {
+	if err := r.P.EnsureAutoProgress(); err != nil {
+		return ChallengeControl{}, err
+	}
 	var c ChallengeControl
 	err := r.P.DB.QueryRow(`SELECT paused,reason,detail,solvers,coalesce((SELECT status FROM current_flags WHERE challenge_id=?),'') FROM challenge_control WHERE challenge_id=?`, id, id).Scan(&c.Paused, &c.Reason, &c.Detail, &c.Solvers, &c.Verdict)
 	if c.Solvers == 0 {
 		c.Solvers = r.Config.Limits.Solvers
+	}
+	if r.P.Info.Mode == "auto" {
+		complete, completeErr := r.autoComplete(id)
+		if completeErr != nil {
+			return c, completeErr
+		}
+		if complete {
+			c.Verdict, c.Reason, c.Detail = "ACCEPTED", "complete", ""
+		} else {
+			// An accepted multi-flag answer is progress, not completion.
+			// Waiting candidates continue to be represented by their own turns.
+			c.Verdict = ""
+		}
+		return c, nil
 	}
 	if c.Verdict == "ACCEPTED" {
 		c.Reason = "complete"
@@ -392,14 +409,20 @@ func (r *Runtime) maintain() error {
 		return nil
 	}
 	rows, e := r.P.DB.Query(`SELECT c.challenge_id FROM challenge_control c
- WHERE c.reason='' AND NOT EXISTS(SELECT 1 FROM current_flags f WHERE f.challenge_id=c.challenge_id AND f.status='ACCEPTED')
+ WHERE c.reason='' AND (
+   (?='auto' AND NOT EXISTS(SELECT 1 FROM auto_progress p JOIN challenges cv ON cv.id=p.challenge_id AND cv.version=p.version
+     WHERE p.challenge_id=c.challenge_id AND p.is_completed=1))
+   OR (?!='auto' AND NOT EXISTS(SELECT 1 FROM current_flags f WHERE f.challenge_id=c.challenge_id AND f.status='ACCEPTED'))
+ )
  AND c.paused=0
- AND NOT EXISTS(SELECT 1 FROM current_flags f WHERE f.challenge_id=c.challenge_id AND f.status!='REJECTED')
+ AND NOT EXISTS(SELECT 1 FROM flags f WHERE f.challenge_id=c.challenge_id
+   AND f.status IN ('FOUND','DELIVERED','SUBMITTING','UNKNOWN'))
  AND NOT EXISTS(SELECT 1 FROM human_requests h WHERE h.challenge_id=c.challenge_id AND h.status='waiting')
  AND NOT EXISTS(SELECT 1 FROM challenge_environment e JOIN challenges cv ON cv.id=e.challenge_id AND cv.version=e.version
    WHERE e.challenge_id=c.challenge_id AND e.state IN ('awaiting_user','queued','starting'))
  AND NOT EXISTS(SELECT 1 FROM turns t JOIN sessions s ON t.session_id=s.id WHERE s.challenge_id=c.challenge_id AND s.role!='writeup' AND t.status IN ('running','queued'))
- AND (SELECT t.status IN ('completed','budget_exhausted') AND t.finished_ms<=? FROM turns t JOIN sessions s ON t.session_id=s.id JOIN challenges v ON s.challenge_id=v.id WHERE s.challenge_id=c.challenge_id AND s.version=v.version AND s.role!='writeup' ORDER BY t.finished_ms DESC,t.id DESC LIMIT 1)`, time.Now().Add(-3*time.Second).UnixMilli())
+ AND (SELECT t.status IN ('completed','budget_exhausted') AND t.finished_ms<=? FROM turns t JOIN sessions s ON t.session_id=s.id JOIN challenges v ON s.challenge_id=v.id WHERE s.challenge_id=c.challenge_id AND s.version=v.version AND s.role!='writeup' ORDER BY t.finished_ms DESC,t.id DESC LIMIT 1)`,
+		r.P.Info.Mode, r.P.Info.Mode, time.Now().Add(-3*time.Second).UnixMilli())
 	if e != nil {
 		return e
 	}

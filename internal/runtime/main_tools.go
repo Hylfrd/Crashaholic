@@ -208,6 +208,9 @@ func hasConfirmationWord(text, word string) bool {
 // was created. Internal reports never acquire the operator's edit tools.
 func (r *Runtime) mainTurnTools(o Options, direct bool, userText, turnKey string) []tool.CoreTool {
 	var out []tool.CoreTool
+	if r.P.Info.Mode == "auto" {
+		out = append(out, r.mainAutoTools()...)
+	}
 	if r.helperGrantAvailable() {
 		out = append(out, r.grantHelperCallsTool(direct, userText, turnKey))
 	}

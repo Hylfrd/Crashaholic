@@ -629,7 +629,7 @@ func (r *Runtime) submitFlag(ctx context.Context, s project.Session, a args) (an
 	result, callErr := submitTool.Call(ctx, rawArgs, nil)
 	if callErr != nil || result.IsError {
 		discardSession = true
-		return r.finishSubmission(f, contest.Receipt{Status: "unknown", Unresolved: "提交调用中断，结果未知；不要重复提交，等待 Main 核对"})
+		return r.finishSubmission(f, contest.Receipt{Status: "unknown", Unresolved: "提交调用中断，结果未知；不要重复提交，等待 Main 核对"}, nil)
 	}
 	text := result.Flatten()
 	data := observationData(text)
@@ -646,12 +646,16 @@ func (r *Runtime) submitFlag(ctx context.Context, s project.Session, a args) (an
 	if status != "UNKNOWN" {
 		receipt.ReviewedBy = "runtime:binding"
 	}
-	return r.finishSubmission(f, receipt)
+	progressData, _ := data.(map[string]any)
+	return r.finishSubmission(f, receipt, progressData)
 }
 
-func (r *Runtime) finishSubmission(f project.Flag, receipt contest.Receipt) (any, error) {
+func (r *Runtime) finishSubmission(f project.Flag, receipt contest.Receipt, data map[string]any) (any, error) {
 	f.Status, f.Receipt = strings.ToUpper(receipt.Status), marshal(receipt)
 	if err := r.P.RecordReceipt(f.ID, f.Status, f.Receipt, receipt.ObservationRef, nil); err != nil {
+		return nil, err
+	}
+	if err := r.applyAutoSubmissionProgress(f, f.Status, data); err != nil {
 		return nil, err
 	}
 	pulse(r.network)
@@ -679,8 +683,14 @@ func (r *Runtime) submissionSessionKey(server string) string {
 func (r *Runtime) currentSessionFlag(s project.Session, flagID string) (project.Flag, error) {
 	var f project.Flag
 	var version int
-	err := r.P.DB.QueryRow(`SELECT f.id,f.session_id,f.challenge_id,f.value,f.status,f.receipt,c.version
- FROM current_flags f JOIN challenges c ON c.id=f.challenge_id WHERE f.id=?`, flagID).Scan(
+	query := `SELECT f.id,f.session_id,f.challenge_id,f.value,f.status,f.receipt,c.version
+ FROM current_flags f JOIN challenges c ON c.id=f.challenge_id WHERE f.id=?`
+	if r.P.Info.Mode == "auto" {
+		query = `SELECT f.id,f.session_id,f.challenge_id,f.value,f.status,f.receipt,c.version
+ FROM flags f JOIN challenges c ON c.id=f.challenge_id
+ JOIN flag_sources fs ON fs.flag_id=f.id AND fs.version=c.version WHERE f.id=?`
+	}
+	err := r.P.DB.QueryRow(query, flagID).Scan(
 		&f.ID, &f.SessionID, &f.ChallengeID, &f.Value, &f.Status, &f.Receipt, &version,
 	)
 	if err != nil {

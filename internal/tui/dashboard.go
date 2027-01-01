@@ -37,6 +37,18 @@ func grouped(b board) board {
 }
 
 func flagState(t topic) (string, tcell.Color) {
+	if t.AutoProgress != nil {
+		if t.AutoProgress.IsCompleted || t.AutoProgress.FlagCount > 0 && t.AutoProgress.CorrectFlagCount >= t.AutoProgress.FlagCount {
+			return "已全部通过", green
+		}
+		if t.AutoProgress.FlagCount > 0 {
+			return fmt.Sprintf("已通过 %d/%d", t.AutoProgress.CorrectFlagCount, t.AutoProgress.FlagCount), mint
+		}
+		if t.AutoProgress.CorrectFlagCount > 0 {
+			return fmt.Sprintf("已通过 %d", t.AutoProgress.CorrectFlagCount), mint
+		}
+		return "进行中", dim
+	}
 	switch t.FlagStatus {
 	case "DELIVERED":
 		if t.Unlinked {
@@ -199,8 +211,23 @@ func (a *app) navigation() {
 
 func (a *app) dashboard() {
 	b := a.board
-	accepted, local, reports := 0, 0, 0
+	accepted, local, reports, autoFlags, autoTotal := 0, 0, 0, 0, 0
+	hasAutoProgress := false
+	topics := b.Topics
+	if len(topics) > 0 {
+		topics = topics[1:]
+	}
+	for _, t := range topics {
+		if t.AutoProgress != nil {
+			hasAutoProgress = true
+			accepted += t.AutoProgress.CorrectFlagCount
+			autoTotal += t.AutoProgress.FlagCount
+		}
+	}
 	for _, t := range b.Topics {
+		if t.AutoProgress != nil {
+			continue
+		}
 		switch t.FlagStatus {
 		case "ACCEPTED":
 			accepted++
@@ -212,6 +239,10 @@ func (a *app) dashboard() {
 		}
 	}
 	badge := fmt.Sprintf("通过 %d/%d", accepted, max(0, len(b.Topics)-1))
+	if hasAutoProgress {
+		autoFlags = accepted
+		badge = fmt.Sprintf("Flag %d/%d", autoFlags, autoTotal)
+	}
 	if local > 0 {
 		badge += fmt.Sprintf("  未提交 %d", local)
 	}

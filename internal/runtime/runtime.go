@@ -161,6 +161,9 @@ func openRuntime(parent context.Context, p *project.Project, c settings.Config, 
 	if _, e := p.DB.Exec(tables); e != nil {
 		return nil, e
 	}
+	if e := p.EnsureAutoProgress(); e != nil {
+		return nil, e
+	}
 	if _, e := p.DB.Exec(collabSchema); e != nil {
 		return nil, e
 	}

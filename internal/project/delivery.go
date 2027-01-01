@@ -104,10 +104,17 @@ func (p *Project) ReportFlag(sessionID, value string) (Flag, bool, error) {
 		return f, false, fmt.Errorf("材料已换版：本会话 v%d，当前 v%d，未登记旧版结果", version, current)
 	}
 	var conflict bool
-	err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM flags WHERE challenge_id=?
+	if p.Info.Mode == "auto" {
+		err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM flags WHERE challenge_id=?
+ AND NOT EXISTS(SELECT 1 FROM flag_sources fs WHERE fs.flag_id=flags.id AND fs.version=?)
+ AND (status IN ('UNKNOWN','SUBMITTING') OR (value=? AND status='REJECTED')))`,
+			cid, current, value).Scan(&conflict)
+	} else {
+		err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM flags WHERE challenge_id=?
  AND id NOT IN (SELECT id FROM current_flags)
  AND (status IN ('UNKNOWN','SUBMITTING') OR (value=? AND status IN ('ACCEPTED','REJECTED')))
  AND NOT EXISTS(SELECT 1 FROM flag_sources fs WHERE fs.flag_id=flags.id AND fs.version=?))`, cid, value, current).Scan(&conflict)
+	}
 	if err != nil {
 		return f, false, err
 	}
@@ -118,8 +125,13 @@ func (p *Project) ReportFlag(sessionID, value string) (Flag, bool, error) {
 	// Even a late duplicate of a rejected value keeps its provenance, but
 	// cannot become current again.
 	var occupied bool
-	err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM current_flags WHERE challenge_id=? AND status<>'REJECTED')
+	if p.Info.Mode == "auto" {
+		err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM flags WHERE challenge_id=?
+ AND status IN ('FOUND','DELIVERED','SUBMITTING','UNKNOWN') AND value<>?)`, cid, value).Scan(&occupied)
+	} else {
+		err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM current_flags WHERE challenge_id=? AND status<>'REJECTED')
  AND NOT EXISTS(SELECT 1 FROM flags WHERE challenge_id=? AND value=?)`, cid, cid, value).Scan(&occupied)
+	}
 	if err != nil {
 		return f, false, err
 	}
@@ -171,7 +183,13 @@ func (p *Project) RecordReceipt(id, status, receipt, ref string, nativeArgs map[
 		return err
 	}
 	var current bool
-	if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM current_flags WHERE id=?)", id).Scan(&current); err != nil {
+	if p.Info.Mode == "auto" {
+		err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM flag_sources fs JOIN challenges c ON c.id=?
+ WHERE fs.flag_id=? AND fs.version=c.version)`, f.ChallengeID, id).Scan(&current)
+	} else {
+		err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM current_flags WHERE id=?)", id).Scan(&current)
+	}
+	if err != nil {
 		return err
 	}
 	if !current && f.Status != "SUBMITTING" && f.Status != "UNKNOWN" {
