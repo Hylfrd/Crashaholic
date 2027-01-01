@@ -7,9 +7,10 @@ import (
 )
 
 const (
-	AccessMCP = "mcp"
-	AccessAPI = "api"
-	AccessSDK = "sdk"
+	AccessMCP     = "mcp"
+	AccessAPI     = "api"
+	AccessSDK     = "sdk"
+	AccessAdapter = "adapter"
 )
 
 // APIConfig is a direct HTTP competition API profile.
@@ -80,7 +81,7 @@ func PlatformKey(kind, id string) string {
 
 func SplitPlatformKey(key string) (kind, id string) {
 	key = strings.TrimSpace(key)
-	if prefix, rest, ok := strings.Cut(key, ":"); ok && (prefix == AccessAPI || prefix == AccessSDK) {
+	if prefix, rest, ok := strings.Cut(key, ":"); ok && (prefix == AccessAPI || prefix == AccessSDK || prefix == AccessAdapter) {
 		return prefix, rest
 	}
 	return AccessMCP, key

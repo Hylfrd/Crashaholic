@@ -65,6 +65,13 @@ func (r *Engine) platformProfile(server string) (contest.Profile, bool, error) {
 
 func (r *Engine) platformVersion(server string) string {
 	kind, id := settings.SplitPlatformKey(server)
+	if kind == settings.AccessAdapter {
+		record, ok, err := r.activeAdapter(id)
+		if err != nil || !ok {
+			return "adapter:missing"
+		}
+		return record.Digest
+	}
 	if kind == settings.AccessAPI || kind == settings.AccessSDK {
 		if _, configured, err := r.platformProfile(server); err != nil || !configured {
 			return "profile:missing"

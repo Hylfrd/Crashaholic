@@ -444,7 +444,7 @@ func (r *Engine) prompt(s project.Session) string {
 				mode = autoMainInstructions
 			}
 		}
-		parts = append(parts, mainInstructions, strings.TrimSpace(mode), "当前项目（数据）："+marshal(r.P.Info))
+		parts = append(parts, mainInstructions, adapterInstructions, strings.TrimSpace(mode), "当前项目（数据）："+marshal(r.P.Info))
 	} else if isHelperRole(s.Role) {
 		if s.Role == helperGPTHelper {
 			parts = append(parts, gptHelperInstructions)

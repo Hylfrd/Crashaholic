@@ -83,6 +83,20 @@ func (r *Engine) openPlatform(ctx context.Context, server string) (platformSessi
 	if kind == settings.AccessMCP {
 		return openPlatformFromConfig(ctx, cfg, server)
 	}
+	if kind == settings.AccessAdapter {
+		record, ok, err := r.activeAdapter(id)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			return nil, errors.New("项目 Adapter 尚未激活")
+		}
+		client, err := r.openAdapterClient(ctx, id, record.Manifest, record.Directory)
+		if err != nil {
+			return nil, err
+		}
+		return mcpPlatformSession{Client: client}, nil
+	}
 	resolved, err := cfg.ResolvePlatform(server)
 	if err != nil {
 		return nil, err

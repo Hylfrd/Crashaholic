@@ -47,7 +47,7 @@ func (r *Runtime) SetPaused(core *runtime.Engine, pause, user, toggle bool, o ru
 	}
 	var manualStart bool
 	if !pause {
-		if o.Server == "" || !core.Config.PlatformExists(o.Server) {
+		if o.Server == "" || !core.PlatformExists(o.Server) {
 			return errors.New("请按 S 选择有效的比赛接入")
 		}
 		if !o.Unscheduled() {

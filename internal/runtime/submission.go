@@ -739,7 +739,7 @@ func (r *Engine) submissionSessionKey(server string) string {
 	r.mu.Unlock()
 	raw, _ := json.Marshal([]any{
 		r.P.Info.ID, r.P.Info.Dir, root, server,
-		cfg.URL, cfg.Command, cfg.Args, cfg.TokenEnv, access,
+		cfg.URL, cfg.Command, cfg.Args, cfg.TokenEnv, access, version,
 	})
 	sum := sha256.Sum256(raw)
 	return r.P.Info.ID + ":" + hex.EncodeToString(sum[:])

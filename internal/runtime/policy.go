@@ -94,7 +94,11 @@ func (r *Engine) SaveOptions(before, after Options) error {
 			activeConfig = latest
 		}
 	}
-	if after.Server != "" && !activeConfig.PlatformExists(after.Server) {
+	validPlatform := activeConfig.PlatformExists(after.Server)
+	if kind, _ := settings.SplitPlatformKey(after.Server); kind == settings.AccessAdapter {
+		validPlatform = r.PlatformExists(after.Server)
+	}
+	if after.Server != "" && !validPlatform {
 		return errors.New("请选择有效的比赛接入")
 	}
 	optionsController, controlledOptions := r.app.(OptionsController)
@@ -296,7 +300,7 @@ func (r *Engine) setAutoPausedLocked(o Options, pause, user bool) error {
 		if o.Server == "" {
 			return errors.New("请按 S 选择有效的比赛接入")
 		}
-		if !r.Config.PlatformExists(o.Server) {
+		if !r.PlatformExists(o.Server) {
 			return errors.New("请按 S 选择有效的比赛接入")
 		}
 		if o.Unscheduled() {

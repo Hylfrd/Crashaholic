@@ -29,6 +29,7 @@ func (r *Engine) mainTools(s project.Session) []tool.CoreTool {
 func (r *Engine) CoreMainTools(s project.Session) []tool.CoreTool {
 	out := append(r.mainReads(), r.inboxTools()...)
 	out = append(out, r.messenger(s), r.receiptTool(), r.listUploadsTool())
+	out = append(out, r.adapterTools()...)
 	if r.submitFlagAvailable() {
 		out = append(out, r.submitFlagTool(s))
 	}

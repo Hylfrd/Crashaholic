@@ -29,6 +29,10 @@ type Config struct {
 	// Headers maps HTTP header names to environment-variable templates such
 	// as "Bearer ${COMPETITION_TOKEN}". Literal credential values are rejected.
 	Headers map[string]string `json:"headers,omitempty" toml:"headers,omitempty"`
+	// WorkDir and Env are runtime-only values for project-local adapters.
+	WorkDir  string            `json:"-" toml:"-"`
+	Env      map[string]string `json:"-" toml:"-"`
+	EnvValue map[string]string `json:"-" toml:"-"`
 }
 
 type Client struct {
@@ -81,6 +85,9 @@ func OpenWithToken(ctx context.Context, cfg Config, token string) (*Client, erro
 		}
 	}
 	if cfg.URL != "" {
+		if cfg.WorkDir != "" || len(cfg.Env) != 0 || len(cfg.EnvValue) != 0 {
+			return nil, errors.New("MCP URL cannot use local work directory or environment mappings")
+		}
 		endpoint, err := url.Parse(cfg.URL)
 		if err != nil || endpoint.Hostname() == "" || endpoint.User != nil || (endpoint.Scheme != "http" && endpoint.Scheme != "https") {
 			return nil, errors.New("invalid MCP endpoint")
@@ -88,7 +95,26 @@ func OpenWithToken(ctx context.Context, cfg Config, token string) (*Client, erro
 		c.http = &http.Client{}
 	} else {
 		cmd := exec.Command(cfg.Command, cfg.Args...)
+		if cfg.WorkDir != "" {
+			cmd.Dir = cfg.WorkDir
+		}
 		cmd.Env = secureenv.Sanitize(os.Environ())
+		for destination, source := range cfg.Env {
+			if !envNamePattern.MatchString(destination) || !envNamePattern.MatchString(source) {
+				return nil, errors.New("invalid MCP adapter environment mapping")
+			}
+			value, ok := os.LookupEnv(source)
+			if !ok || value == "" || len(value) > 64<<10 || strings.ContainsAny(value, "\x00\r\n") {
+				return nil, errors.New("missing MCP adapter credential environment variable")
+			}
+			cmd.Env = secureenv.WithValue(cmd.Env, destination, value)
+		}
+		for destination, value := range cfg.EnvValue {
+			if !envNamePattern.MatchString(destination) || len(value) > 64<<10 || strings.ContainsAny(value, "\x00\r\n") {
+				return nil, errors.New("invalid MCP adapter environment value")
+			}
+			cmd.Env = secureenv.WithValue(cmd.Env, destination, value)
+		}
 		if cfg.TokenEnv != "" && c.token != "" {
 			cmd.Env = secureenv.WithValue(cmd.Env, cfg.TokenEnv, c.token)
 		}

@@ -96,10 +96,10 @@ func (r *Engine) platformEventsLoop() {
 				}
 			}
 			kind, _ := settings.SplitPlatformKey(opts.Server)
-			if kind != settings.AccessMCP {
+			if kind != settings.AccessMCP && kind != settings.AccessAdapter {
 				found = false
 			}
-			if kind != settings.AccessMCP {
+			if kind == settings.AccessAPI || kind == settings.AccessSDK {
 				if _, configured, profileErr := r.platformProfile(opts.Server); profileErr != nil || !configured {
 					closeClient()
 					_ = r.enqueueProfileSetup(opts.Server)
@@ -139,6 +139,9 @@ func (r *Engine) platformEventsLoop() {
 				def, exists := findContestTool(discovery, source.Method)
 				if !exists || def.Annotations["readOnlyHint"] != true {
 					closeClient()
+					if r.P.Info.Mode == "auto" && len(discovery.Tools) > 0 {
+						_ = r.enqueuePlatformSourceSetup(opts.Server)
+					}
 					_ = r.recordPlatformSyncError(opts.Server, errors.New("已绑定的题目快照方法不存在或未声明 readOnlyHint=true"))
 					if !waitPlatformBackoff(r.ctx, 2*time.Second) {
 						return

@@ -80,7 +80,7 @@ func (r *Runtime) autoConfigSnapshot(core *runtime.Engine) (map[string]any, erro
 	}
 	return map[string]any{
 		"now_ms": now.UnixMilli(), "now_local": now.In(loc).Format(time.RFC3339),
-		"server": o.Server, "available_platforms": core.Config.PlatformKeys(),
+		"server": o.Server, "available_platforms": core.PlatformKeys(),
 		"timezone": locationName, "start": start, "end": end,
 		"start_ms": o.Start, "end_ms": o.End, "remaining_ms": remaining,
 		"in_window": core.OpenForOptions(o), "paused": o.Paused, "manual_start": o.ManualStart,

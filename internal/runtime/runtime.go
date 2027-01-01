@@ -88,6 +88,17 @@ CREATE TABLE IF NOT EXISTS platform_profiles(
  profile TEXT NOT NULL,
  digest TEXT NOT NULL,
  updated_ms INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS project_adapters(
+ id TEXT NOT NULL,
+ digest TEXT NOT NULL,
+ manifest TEXT NOT NULL,
+ directory TEXT NOT NULL,
+ active INTEGER NOT NULL DEFAULT 0,
+ created_ms INTEGER NOT NULL,
+ activated_ms INTEGER NOT NULL DEFAULT 0,
+ PRIMARY KEY(id,digest));
+CREATE UNIQUE INDEX IF NOT EXISTS one_active_project_adapter
+ ON project_adapters(id) WHERE active=1;
 CREATE TABLE IF NOT EXISTS platform_sources(
  server TEXT PRIMARY KEY,
  method TEXT NOT NULL,
