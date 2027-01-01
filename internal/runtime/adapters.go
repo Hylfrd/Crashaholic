@@ -78,7 +78,7 @@ func (m *adapterManifest) normalize(id string) {
 	slices.Sort(m.ReadOnly)
 }
 
-func (m adapterManifest) validate(id string) error {
+func (m adapterManifest) validate(id, root string) error {
 	if m.Version != 1 {
 		return errors.New("adapter manifest version must be 1")
 	}
@@ -131,8 +131,8 @@ func (m adapterManifest) validate(id string) error {
 		if !strings.HasPrefix(source, prefix) {
 			return fmt.Errorf("adapter credential source must start with %s", prefix)
 		}
-		value, err := settings.ReadEnvSecret(source)
-		if err != nil || value == "" {
+		resolution, err := settings.ResolveSecret(root, source)
+		if err != nil || resolution.Value == "" {
 			return fmt.Errorf("adapter credential environment %s is not configured", source)
 		}
 	}
@@ -273,7 +273,7 @@ func (r *Engine) readAdapterManifestDir(id, dir string) (adapterManifest, error)
 		return adapterManifest{}, errors.New("adapter manifest contains trailing content")
 	}
 	manifest.normalize(id)
-	if err := manifest.validate(id); err != nil {
+	if err := manifest.validate(id, r.Config.Root); err != nil {
 		return adapterManifest{}, err
 	}
 	return manifest, nil
@@ -692,18 +692,24 @@ func (r *Engine) openAdapterClient(ctx context.Context, id string, manifest adap
 	if err := os.MkdirAll(stateDir, 0700); err != nil {
 		return nil, err
 	}
-	env := map[string]string{}
+	envValues := map[string]string{}
 	for destination, source := range manifest.Secrets {
-		env[destination] = source
+		resolution, err := settings.ResolveSecret(r.Config.Root, source)
+		if err != nil {
+			return nil, err
+		}
+		if resolution.Value == "" {
+			return nil, fmt.Errorf("adapter credential %s is not configured", source)
+		}
+		envValues[destination] = resolution.Value
 	}
 	commandArgs := append([]string(nil), manifest.Args...)
+	envValues["CTFAGENT_ADAPTER_ID"] = id
+	envValues["CTFAGENT_ADAPTER_CODE_DIR"] = directory
+	envValues["CTFAGENT_ADAPTER_STATE_DIR"] = stateDir
+	envValues["PYTHONDONTWRITEBYTECODE"] = "1"
 	return contest.Open(ctx, contest.Config{
-		Command: manifest.Command, Args: commandArgs, WorkDir: directory, Env: env,
-		EnvValue: map[string]string{
-			"CTFAGENT_ADAPTER_ID": id, "CTFAGENT_ADAPTER_CODE_DIR": directory,
-			"CTFAGENT_ADAPTER_STATE_DIR": stateDir,
-			"PYTHONDONTWRITEBYTECODE":    "1",
-		},
+		Command: manifest.Command, Args: commandArgs, WorkDir: directory, EnvValue: envValues,
 	})
 }
 
@@ -748,7 +754,7 @@ func (r *Engine) activeAdapter(id string) (adapterRecord, bool, error) {
 	}
 	record.Active = active != 0
 	record.Manifest.normalize(id)
-	if err := record.Manifest.validate(id); err != nil {
+	if err := record.Manifest.validate(id, r.Config.Root); err != nil {
 		return record, false, err
 	}
 	if relative, err := filepath.Rel(r.P.Dir, record.Directory); err != nil || !filepath.IsLocal(relative) ||

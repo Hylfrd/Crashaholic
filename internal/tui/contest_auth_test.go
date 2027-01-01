@@ -58,7 +58,7 @@ func TestContestJSONAndMCPSettingsUseEnvironmentVariables(t *testing.T) {
 		t.Fatal("missing masked pre-import confirmation")
 	}
 	enter()
-	if got := screen(); a.prefs.profile != "sample" || a.prefs.edit != nil || !strings.Contains(got, "未检测到环境变量") {
+	if got := screen(); a.prefs.profile != "sample" || a.prefs.edit != nil || !strings.Contains(got, "未检测到环境变量或本地加密凭据") {
 		t.Fatalf("anonymous import: %s", got)
 	}
 	if note := contestSaved(a.cfg, "sample", true); !strings.Contains(note, "环境变量") {

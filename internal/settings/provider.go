@@ -64,7 +64,8 @@ func (c Config) ProviderKey(id string) (string, error) {
 	if e := p.Validate(id); e != nil {
 		return "", e
 	}
-	return ReadEnvSecret(ProviderKeyEnv(p, id))
+	resolution, err := ResolveSecret(c.Root, ProviderKeyEnv(p, id))
+	return resolution.Value, err
 }
 
 func (c Config) Profile(id string) (agent.Config, error) {

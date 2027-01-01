@@ -28,6 +28,7 @@ type Server struct {
 	Args     []string `toml:"args,omitempty"`
 	URL      string   `toml:"url,omitempty"`
 	TokenEnv string   `toml:"token_env,omitempty"`
+	Token    string   `toml:"-" json:"-"`
 	Allow    []string `toml:"allow"`
 	Exposure string   `toml:"exposure,omitempty"`
 }
@@ -142,7 +143,8 @@ func OpenWithDisconnectRunner(ctx context.Context, s Server, workDir string, dis
 		return nil, nil, err
 	}
 	token := ""
-	if s.TokenEnv != "" {
+	token = s.Token
+	if token == "" && s.TokenEnv != "" {
 		token = os.Getenv(s.TokenEnv)
 		if token == "" {
 			return nil, nil, errors.New("missing tool MCP credential")

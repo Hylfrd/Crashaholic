@@ -68,6 +68,7 @@ func TestSettingsProviderFlow(t *testing.T) {
 	enter()
 	press(tcell.KeyDown)
 	press(tcell.KeyDown)
+	press(tcell.KeyDown)
 	t.Setenv("CTF_TEST_PROVIDER_KEY", "dummy-value")
 	enter()
 	select {

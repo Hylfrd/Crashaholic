@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -14,7 +16,7 @@ func TestDeepSeekSearchPreferences(t *testing.T) {
 		t.Fatal(err)
 	}
 	fields := searchPreferences(cfg)
-	if len(fields) != 10 || !fields[0].heading || fields[0].label != "DeepSeek 文本搜索" || fields[1].label != "启用文本搜索" || fields[7].label != "DeepSeek 图片搜索" || !fields[7].heading || fields[8].label != "启用图片搜索" || fields[9].label != "图片结果数量" {
+	if len(fields) != 11 || !fields[0].heading || fields[0].label != "DeepSeek 文本搜索" || fields[1].label != "启用文本搜索" || fields[8].label != "DeepSeek 图片搜索" || !fields[8].heading || fields[9].label != "启用图片搜索" || fields[10].label != "图片结果数量" {
 		t.Fatalf("unexpected fields: %#v", fields)
 	}
 	const envName = "CTF_TEST_SEARCH_KEY"
@@ -26,16 +28,16 @@ func TestDeepSeekSearchPreferences(t *testing.T) {
 	if err != nil || key != "ds-key" || cfg.Search.APIKeyEnv != envName {
 		t.Fatal(key, err, cfg.Search.APIKeyEnv)
 	}
-	if err := fields[5].set(&cfg, "12"); err != nil || cfg.Search.Count != 12 {
+	if err := fields[6].set(&cfg, "12"); err != nil || cfg.Search.Count != 12 {
 		t.Fatal(err, cfg.Search.Count)
 	}
 	if err := fields[1].set(&cfg, "关闭"); err != nil || cfg.Search.TextEnabled {
 		t.Fatal(err, cfg.Search.TextEnabled)
 	}
-	if err := fields[8].set(&cfg, "开启"); err != nil || !cfg.Search.ImageEnabled {
+	if err := fields[9].set(&cfg, "开启"); err != nil || !cfg.Search.ImageEnabled {
 		t.Fatal(err, cfg.Search.ImageEnabled)
 	}
-	if err := fields[9].set(&cfg, "30"); err != nil || cfg.Search.ImageCount != 30 {
+	if err := fields[10].set(&cfg, "30"); err != nil || cfg.Search.ImageCount != 30 {
 		t.Fatal(err, cfg.Search.ImageCount)
 	}
 }
@@ -53,7 +55,7 @@ func TestSearchSettingsSections(t *testing.T) {
 	s.SetSize(72, 20)
 	a := app{cfg: cfg, screen: s, settings: true, ctx: t.Context(), prefs: preferences{page: searchPage}}
 	var out strings.Builder
-	for _, row := range []int{0, 7} {
+	for _, row := range []int{0, 8} {
 		a.prefs.row = row
 		a.draw()
 		for y := 0; y < a.h; y++ {
@@ -70,5 +72,42 @@ func TestSearchSettingsSections(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Fatalf("missing %q:\n%s", want, got)
 		}
+	}
+}
+
+func TestEncryptedCredentialPreferenceDoesNotChangePublicConfig(t *testing.T) {
+	cfg, err := settings.Load(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const name = "CTFAGENT_TEST_TUI_ENCRYPTED_KEY"
+	const secret = "tui-encrypted-credential"
+	t.Setenv(name, "")
+	cfg, err = settings.Update(cfg, "search", func(next *settings.Config) error {
+		next.Search.APIKeyEnv = name
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields := searchPreferences(cfg)
+	field := fields[4]
+	if !field.secret || field.submit == nil || field.set != nil {
+		t.Fatalf("encrypted credential field=%+v", field)
+	}
+	a := app{cfg: cfg}
+	if err := field.submit(&a, secret); err != nil {
+		t.Fatal(err)
+	}
+	resolution, err := settings.ResolveSecret(cfg.Root, name)
+	if err != nil || resolution.Source != "config" || resolution.Value != secret {
+		t.Fatalf("resolution=%+v err=%v", resolution, err)
+	}
+	if a.note != "本地加密凭据已保存" {
+		t.Fatalf("note=%q", a.note)
+	}
+	raw, err := os.ReadFile(filepath.Join(cfg.Root, "config", "search.toml"))
+	if err != nil || strings.Contains(string(raw), secret) {
+		t.Fatalf("search.toml contains credential or is missing: %s err=%v", raw, err)
 	}
 }

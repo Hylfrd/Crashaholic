@@ -202,6 +202,26 @@ func TestProjectAdapterAuthorTestActivateSelectAndRollback(t *testing.T) {
 	}
 }
 
+func TestAdapterCredentialFallsBackToEncryptedConfig(t *testing.T) {
+	const name = "CTFAGENT_ADAPTER_DEMO_TOKEN"
+	t.Setenv(name, "")
+	r := adapterTestRuntime(t)
+	if err := settings.SetCredential(r.Config.Root, name, "encrypted-adapter-secret"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.writeAdapterFile("demo", "server.py", adapterFixture); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(adapterManifestFixture("v1", []string{"normalize_catalog"}, []string{"normalize_catalog"}))
+	if _, err := r.writeAdapterFile("demo", adapterManifestName, string(raw)); err != nil {
+		t.Fatal(err)
+	}
+	trial, err := r.testAdapter("demo", "normalize_catalog", `{"scope":"encrypted"}`)
+	if err != nil || !strings.Contains(marshal(trial), `"token_mapped":true`) {
+		t.Fatalf("encrypted adapter credential was not passed explicitly: test=%v err=%v", trial, err)
+	}
+}
+
 func TestAdapterTestRejectsUndeclaredSideEffectMethod(t *testing.T) {
 	t.Setenv("CTFAGENT_ADAPTER_DEMO_TOKEN", "adapter-secret")
 	r := adapterTestRuntime(t)

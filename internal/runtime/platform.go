@@ -110,10 +110,11 @@ func (r *Engine) openPlatform(ctx context.Context, server string) (platformSessi
 	}
 	secrets := map[string]string{}
 	for _, reference := range profile.Credentials {
-		value, err := settings.ReadEnvSecret(reference.Env)
+		resolution, err := settings.ResolveSecret(r.Config.Root, reference.Env)
 		if err != nil {
 			return nil, err
 		}
+		value := resolution.Value
 		if value == "" {
 			return nil, fmt.Errorf("平台凭据环境变量 %s 尚未设置", reference.Env)
 		}

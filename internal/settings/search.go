@@ -46,3 +46,7 @@ func (s SearchConfig) Validate() error {
 func ReadDeepSeekSearchKey(c SearchConfig) (string, error) {
 	return ReadEnvSecret(SearchKeyEnv(c))
 }
+
+func (c Config) DeepSeekSearchKey() (SecretResolution, error) {
+	return ResolveSecret(c.Root, SearchKeyEnv(c.Search))
+}

@@ -29,6 +29,35 @@ type preference struct {
 	heading                     bool
 }
 
+func credentialStatusLabel(root, name string) string {
+	resolution, err := settings.ResolveSecret(root, name)
+	if err != nil {
+		return "格式错误"
+	}
+	switch resolution.Source {
+	case "env":
+		return "环境变量（优先）"
+	case "config":
+		return "本地加密配置"
+	default:
+		return "未设置"
+	}
+}
+
+func encryptedCredentialField(root, name string) preference {
+	return preference{
+		label: "设置本地加密凭据", section: "credentials", secret: true,
+		hint: "输入新值后加密保存；进程环境变量非空时仍优先于本地配置",
+		submit: func(a *app, value string) error {
+			if err := settings.SetCredential(root, name, value); err != nil {
+				return err
+			}
+			a.note = "本地加密凭据已保存"
+			return nil
+		},
+	}
+}
+
 func (f preference) optionText(value string) string {
 	if f.format != nil {
 		return f.format(value)
@@ -108,13 +137,8 @@ func (p *preferences) fields(c settings.Config) []preference {
 			return []preference{{label: "本地命令", value: srv.Command, hint: "在 mcp.toml 中修改命令及参数"}}
 		}
 		envName := c.ContestTokenEnv(profile)
-		display := "未设置"
-		if key, err := settings.ReadEnvSecret(envName); err != nil {
-			display = "格式错误"
-		} else if key != "" {
-			display = "已设置"
-		}
-		tokenEnv := preference{label: "Token 变量", section: "mcp", value: envName, hint: "只保存环境变量名；凭据从进程环境读取", set: func(next *settings.Config, v string) error {
+		display := credentialStatusLabel(c.Root, envName)
+		tokenEnv := preference{label: "Token 变量", section: "mcp", value: envName, hint: "只保存变量名；非空环境变量优先，否则读取本地加密凭据", set: func(next *settings.Config, v string) error {
 			name := strings.TrimSpace(v)
 			if !settings.ValidEnvName(name) {
 				return errors.New("请输入有效的环境变量名，例如 COMPETITION_TOKEN")
@@ -128,8 +152,9 @@ func (p *preferences) fields(c settings.Config) []preference {
 			return nil
 		}}
 		tokenStatus := preference{label: "Token 状态", display: display}
+		tokenValue := encryptedCredentialField(c.Root, envName)
 		check := preference{label: "验证连接", display: "读取工具列表", action: func(a *app) { a.checkContest(c, profile) }}
-		return []preference{endpoint, tokenEnv, tokenStatus, check}
+		return []preference{endpoint, tokenEnv, tokenValue, tokenStatus, check}
 	}
 	return nil
 }

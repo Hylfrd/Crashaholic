@@ -114,7 +114,7 @@ func TestCheckModelRequiresToolRoundTrip(t *testing.T) {
 	}
 }
 
-func TestProviderCredentialUsesEnvironmentOnly(t *testing.T) {
+func TestProviderCredentialPrefersEnvironmentAndIgnoresLegacyFiles(t *testing.T) {
 	root := t.TempDir()
 	cfg, err := settings.Load(root)
 	check(t, err)
@@ -143,6 +143,14 @@ func TestProviderCredentialUsesEnvironmentOnly(t *testing.T) {
 	check(t, os.WriteFile(filepath.Join(privateDir, "provider-fixture.json"), []byte(legacy), 0600))
 	if key, err := cfg.ProviderKey("fixture"); err != nil || key != "" {
 		t.Fatalf("legacy private credential was read: key=%q err=%v", key, err)
+	}
+	check(t, settings.SetCredential(root, envName, "encrypted-fallback"))
+	if key, err := cfg.ProviderKey("fixture"); err != nil || key != "encrypted-fallback" {
+		t.Fatalf("encrypted fallback key=%q err=%v", key, err)
+	}
+	t.Setenv(envName, "environment-override")
+	if key, err := cfg.ProviderKey("fixture"); err != nil || key != "environment-override" {
+		t.Fatalf("environment priority key=%q err=%v", key, err)
 	}
 	if _, err := settings.Update(cfg, "providers", func(next *settings.Config) error {
 		provider := next.Providers["fixture"]

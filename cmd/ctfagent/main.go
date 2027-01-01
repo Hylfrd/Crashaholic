@@ -23,7 +23,7 @@ import (
 	"golang.org/x/term"
 )
 
-const usage = "ctfagent [-root DIR] tui | service start|status|stop|restart|run | list | settings | mcp-import | mcp-check NAME | new manual NAME | new auto NAME | open NAME"
+const usage = "ctfagent [-root DIR] tui | service start|status|stop|restart|run | list | settings | credentials list|set NAME|remove NAME | mcp-import | mcp-check NAME | new manual NAME | new auto NAME | open NAME"
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -97,6 +97,8 @@ func start(ctx context.Context) error {
 		return runTUI(ctx, cfg)
 	case "settings":
 		return out.Encode(map[string]any{"directory": filepath.Join(cfg.Root, "config"), "settings": cfg.Limits, "agents": cfg.Agents})
+	case "credentials":
+		return runCredentials(cfg, args, os.Stdin, os.Stderr, out)
 	case "list", "new", "open":
 		client := service.Client{Root: cfg.Root}
 		if args[0] == "list" && !client.Online() {

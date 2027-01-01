@@ -246,8 +246,8 @@ func (r *Engine) savePlatformProfile(server string, profile contest.Profile, dig
 		return errors.New("platform profile 包含凭据明文；请改为 credentials 环境变量引用")
 	}
 	for _, reference := range profile.Credentials {
-		if secret, secretErr := settings.ReadEnvSecret(reference.Env); secretErr == nil &&
-			len(secret) >= 4 && bytes.Contains(raw, []byte(secret)) {
+		if resolution, secretErr := settings.ResolveSecret(r.Config.Root, reference.Env); secretErr == nil &&
+			len(resolution.Value) >= 4 && bytes.Contains(raw, []byte(resolution.Value)) {
 			return errors.New("platform profile 包含凭据明文；请改用 $secret 引用")
 		}
 	}

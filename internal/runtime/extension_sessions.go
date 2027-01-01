@@ -3,7 +3,6 @@ package runtime
 import (
 	"context"
 	"crypto/sha256"
-	"os"
 	"time"
 
 	"github.com/Autumn-27/norma/tool"
@@ -47,7 +46,7 @@ func (r *Engine) openExtension(ctx context.Context, s project.Session, server to
 	}
 	// Compare the resolved command, methods, arguments, work directory and
 	// token without storing an additional plaintext copy of the credential.
-	key := sha256.Sum256([]byte(marshal([]any{s.WorkDir, server, os.Getenv(server.TokenEnv)})))
+	key := sha256.Sum256([]byte(marshal([]any{s.WorkDir, server, server.Token})))
 	if old != nil {
 		if old.key == key && old.life.Err() == nil {
 			retained[server.Name] = old

@@ -11,6 +11,7 @@ import (
 	"github.com/Autumn-27/norma/tool"
 	"github.com/Hylfrd/Crashaholic/agent"
 	"github.com/Hylfrd/Crashaholic/internal/project"
+	"github.com/Hylfrd/Crashaholic/internal/settings"
 )
 
 func (r *Engine) attachExtensions(ctx context.Context, s project.Session, turn *agent.LocalTurn, key string) func() {
@@ -63,6 +64,14 @@ func (r *Engine) attachExtensions(ctx context.Context, s project.Session, turn *
 			server := v.Server()
 			if server.Command != "" {
 				server.Command = cfg.Tools.Command(server.Command)
+			}
+			if server.TokenEnv != "" {
+				resolution, resolveErr := settings.ResolveSecret(cfg.Root, server.TokenEnv)
+				if resolveErr != nil || resolution.Value == "" {
+					r.mainEvent("tool_unavailable", s, v.Name+" · missing tool MCP credential")
+					continue
+				}
+				server.Token = resolution.Value
 			}
 			endpoints, close, err := r.openExtension(ctx, s, server, v.Lifetime, previous, retained)
 			if err != nil {

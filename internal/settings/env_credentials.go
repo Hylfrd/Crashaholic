@@ -84,8 +84,9 @@ func (c Config) ContestTokenEnv(id string) string {
 	return DefaultMCPTokenEnv(id)
 }
 
-// ReadEnvSecret is the only credential read path. Empty means the variable is
-// not set; there is no private-file fallback.
+// ReadEnvSecret reads only the process environment. Runtime configuration uses
+// ResolveSecret so an empty or missing variable can fall back to the encrypted
+// credential store.
 func ReadEnvSecret(name string) (string, error) {
 	name = strings.TrimSpace(name)
 	if !ValidEnvName(name) {
@@ -95,17 +96,7 @@ func ReadEnvSecret(name string) (string, error) {
 	if !ok {
 		return "", nil
 	}
-	value = strings.TrimSpace(value)
-	if value == "" {
-		return "", nil
-	}
-	if strings.ContainsAny(value, "\r\n\x00") || len(value) > 64<<10 {
-		return "", errors.New("环境变量 " + name + " 中的凭据格式无效")
-	}
-	if len(value) >= 7 && strings.EqualFold(value[:6], "Bearer") && (value[6] == ' ' || value[6] == '\t') {
-		value = strings.TrimSpace(value[7:])
-	}
-	return value, nil
+	return normalizeSecret(name, value)
 }
 
 func EnvSecretConfigured(name string) bool {

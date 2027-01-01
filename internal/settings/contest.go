@@ -112,11 +112,11 @@ func (c Config) HasContestToken(id string) (bool, error) {
 	if _, ok := c.Servers[id]; !ok {
 		return false, errors.New("未配置比赛 MCP")
 	}
-	token, err := ReadEnvSecret(c.ContestTokenEnv(id))
+	resolution, err := ResolveSecret(c.Root, c.ContestTokenEnv(id))
 	if err != nil {
 		return false, err
 	}
-	return token != "", nil
+	return resolution.Value != "", nil
 }
 
 func (c Config) OpenContest(ctx context.Context, id string) (*contest.Client, error) {
@@ -124,9 +124,46 @@ func (c Config) OpenContest(ctx context.Context, id string) (*contest.Client, er
 	if !ok {
 		return nil, errors.New("未配置比赛 MCP")
 	}
-	token, err := ReadEnvSecret(c.ContestTokenEnv(id))
+	resolution, err := ResolveSecret(c.Root, c.ContestTokenEnv(id))
 	if err != nil {
 		return nil, err
 	}
-	return contest.OpenWithToken(ctx, server, token)
+	if server.URL != "" && len(server.Headers) != 0 {
+		server.HeaderValues = map[string]string{}
+		for name, template := range server.Headers {
+			envName, err := contest.HeaderTemplateEnv(template)
+			if err != nil {
+				return nil, err
+			}
+			resolution, err := ResolveSecret(c.Root, envName)
+			if err != nil {
+				return nil, err
+			}
+			value, err := contest.ApplyHeaderTemplate(template, resolution.Value)
+			if err != nil {
+				return nil, err
+			}
+			server.HeaderValues[name] = value
+		}
+	} else if server.URL == "" && len(server.Headers) != 0 {
+		server.HeaderValues = map[string]string{}
+		server.EnvValue = map[string]string{}
+		for name, template := range server.Headers {
+			envName, err := contest.HeaderTemplateEnv(template)
+			if err != nil {
+				return nil, err
+			}
+			resolution, err := ResolveSecret(c.Root, envName)
+			if err != nil {
+				return nil, err
+			}
+			value, err := contest.ApplyHeaderTemplate(template, resolution.Value)
+			if err != nil {
+				return nil, err
+			}
+			server.HeaderValues[name] = value
+			server.EnvValue[envName] = resolution.Value
+		}
+	}
+	return contest.OpenWithToken(ctx, server, resolution.Value)
 }

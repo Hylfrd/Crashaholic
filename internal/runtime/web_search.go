@@ -120,7 +120,8 @@ func (r *Engine) webSearch() tool.CoreTool {
 		if !cfg.Search.TextEnabled {
 			return nil, errors.New("DeepSeek 文本搜索已在全局设置中关闭")
 		}
-		key, err := settings.ReadDeepSeekSearchKey(cfg.Search)
+		resolution, err := cfg.DeepSeekSearchKey()
+		key := resolution.Value
 		if err != nil {
 			return nil, err
 		}

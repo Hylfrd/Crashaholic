@@ -30,9 +30,10 @@ type Config struct {
 	// as "Bearer ${COMPETITION_TOKEN}". Literal credential values are rejected.
 	Headers map[string]string `json:"headers,omitempty" toml:"headers,omitempty"`
 	// WorkDir and Env are runtime-only values for project-local adapters.
-	WorkDir  string            `json:"-" toml:"-"`
-	Env      map[string]string `json:"-" toml:"-"`
-	EnvValue map[string]string `json:"-" toml:"-"`
+	WorkDir      string            `json:"-" toml:"-"`
+	Env          map[string]string `json:"-" toml:"-"`
+	EnvValue     map[string]string `json:"-" toml:"-"`
+	HeaderValues map[string]string `json:"-" toml:"-"`
 }
 
 type Client struct {
@@ -52,7 +53,7 @@ type Client struct {
 const maxResponse = 32 << 20
 
 var (
-	ErrUnauthorized = errors.New("比赛 MCP 未授权或凭据已失效，请检查对应的 Token 环境变量")
+	ErrUnauthorized = errors.New("比赛 MCP 未授权或凭据已失效，请检查对应的环境变量或本地加密凭据")
 	ErrForbidden    = errors.New("比赛 MCP 拒绝访问，请核对账号权限和所选 Agent")
 )
 
@@ -72,16 +73,20 @@ func OpenWithToken(ctx context.Context, cfg Config, token string) (*Client, erro
 	}
 	c := &Client{cfg: cfg, version: "2025-06-18", token: token, headers: http.Header{}}
 	for name, template := range cfg.Headers {
-		value, err := ResolveHeaderTemplate(template)
-		if err != nil {
-			return nil, fmt.Errorf("invalid MCP header %s", name)
+		value, resolved := cfg.HeaderValues[name]
+		if !resolved {
+			var err error
+			value, err = ResolveHeaderTemplate(template)
+			if err != nil {
+				return nil, fmt.Errorf("invalid MCP header %s", name)
+			}
 		}
 		c.headers.Set(name, value)
 	}
 	if cfg.TokenEnv != "" && c.token == "" {
 		c.token = os.Getenv(cfg.TokenEnv)
 		if c.token == "" {
-			return nil, errors.New("missing MCP credential environment variable")
+			return nil, errors.New("missing MCP credential")
 		}
 	}
 	if cfg.URL != "" {
@@ -118,12 +123,15 @@ func OpenWithToken(ctx context.Context, cfg Config, token string) (*Client, erro
 		if cfg.TokenEnv != "" && c.token != "" {
 			cmd.Env = secureenv.WithValue(cmd.Env, cfg.TokenEnv, c.token)
 		}
-		for _, template := range cfg.Headers {
+		for headerName, template := range cfg.Headers {
+			if _, resolved := cfg.HeaderValues[headerName]; resolved {
+				continue
+			}
 			name, err := HeaderTemplateEnv(template)
 			if err != nil {
 				return nil, errors.New("invalid MCP header environment template")
 			}
-			if value, ok := os.LookupEnv(name); ok {
+			if value, ok := os.LookupEnv(name); ok && strings.TrimSpace(value) != "" {
 				cmd.Env = secureenv.WithValue(cmd.Env, name, value)
 			}
 		}

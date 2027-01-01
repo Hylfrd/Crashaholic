@@ -27,13 +27,8 @@ func apiPreferences(c settings.Config, id string) []preference {
 		return nil
 	}}
 	envName := profile.EffectiveTokenEnv(id)
-	status := "未设置"
-	if value, err := settings.ReadEnvSecret(envName); err != nil {
-		status = "格式错误"
-	} else if value != "" {
-		status = "已设置"
-	}
-	tokenEnv := preference{label: "Token 变量", section: "api", value: envName, hint: "只保存环境变量名；凭据从进程环境读取", set: func(next *settings.Config, value string) error {
+	status := credentialStatusLabel(c.Root, envName)
+	tokenEnv := preference{label: "Token 变量", section: "api", value: envName, hint: "只保存变量名；非空环境变量优先，否则读取本地加密凭据", set: func(next *settings.Config, value string) error {
 		name := strings.TrimSpace(value)
 		if !settings.ValidEnvName(name) {
 			return errors.New("请输入有效的环境变量名，例如 COMPETITION_TOKEN")
@@ -47,7 +42,8 @@ func apiPreferences(c settings.Config, id string) []preference {
 		return nil
 	}}
 	tokenStatus := preference{label: "Token 状态", display: status}
-	return []preference{endpoint, tokenEnv, tokenStatus}
+	tokenValue := encryptedCredentialField(c.Root, envName)
+	return []preference{endpoint, tokenEnv, tokenValue, tokenStatus}
 }
 
 func sdkPreferences(c settings.Config, id string) []preference {
@@ -76,13 +72,8 @@ func sdkPreferences(c settings.Config, id string) []preference {
 		return nil
 	}}
 	envName := profile.EffectiveTokenEnv(id)
-	status := "未设置"
-	if value, err := settings.ReadEnvSecret(envName); err != nil {
-		status = "格式错误"
-	} else if value != "" {
-		status = "已设置"
-	}
-	tokenEnv := preference{label: "Token 变量", section: "sdk", value: envName, hint: "只保存环境变量名；凭据从进程环境读取", set: func(next *settings.Config, value string) error {
+	status := credentialStatusLabel(c.Root, envName)
+	tokenEnv := preference{label: "Token 变量", section: "sdk", value: envName, hint: "只保存变量名；非空环境变量优先，否则读取本地加密凭据", set: func(next *settings.Config, value string) error {
 		name := strings.TrimSpace(value)
 		if !settings.ValidEnvName(name) {
 			return errors.New("请输入有效的环境变量名，例如 COMPETITION_TOKEN")
@@ -96,7 +87,8 @@ func sdkPreferences(c settings.Config, id string) []preference {
 		return nil
 	}}
 	tokenStatus := preference{label: "Token 状态", display: status}
-	return []preference{python, endpoint, tokenEnv, tokenStatus}
+	tokenValue := encryptedCredentialField(c.Root, envName)
+	return []preference{python, endpoint, tokenEnv, tokenValue, tokenStatus}
 }
 
 func (a *app) checkPlatform(key string) {

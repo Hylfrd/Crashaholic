@@ -61,13 +61,7 @@ func providerPreferences(c settings.Config, id string) []preference {
 		return nil
 	}
 	envName := settings.ProviderKeyEnv(p, id)
-	key, envErr := settings.ReadEnvSecret(envName)
-	status := "未设置"
-	if envErr != nil {
-		status = "格式错误"
-	} else if key != "" {
-		status = "已设置"
-	}
+	status := credentialStatusLabel(c.Root, envName)
 	count := 0
 	for _, m := range c.Models {
 		if m.ProviderID == id {
@@ -89,7 +83,7 @@ func providerPreferences(c settings.Config, id string) []preference {
 			c.Providers[id] = p
 			return nil
 		}},
-		{label: "密钥变量", section: "providers", value: envName, hint: "只保存环境变量名；凭据从进程环境读取", set: func(c *settings.Config, v string) error {
+		{label: "密钥变量", section: "providers", value: envName, hint: "只保存变量名；非空环境变量优先，否则读取本地加密凭据", set: func(c *settings.Config, v string) error {
 			name := strings.TrimSpace(v)
 			if !settings.ValidEnvName(name) {
 				return errors.New("请输入有效的环境变量名，例如 CTFAGENT_PROVIDER_OPENAI_API_KEY")
@@ -101,6 +95,7 @@ func providerPreferences(c settings.Config, id string) []preference {
 			c.Providers[id] = p
 			return nil
 		}},
+		encryptedCredentialField(c.Root, envName),
 		{label: "密钥状态", display: status},
 		{label: "获取模型列表", value: fmt.Sprintf("已配置 %d 个", count), action: func(a *app) { a.fetchModels(id) }},
 	}

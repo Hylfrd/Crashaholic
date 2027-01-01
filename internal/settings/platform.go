@@ -140,21 +140,21 @@ func (c Config) ResolvePlatform(key string) (ResolvedPlatform, error) {
 		if !ok {
 			return ResolvedPlatform{}, errors.New("未配置比赛 API")
 		}
-		token, err := ReadEnvSecret(profile.EffectiveTokenEnv(id))
+		resolution, err := ResolveSecret(c.Root, profile.EffectiveTokenEnv(id))
 		if err != nil {
 			return ResolvedPlatform{}, err
 		}
-		return ResolvedPlatform{Kind: kind, ID: id, Endpoint: profile.Endpoint, Token: token}, nil
+		return ResolvedPlatform{Kind: kind, ID: id, Endpoint: profile.Endpoint, Token: resolution.Value}, nil
 	case AccessSDK:
 		profile, ok := c.SDKs[id]
 		if !ok {
 			return ResolvedPlatform{}, errors.New("未配置比赛 SDK")
 		}
-		token, err := ReadEnvSecret(profile.EffectiveTokenEnv(id))
+		resolution, err := ResolveSecret(c.Root, profile.EffectiveTokenEnv(id))
 		if err != nil {
 			return ResolvedPlatform{}, err
 		}
-		return ResolvedPlatform{Kind: kind, ID: id, Endpoint: profile.Endpoint, Python: profile.Python, Token: token}, nil
+		return ResolvedPlatform{Kind: kind, ID: id, Endpoint: profile.Endpoint, Python: profile.Python, Token: resolution.Value}, nil
 	default:
 		return ResolvedPlatform{}, errors.New("该接入方式不是比赛 API 或 SDK")
 	}

@@ -75,5 +75,14 @@ func ResolveHeaderTemplate(template string) (string, error) {
 	if strings.ContainsAny(value, "\r\n\x00") {
 		return "", fmt.Errorf("environment variable %s contains invalid header bytes", name)
 	}
+	return ApplyHeaderTemplate(template, value)
+}
+
+func ApplyHeaderTemplate(template, value string) (string, error) {
+	template = strings.TrimSpace(template)
+	match := headerEnvPattern.FindStringSubmatch(template)
+	if match == nil || strings.TrimSpace(value) == "" || strings.ContainsAny(value, "\x00\r\n") {
+		return "", errors.New("invalid HTTP header value or environment template")
+	}
 	return match[1] + strings.TrimSpace(value), nil
 }
