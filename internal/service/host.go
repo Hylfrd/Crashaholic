@@ -27,7 +27,8 @@ type Request struct {
 	Uploads                        []project.Upload
 	Before, Next                   rt.Options
 	TurnID, StartedMS              int64
-	AutoMaxChallenges              int `json:"auto_max_challenges,omitempty"`
+	AutoMaxChallenges              int  `json:"auto_max_challenges,omitempty"`
+	OmitAutoStatus                 bool `json:"omit_auto_status,omitempty"`
 }
 type ProjectState struct {
 	project.Info
@@ -154,36 +155,29 @@ func (h *host) close() {
 	}
 }
 
-func (h *host) list() ([]ProjectState, error) {
-	h.mu.RLock()
-	defer h.mu.RUnlock()
-	out := make([]ProjectState, 0, len(h.projects))
-	for _, p := range h.projects {
-		p.mu.Lock()
-		state := ProjectState{Info: p.info}
-		if p.err != nil {
-			state.Error = p.err.Error()
-		} else {
-			o, err := p.r.Options()
-			if err != nil {
-				state.Error = err.Error()
-			} else {
-				state.Options = o
-				if p.auto != nil {
-					status := p.auto.Status()
-					state.Auto = &status
-				}
-				state.Running, state.Queued, err = p.r.P.TurnCounts()
-				if err != nil {
-					state.Error = err.Error()
-				}
-			}
-		}
-		p.mu.Unlock()
-		out = append(out, state)
+func (p *resident) status() ProjectState {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	state := ProjectState{Info: p.info}
+	if p.err != nil {
+		state.Error = p.err.Error()
+		return state
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Dir < out[j].Dir })
-	return out, nil
+	o, err := p.r.Options()
+	if err != nil {
+		state.Error = err.Error()
+		return state
+	}
+	state.Options = o
+	if p.auto != nil {
+		status := p.auto.Status()
+		state.Auto = &status
+	}
+	state.Running, state.Queued, err = p.r.P.TurnCounts()
+	if err != nil {
+		state.Error = err.Error()
+	}
+	return state
 }
 
 func (h *host) create(name, mode string) (project.Info, error) {
@@ -232,16 +226,23 @@ func (h *host) handle(q Request) (any, error) {
 	switch q.Action {
 	case "ping":
 		return os.Getpid(), nil
-	case "status":
-		rows, err := h.list()
-		return Status{PID: os.Getpid(), Projects: rows}, err
-	case "list":
-		rows, err := h.list()
-		list := make([]project.Info, len(rows))
-		for i := range rows {
-			list[i] = rows[i].Info
+	case "list", "status":
+		h.mu.RLock()
+		defer h.mu.RUnlock()
+		// Resident metadata is immutable; listing it needs no runtime or DB access.
+		list := make([]project.Info, 0, len(h.projects))
+		for _, p := range h.projects {
+			list = append(list, p.info)
 		}
-		return list, err
+		sort.Slice(list, func(i, j int) bool { return list[i].Dir < list[j].Dir })
+		if q.Action == "list" {
+			return list, nil
+		}
+		rows := make([]ProjectState, len(list))
+		for i, info := range list {
+			rows[i] = h.projects[info.ID].status()
+		}
+		return Status{PID: os.Getpid(), Projects: rows}, nil
 	case "create":
 		return h.create(q.Project, q.Mode)
 	case "delete_confirmed":
@@ -319,7 +320,7 @@ func (h *host) handle(q Request) (any, error) {
 		}
 		state["usage"] = usage
 		state["summary"], err = r.ProjectSummary(usage)
-		if p.auto != nil {
+		if p.auto != nil && !q.OmitAutoStatus {
 			state["auto"] = p.auto.Status()
 		}
 		return state, err

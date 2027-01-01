@@ -16,6 +16,43 @@ import (
 	"github.com/Hylfrd/Crashaholic/internal/settings"
 )
 
+func TestProjectListAndSnapshotCompatibility(t *testing.T) {
+	h, err := newHost(t.Context(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.close()
+	info, err := h.create("fixture", "auto")
+	if err != nil {
+		t.Fatal(err)
+	}
+	unavailable := project.Info{ID: "missing", Dir: "!"}
+	h.projects[unavailable.ID] = &resident{info: unavailable, err: os.ErrNotExist}
+	var list []project.Info
+	if err := h.handleValue(Request{Action: "list"}, &list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 2 || list[0] != unavailable || list[1] != info {
+		t.Fatalf("project list = %+v", list)
+	}
+	var status Status
+	if err := h.handleValue(Request{Action: "status"}, &status); err != nil {
+		t.Fatal(err)
+	}
+	if len(status.Projects) != 2 || status.Projects[0].Error == "" || status.Projects[1].Auto == nil {
+		t.Fatalf("project status = %+v", status)
+	}
+	for _, omit := range []bool{false, true} {
+		var snapshot map[string]json.RawMessage
+		if err := h.handleValue(Request{Action: "snapshot", Project: info.ID, OmitAutoStatus: omit}, &snapshot); err != nil {
+			t.Fatal(err)
+		}
+		if _, present := snapshot["auto"]; present == omit || snapshot["project"] == nil || snapshot["summary"] == nil {
+			t.Fatalf("omit=%t: unexpected snapshot fields: %v", omit, snapshot)
+		}
+	}
+}
+
 func TestAutomaticPolicyActionsOnlyAffectAutomaticProjects(t *testing.T) {
 	root := t.TempDir()
 	autoProject, err := project.Create(root, "automatic", "auto")

@@ -119,7 +119,7 @@ func (b *backend) snapshot() (board, error) {
 			HintsUsed        int                              `json:"hints_used"`
 		}
 	}
-	if err := b.call(service.Request{Action: "snapshot"}, &raw); err != nil {
+	if err := b.call(service.Request{Action: "snapshot", OmitAutoStatus: true}, &raw); err != nil {
 		return board{}, err
 	}
 	info, opts, usage := raw.Project, raw.Options, raw.Usage
