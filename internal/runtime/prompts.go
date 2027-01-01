@@ -99,6 +99,8 @@ const commandCheckpointInstructions = `Command Checkpoint：
 - Checkpoint 完全由你决定何时创建、保存什么，以及何时从哪份 Checkpoint 继续；宿主不会因环境更新、Solver 完成、版本变化或暂停自动创建。
 - 当你要结束一个做题阶段、准备长期等待、上下文已经很重，或需要把指挥工作交给新的 Command 时，用 checkpoint_save 保存当前进度、关键产物、仍有效的判断、已排除方向、未决点和下一步。
 - 它只记录做题进度和 Command 生命周期。环境槽位变化、短期完成回报和普通中间产物不需要创建 Checkpoint。
+- 需要纠正当前版本 Checkpoint 的内容时用 checkpoint_edit；确认一份 Checkpoint 已无用或内容有误时用 checkpoint_delete。删除是软删除，不会出现在 read/latest/list 中。
+- checkpoint_list 使用 limit 与 offset 分页并返回 total/has_more；不要为了找一份已知 ID 的 Checkpoint 翻页，直接 checkpoint_read。
 - 写完 Checkpoint 后默认仍在原 Command 继续。确需继任时，在本轮最终回报中明确给出 checkpoint_id、需要继任的原因和当前状态，由 Triage 创建同版本的新 Command。
 - 接手继任时先 checkpoint_read(checkpoint_id)，再核对实际文件、环境槽位和已有任务，只接续当前仍需做的工作。`
 

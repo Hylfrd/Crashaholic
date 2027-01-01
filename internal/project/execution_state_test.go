@@ -95,6 +95,71 @@ func TestCommandCheckpointIsOwnedByCommandSession(t *testing.T) {
 	}
 }
 
+func TestLegacyCommandCheckpointMigrationEditAndDelete(t *testing.T) {
+	p, err := Create(t.TempDir(), "checkpoint-migration", "manual")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	c, _, err := p.Import(Input{Name: "task", Source: "manual", Description: "solve"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	triage, err := p.NewSession(c.ID, p.Info.MainID, "triage")
+	if err != nil {
+		t.Fatal(err)
+	}
+	command, err := p.NewSession(c.ID, triage.ID, "command")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.DB.Exec(`CREATE TABLE command_checkpoints (
+ id TEXT PRIMARY KEY,
+ challenge_id TEXT NOT NULL REFERENCES challenges(id),
+ session_id TEXT NOT NULL REFERENCES sessions(id),
+ version INTEGER NOT NULL,
+ content TEXT NOT NULL,
+ created_ms INTEGER NOT NULL
+)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.DB.Exec(`INSERT INTO command_checkpoints
+ (id,challenge_id,session_id,version,content,created_ms) VALUES('legacy',?,?,?,?,1234)`,
+		c.ID, command.ID, c.Version, "legacy content"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := p.CommandCheckpoint("legacy", c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Revision != 1 || got.UpdatedMS != 1234 || got.DeletedMS != 0 {
+		t.Fatalf("migrated checkpoint=%+v", got)
+	}
+	edited, changed, err := p.EditCommandCheckpoint(command.ID, "legacy", "new content")
+	if err != nil || !changed || edited.Revision != 2 || edited.Content != "new content" {
+		t.Fatalf("edited=%+v changed=%v err=%v", edited, changed, err)
+	}
+	deleted, changed, err := p.DeleteCommandCheckpoint(command.ID, "legacy")
+	if err != nil || !changed || deleted.DeletedMS == 0 {
+		t.Fatalf("deleted=%+v changed=%v err=%v", deleted, changed, err)
+	}
+	if _, err := p.CommandCheckpoint("legacy", c.ID); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("deleted checkpoint error=%v", err)
+	}
+	again, changed, err := p.DeleteCommandCheckpoint(command.ID, "legacy")
+	if err != nil || changed || again.DeletedMS == 0 {
+		t.Fatalf("idempotent delete=%+v changed=%v err=%v", again, changed, err)
+	}
+	var events int
+	if err := p.DB.QueryRow(`SELECT count(*) FROM events WHERE kind IN
+ ('command_checkpoint_edited','command_checkpoint_deleted')`).Scan(&events); err != nil {
+		t.Fatal(err)
+	}
+	if events != 2 {
+		t.Fatalf("events=%d, want one edit and one delete", events)
+	}
+}
+
 func TestSolverAssignmentModeAndState(t *testing.T) {
 	p, err := Create(t.TempDir(), "assignments", "manual")
 	if err != nil {
