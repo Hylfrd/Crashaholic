@@ -68,7 +68,7 @@ func (a *app) activity(x, y, w int, s session) {
 	p := a.progress
 	if p.id == 0 {
 		label, color := state(s.State)
-		if a.board.Paused && a.board.Mode == "manual" {
+		if a.board.Options.Paused && a.board.Mode == "manual" {
 			label, color = "已暂停，按 P 继续", gold
 		}
 		a.put(x, y, w, fmt.Sprintf("● 已排队 %d 条 · %s", max(s.Pending, p.queued), label), color, ground, false)

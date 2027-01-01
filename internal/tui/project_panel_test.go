@@ -20,7 +20,7 @@ func TestProjectSettingsEnumKeysAndMouse(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer screen.Fini()
-	a := app{screen: screen, backend: &backend{id: "fixture"}, board: board{Mode: "manual", Paused: true}}
+	a := app{screen: screen, backend: &backend{id: "fixture"}, board: board{Mode: "manual", Options: runtime.Options{Paused: true}}}
 	press := func(k tcell.Key) { a.key(tcell.NewEventKey(k, 0, 0)) }
 	click := func(label string) {
 		t.Helper()

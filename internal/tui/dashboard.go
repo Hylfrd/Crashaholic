@@ -365,7 +365,7 @@ func (a *app) dashboard() {
 		} else {
 			pause = "手动启动赛程"
 		}
-	} else if b.Paused {
+	} else if b.Options.Paused {
 		pause = "继续"
 	}
 	hint := "↑↓ 题目   ←→ 会话   Enter " + action + "   P " + pause + "   Esc " + back

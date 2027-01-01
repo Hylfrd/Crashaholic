@@ -2,7 +2,6 @@ package tui
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 
@@ -66,28 +65,8 @@ func (a *app) runAction(action historyAction) {
 			} else {
 				result.note = "已复制 Flag"
 			}
-		case project.ActionDownloadArtifact:
-			if backend == nil {
-				result.err = errors.New("后台未连接")
-				break
-			}
-			artifact, err := backend.exportArtifact(action.TargetID)
-			if err != nil {
-				result.err = fmt.Errorf("文件不可下载：%w", err)
-				break
-			}
-			dest, err := saveFn(ctx, artifact)
-			if err != nil {
-				result.err = fmt.Errorf("保存失败：%w", err)
-				break
-			}
-			result.note = "已保存到 " + filepathForNote(dest)
-		case project.ActionDownloadArtifactPath:
-			if backend == nil {
-				result.err = errors.New("后台未连接")
-				break
-			}
-			artifact, err := backend.exportArtifactPath(action.TargetID, action.Copy)
+		case project.ActionDownloadArtifact, project.ActionDownloadArtifactPath:
+			artifact, err := backend.exportArtifact(action)
 			if err != nil {
 				result.err = fmt.Errorf("文件不可下载：%w", err)
 				break

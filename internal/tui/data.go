@@ -16,7 +16,6 @@ type board struct {
 	Summary    runtime.ProjectUsage
 	Phase      string
 	Name, Mode string
-	Paused     bool
 	Topics     []topic
 }
 
@@ -85,18 +84,16 @@ func (b *backend) call(q service.Request, dst any) error {
 	return b.client.Call(q, dst)
 }
 
-func (b *backend) exportArtifact(id string) (project.ArtifactDownload, error) {
+func (b *backend) exportArtifact(action historyAction) (project.ArtifactDownload, error) {
+	req := service.Request{Action: "artifact-export"}
+	if action.Kind == project.ActionDownloadArtifactPath {
+		req.Command.Session = action.TargetID
+		req.ArtifactPath = action.Copy
+	} else {
+		req.ArtifactID = action.TargetID
+	}
 	var out project.ArtifactDownload
-	err := b.call(service.Request{Action: "artifact-export", ArtifactID: id}, &out)
-	return out, err
-}
-
-func (b *backend) exportArtifactPath(sessionID, path string) (project.ArtifactDownload, error) {
-	var out project.ArtifactDownload
-	err := b.call(service.Request{
-		Action: "artifact-export", ArtifactPath: path,
-		Command: service.Command{Session: sessionID},
-	}, &out)
+	err := b.call(req, &out)
 	return out, err
 }
 
@@ -126,7 +123,7 @@ func (b *backend) snapshot() (board, error) {
 		return board{}, err
 	}
 	info, opts, usage := raw.Project, raw.Options, raw.Usage
-	view := board{Name: info.Name, Mode: info.Mode, Options: opts, Summary: raw.Summary, Paused: opts.Paused}
+	view := board{Name: info.Name, Mode: info.Mode, Options: opts, Summary: raw.Summary}
 	phase := service.ProjectState{Info: info, Options: opts}
 	team := func(states []runtime.SessionState) []session {
 		out := make([]session, len(states))
@@ -146,10 +143,7 @@ func (b *backend) snapshot() (board, error) {
 				u.Context = 0
 			}
 			u.Model = model.Name
-			u.Window = b.cfg.WindowK(s.Role) * 1000
-			if u.Active != "" {
-				u.Window = cfg.WindowK(s.Role) * 1000
-			}
+			u.Window = cfg.WindowK(s.Role) * 1000
 			out[i] = session{SessionTokens: u, ID: s.ID, Role: s.Role, State: s.State, Pending: s.Pending,
 				ExecutionMode: s.ExecutionMode}
 		}
