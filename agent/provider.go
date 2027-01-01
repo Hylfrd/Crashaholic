@@ -36,10 +36,6 @@ type Config struct {
 	// optionally with user:pass@ credentials). Empty means direct — it does NOT
 	// fall back to the standard *_PROXY environment variables.
 	Proxy string
-	// RatePerSecond / RatePerMinute cap the shared request rate across ALL agents
-	// using the provider (0 = that window unlimited).
-	RatePerSecond float64
-	RatePerMinute float64
 	// ContextWindowK is the model's context window in K tokens (user-configured),
 	// used to size compaction thresholds. 0 = default; see CompactionWindow.
 	ContextWindowK int
@@ -160,29 +156,16 @@ func (c Config) Provider() string {
 	return "anthropic"
 }
 
-// NewProvider builds a provider with its own HTTP request limiter. Every HTTP
-// attempt counts toward both rolling rate windows.
+// NewProvider builds a provider for one model session.
 func (c Config) NewProvider() (llm.Provider, error) {
-	return c.NewProviderWithLimiter(&RequestLimiter{})
-}
-
-// NewProviderWithLimiter reuses quota history across provider rebuilds. Callers
-// sharing a profile must retain the same limiter outside their provider cache.
-func (c Config) NewProviderWithLimiter(limiter *RequestLimiter) (llm.Provider, error) {
 	client, err := modelHTTPClient(c.Proxy, c.SessionHeaderKey)
 	if err != nil {
 		return nil, err
 	}
-	return c.newProvider(client, limiter)
+	return c.newProvider(client)
 }
 
-func (c Config) newProvider(client *http.Client, limiter *RequestLimiter) (llm.Provider, error) {
-	if limiter == nil {
-		limiter = &RequestLimiter{}
-	}
-	if err := limiter.configure(c.RatePerSecond, c.RatePerMinute); err != nil {
-		return nil, err
-	}
+func (c Config) newProvider(client *http.Client) (llm.Provider, error) {
 	if len(c.Images) > 0 || c.toolImages != nil {
 		transport, err := newVisionTransport(client.Transport, c)
 		if err != nil {
@@ -194,7 +177,6 @@ func (c Config) newProvider(client *http.Client, limiter *RequestLimiter) (llm.P
 		c.Images = nil
 		c.toolImages = nil
 	}
-	client.Transport = rateLimitedTransport{base: client.Transport, limiter: limiter}
 	if !c.DisableVendorOptimizations && c.Format == llm.FormatOpenAIResponses && IsDeepSeekFlash(c.Model) {
 		return newFlashResponsesProvider(c, client)
 	}
