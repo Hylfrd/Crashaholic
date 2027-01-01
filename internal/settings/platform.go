@@ -59,7 +59,7 @@ func (c SDKConfig) Validate(id string) error {
 		return errors.New("Python 路径不能为空或包含控制字符")
 	}
 	if !ValidContestEndpoint(c.Endpoint) {
-		return errors.New("比赛 SDK 地址须为 HTTPS；本机测试可使用 loopback HTTP，且不得包含凭据、查询或片段")
+		return errors.New("比赛平台 Base URL 须为 HTTPS；本机测试可使用 loopback HTTP，且不得包含凭据、查询或片段")
 	}
 	if c.TokenEnv != "" && !ValidEnvName(c.TokenEnv) {
 		return errors.New("比赛 SDK Token 环境变量名无效")

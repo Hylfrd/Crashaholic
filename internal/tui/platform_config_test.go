@@ -66,9 +66,50 @@ func TestSettingsShowsMCPAPISDKAsSeparateTabs(t *testing.T) {
 	}
 	a.prefs = preferences{page: sdkPage}
 	got = text()
-	for _, want := range []string{"local", "Python", "跳过 VPN 检查", "Token", "验证连接"} {
+	for _, want := range []string{"local", "Python", "Base URL", "跳过 VPN 检查", "Token", "验证连接"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("SDK settings missing %q:\n%s", want, got)
+		}
+	}
+}
+
+func TestEmptyAPISDKPagesDoNotShowExplanations(t *testing.T) {
+	cfg, err := settings.Load(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	screen := tcell.NewSimulationScreen("UTF-8")
+	if err := screen.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer screen.Fini()
+	screen.SetSize(140, 24)
+	render := func(a *app) string {
+		t.Helper()
+		a.draw()
+		var out strings.Builder
+		for y := range a.h {
+			for x := 0; x < a.w; {
+				r, _, _, width := screen.GetContent(x, y)
+				out.WriteRune(r)
+				x += max(1, width)
+			}
+			out.WriteByte('\n')
+		}
+		return out.String()
+	}
+	for _, page := range []int{apiPage, sdkPage} {
+		a := app{ctx: t.Context(), cfg: cfg, settings: true, prefs: preferences{page: page}, screen: screen}
+		got := render(&a)
+		for _, unwanted := range []string{"地址与 Token 分开保存", "使用本机 Python 环境"} {
+			if strings.Contains(got, unwanted) {
+				t.Fatalf("page %d still contains explanatory text %q:\n%s", page, unwanted, got)
+			}
+		}
+		a.key(tcell.NewEventKey(tcell.KeyRune, 'N', 0))
+		got = render(&a)
+		if strings.Contains(got, "输入 名称 地址") {
+			t.Fatalf("page %d add dialog still contains input prose:\n%s", page, got)
 		}
 	}
 }

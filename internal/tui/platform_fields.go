@@ -66,7 +66,7 @@ func sdkPreferences(c settings.Config, id string) []preference {
 		next.SDKs[id] = candidate
 		return nil
 	}}
-	endpoint := preference{label: "地址", section: "sdk", value: profile.Endpoint, hint: "比赛 SDK 使用的 API 根地址", set: func(next *settings.Config, value string) error {
+	endpoint := preference{label: "Base URL", section: "sdk", value: profile.Endpoint, set: func(next *settings.Config, value string) error {
 		if !settings.ValidContestEndpoint(value) {
 			return errors.New("请填写 HTTPS 地址（本机可用 HTTP），不含凭据、查询或片段")
 		}

@@ -121,10 +121,8 @@ func (a *app) configView() {
 			a.put(x, y, w, "按 N 添加提供商 · 预设或自定义模型 API", mint, ground, true)
 		} else if p.page == 3 {
 			a.put(x, y, w, "直接粘贴比赛 MCP JSON，或按 N 添加服务", text, ground, false)
-		} else if p.page == apiPage {
-			a.put(x, y, w, "按 N 添加比赛 API · 地址与 Token 分开保存", text, ground, false)
-		} else if p.page == sdkPage {
-			a.put(x, y, w, "按 N 添加比赛 SDK · 使用本机 Python 环境", text, ground, false)
+		} else if p.page == apiPage || p.page == sdkPage {
+			// The tab and N key already describe the available action.
 		} else {
 			a.put(x, y, w, "运行设置", white, ground, true)
 		}

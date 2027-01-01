@@ -204,7 +204,7 @@ func (p *preferences) newEntry() preference {
 		if p.page == sdkPage {
 			kind, label, section = settings.AccessSDK, "新比赛 SDK", "sdk"
 		}
-		return preference{label: label, section: section, hint: "输入 名称 地址，用空格分开", set: func(c *settings.Config, v string) error {
+		return preference{label: label, section: section, set: func(c *settings.Config, v string) error {
 			parts := strings.Fields(v)
 			if len(parts) != 2 || !aliasName.MatchString(parts[0]) {
 				return errors.New("请填写接入名称和地址")
