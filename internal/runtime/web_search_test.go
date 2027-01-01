@@ -164,9 +164,7 @@ func TestWebSearchIsSnippetFirstWithReadableStoredResponse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := settings.SetDeepSeekSearchKey(cfg.Root, cfg.Search.BaseURL, "search-test-key"); err != nil {
-		t.Fatal(err)
-	}
+	t.Setenv("CTFAGENT_SEARCH_DEEPSEEK_API_KEY", "search-test-key")
 	p, err := project.Create(cfg.Root, "search", "manual")
 	if err != nil {
 		t.Fatal(err)

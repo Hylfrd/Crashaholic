@@ -14,27 +14,28 @@ func TestDeepSeekSearchPreferences(t *testing.T) {
 		t.Fatal(err)
 	}
 	fields := searchPreferences(cfg)
-	if len(fields) != 9 || !fields[0].heading || fields[0].label != "DeepSeek 文本搜索" || fields[1].label != "启用文本搜索" || fields[6].label != "DeepSeek 图片搜索" || !fields[6].heading || fields[7].label != "启用图片搜索" || fields[8].label != "图片结果数量" {
+	if len(fields) != 10 || !fields[0].heading || fields[0].label != "DeepSeek 文本搜索" || fields[1].label != "启用文本搜索" || fields[7].label != "DeepSeek 图片搜索" || !fields[7].heading || fields[8].label != "启用图片搜索" || fields[9].label != "图片结果数量" {
 		t.Fatalf("unexpected fields: %#v", fields)
 	}
-	a := &app{}
-	if err := fields[3].submit(a, "ds-key"); err != nil {
+	const envName = "CTF_TEST_SEARCH_KEY"
+	t.Setenv(envName, "ds-key")
+	if err := fields[3].set(&cfg, envName); err != nil {
 		t.Fatal(err)
 	}
-	key, err := settings.ReadDeepSeekSearchKey(cfg.Root, cfg.Search.BaseURL)
-	if err != nil || key != "ds-key" || a.note == "" {
-		t.Fatal(key, err, a.note)
+	key, err := settings.ReadDeepSeekSearchKey(cfg.Search)
+	if err != nil || key != "ds-key" || cfg.Search.APIKeyEnv != envName {
+		t.Fatal(key, err, cfg.Search.APIKeyEnv)
 	}
-	if err := fields[4].set(&cfg, "12"); err != nil || cfg.Search.Count != 12 {
+	if err := fields[5].set(&cfg, "12"); err != nil || cfg.Search.Count != 12 {
 		t.Fatal(err, cfg.Search.Count)
 	}
 	if err := fields[1].set(&cfg, "关闭"); err != nil || cfg.Search.TextEnabled {
 		t.Fatal(err, cfg.Search.TextEnabled)
 	}
-	if err := fields[7].set(&cfg, "开启"); err != nil || !cfg.Search.ImageEnabled {
+	if err := fields[8].set(&cfg, "开启"); err != nil || !cfg.Search.ImageEnabled {
 		t.Fatal(err, cfg.Search.ImageEnabled)
 	}
-	if err := fields[8].set(&cfg, "30"); err != nil || cfg.Search.ImageCount != 30 {
+	if err := fields[9].set(&cfg, "30"); err != nil || cfg.Search.ImageCount != 30 {
 		t.Fatal(err, cfg.Search.ImageCount)
 	}
 }
@@ -52,14 +53,16 @@ func TestSearchSettingsSections(t *testing.T) {
 	s.SetSize(72, 20)
 	a := app{cfg: cfg, screen: s, settings: true, ctx: t.Context(), prefs: preferences{page: searchPage}}
 	var out strings.Builder
-	for page := 0; page < 2; page++ {
+	for _, row := range []int{0, 7} {
+		a.prefs.row = row
 		a.draw()
-		cells, _, _ := s.GetContents()
-		for _, cell := range cells {
-			out.WriteString(string(cell.Runes))
-		}
-		for range 6 {
-			a.configKey(tcell.NewEventKey(tcell.KeyDown, 0, 0))
+		for y := 0; y < a.h; y++ {
+			for x := 0; x < a.w; {
+				r, _, _, width := s.GetContent(x, y)
+				out.WriteRune(r)
+				x += max(1, width)
+			}
+			out.WriteByte('\n')
 		}
 	}
 	got := out.String()

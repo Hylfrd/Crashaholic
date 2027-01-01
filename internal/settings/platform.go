@@ -1,9 +1,7 @@
 package settings
 
 import (
-	"crypto/sha256"
 	"errors"
-	"fmt"
 	"sort"
 	"strings"
 )
@@ -17,6 +15,7 @@ const (
 // APIConfig is a direct HTTP competition API profile.
 type APIConfig struct {
 	Endpoint string `toml:"endpoint"`
+	TokenEnv string `toml:"token_env,omitempty"`
 }
 
 func (c *APIConfig) Normalize() {
@@ -30,6 +29,9 @@ func (c APIConfig) Validate(id string) error {
 	if !ValidContestEndpoint(c.Endpoint) {
 		return errors.New("比赛 API 地址须为 HTTPS；本机测试可使用 loopback HTTP，且不得包含凭据、查询或片段")
 	}
+	if c.TokenEnv != "" && !ValidEnvName(c.TokenEnv) {
+		return errors.New("比赛 API Token 环境变量名无效")
+	}
 	return nil
 }
 
@@ -37,6 +39,7 @@ func (c APIConfig) Validate(id string) error {
 type SDKConfig struct {
 	Python       string `toml:"python"`
 	Endpoint     string `toml:"endpoint"`
+	TokenEnv     string `toml:"token_env,omitempty"`
 	SkipVPNCheck bool   `toml:"skip_vpn_check,omitempty"`
 }
 
@@ -57,6 +60,9 @@ func (c SDKConfig) Validate(id string) error {
 	}
 	if !ValidContestEndpoint(c.Endpoint) {
 		return errors.New("比赛 SDK 地址须为 HTTPS；本机测试可使用 loopback HTTP，且不得包含凭据、查询或片段")
+	}
+	if c.TokenEnv != "" && !ValidEnvName(c.TokenEnv) {
+		return errors.New("比赛 SDK Token 环境变量名无效")
 	}
 	return nil
 }
@@ -117,7 +123,7 @@ func PlatformLabel(key string) string {
 }
 
 // ResolvedPlatform is the runtime-facing configuration for API and SDK
-// adapters. MCP continues to use Config.OpenContest and its OAuth flow.
+// adapters. MCP continues to resolve its token through Config.OpenContest.
 type ResolvedPlatform struct {
 	Kind, ID, Endpoint, Python string
 	SkipVPNCheck               bool
@@ -132,7 +138,7 @@ func (c Config) ResolvePlatform(key string) (ResolvedPlatform, error) {
 		if !ok {
 			return ResolvedPlatform{}, errors.New("未配置比赛 API")
 		}
-		token, err := c.platformToken(key, profile.Endpoint)
+		token, err := ReadEnvSecret(profile.EffectiveTokenEnv(id))
 		if err != nil {
 			return ResolvedPlatform{}, err
 		}
@@ -142,7 +148,7 @@ func (c Config) ResolvePlatform(key string) (ResolvedPlatform, error) {
 		if !ok {
 			return ResolvedPlatform{}, errors.New("未配置比赛 SDK")
 		}
-		token, err := c.platformToken(key, profile.Endpoint)
+		token, err := ReadEnvSecret(profile.EffectiveTokenEnv(id))
 		if err != nil {
 			return ResolvedPlatform{}, err
 		}
@@ -151,88 +157,4 @@ func (c Config) ResolvePlatform(key string) (ResolvedPlatform, error) {
 	default:
 		return ResolvedPlatform{}, errors.New("该接入方式不是比赛 API 或 SDK")
 	}
-}
-
-func platformCredentialID(kind, id string) string {
-	raw := kind + "-" + id
-	if credentialID.MatchString(raw) {
-		return raw
-	}
-	sum := sha256.Sum256([]byte(kind + "\x00" + id))
-	return fmt.Sprintf("%s-%x", kind, sum[:20])
-}
-
-func platformCredentialEndpoint(kind, endpoint string) string {
-	return kind + "|" + strings.TrimRight(strings.TrimSpace(endpoint), "/")
-}
-
-func (c Config) PlatformAuthMethod(key string) (string, error) {
-	kind, id := SplitPlatformKey(key)
-	var endpoint string
-	switch kind {
-	case AccessAPI:
-		profile, ok := c.APIs[id]
-		if !ok || profile.Endpoint == "" {
-			return "", errors.New("请先设置比赛 API 地址")
-		}
-		endpoint = profile.Endpoint
-	case AccessSDK:
-		profile, ok := c.SDKs[id]
-		if !ok || profile.Endpoint == "" {
-			return "", errors.New("请先设置比赛 SDK 地址")
-		}
-		endpoint = profile.Endpoint
-	default:
-		return "", errors.New("该接入方式不是比赛 API 或 SDK")
-	}
-	token, err := c.platformToken(key, endpoint)
-	if err != nil || token == "" {
-		return "", err
-	}
-	return "Token", nil
-}
-
-func (c Config) platformToken(key, endpoint string) (string, error) {
-	kind, id := SplitPlatformKey(key)
-	if endpoint == "" {
-		return "", nil
-	}
-	return ReadCredential(c.Root, platformCredentialID(kind, id), platformCredentialEndpoint(kind, endpoint))
-}
-
-func (c Config) SetPlatformToken(key, value string) (Config, error) {
-	kind, id := SplitPlatformKey(key)
-	var endpoint string
-	switch kind {
-	case AccessAPI:
-		profile, ok := c.APIs[id]
-		if !ok || profile.Endpoint == "" {
-			return c, errors.New("请先设置比赛 API 地址")
-		}
-		endpoint = profile.Endpoint
-	case AccessSDK:
-		profile, ok := c.SDKs[id]
-		if !ok || profile.Endpoint == "" {
-			return c, errors.New("请先设置比赛 SDK 地址")
-		}
-		endpoint = profile.Endpoint
-	default:
-		return c, errors.New("该接入方式不是比赛 API 或 SDK")
-	}
-	if strings.TrimSpace(value) == "" {
-		return c, DeleteCredential(c.Root, platformCredentialID(kind, id))
-	}
-	token, err := contestToken(value, false)
-	if err != nil {
-		return c, err
-	}
-	if err := SaveCredential(c.Root, platformCredentialID(kind, id), platformCredentialEndpoint(kind, endpoint), token); err != nil {
-		return c, err
-	}
-	return c, nil
-}
-
-func DeletePlatformCredential(root, key string) error {
-	kind, id := SplitPlatformKey(key)
-	return DeleteCredential(root, platformCredentialID(kind, id))
 }

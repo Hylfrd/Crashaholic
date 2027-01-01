@@ -11,9 +11,10 @@ import (
 )
 
 type Provider struct {
-	Label    string `toml:"label,omitempty"`
-	Protocol string `toml:"protocol"`
-	BaseURL  string `toml:"base_url"`
+	Label     string `toml:"label,omitempty"`
+	Protocol  string `toml:"protocol"`
+	BaseURL   string `toml:"base_url"`
+	APIKeyEnv string `toml:"api_key_env,omitempty"`
 }
 
 var providerIDPattern = regexp.MustCompile("^[a-z][a-z0-9_-]{0,63}$")
@@ -34,6 +35,9 @@ func (p Provider) Validate(id string) error {
 	if p.Protocol != "openai" && p.Protocol != "openai-responses" && p.Protocol != "anthropic" {
 		return errors.New("不支持的 API 协议")
 	}
+	if p.APIKeyEnv != "" && !ValidEnvName(p.APIKeyEnv) {
+		return errors.New("密钥环境变量名无效")
+	}
 	u, e := url.Parse(p.BaseURL)
 	if e != nil || u.Hostname() == "" || u.User != nil || (u.Scheme != "https" && u.Scheme != "http") || u.RawQuery != "" || u.Fragment != "" || u.ForceQuery {
 		return errors.New("请填写不含凭据、参数或片段的 HTTP(S) API 地址")
@@ -50,8 +54,8 @@ func (p Provider) base() string {
 }
 func (p Provider) Endpoint() string { return p.Protocol + "|" + p.base() }
 
-// Resolve secrets only when a provider is used. Neither TOML nor a settings
-// snapshot contains a saved API key.
+// Resolve secrets only when a provider is used. TOML contains the variable
+// name, never the API key itself.
 func (c Config) ProviderKey(id string) (string, error) {
 	p, ok := c.Providers[id]
 	if !ok {
@@ -60,7 +64,7 @@ func (c Config) ProviderKey(id string) (string, error) {
 	if e := p.Validate(id); e != nil {
 		return "", e
 	}
-	return ReadCredential(c.Root, id, p.Endpoint())
+	return ReadEnvSecret(ProviderKeyEnv(p, id))
 }
 
 func (c Config) Profile(id string) (agent.Config, error) {

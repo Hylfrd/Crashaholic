@@ -9,13 +9,13 @@ import (
 	"github.com/Hylfrd/Crashaholic/internal/contest"
 )
 
-func TestAPIConfigPersistsTokenSeparately(t *testing.T) {
+func TestAPIConfigResolvesTokenFromEnvironment(t *testing.T) {
 	cfg, err := Load(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	cfg, err = Update(cfg, "api", func(next *Config) error {
-		next.APIs["bench"] = APIConfig{Endpoint: " https://benchmark.example/ "}
+		next.APIs["bench"] = APIConfig{Endpoint: " https://benchmark.example/ ", TokenEnv: "BENCHMARK_TOKEN"}
 		return nil
 	})
 	if err != nil {
@@ -27,9 +27,7 @@ func TestAPIConfigPersistsTokenSeparately(t *testing.T) {
 	if !cfg.PlatformExists("api:bench") {
 		t.Fatal("API profile missing from platform catalog")
 	}
-	if _, err = cfg.SetPlatformToken("api:bench", "benchmark-token"); err != nil {
-		t.Fatal(err)
-	}
+	t.Setenv("BENCHMARK_TOKEN", "benchmark-token")
 	loaded, err := Load(cfg.Root)
 	if err != nil {
 		t.Fatal(err)
@@ -39,8 +37,8 @@ func TestAPIConfigPersistsTokenSeparately(t *testing.T) {
 		t.Fatalf("resolved API=%+v err=%v", resolved, err)
 	}
 	data, err := os.ReadFile(filepath.Join(cfg.Root, "config", "api.toml"))
-	if err != nil || strings.Contains(string(data), "benchmark-token") {
-		t.Fatalf("token leaked into api.toml: %v %q", err, data)
+	if err != nil || strings.Contains(string(data), "benchmark-token") || !strings.Contains(string(data), "BENCHMARK_TOKEN") {
+		t.Fatalf("api.toml must contain only the environment name: %v %q", err, data)
 	}
 }
 

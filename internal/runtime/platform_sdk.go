@@ -6,12 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 	"time"
 
 	"github.com/Autumn-27/norma/tool"
 	"github.com/Hylfrd/Crashaholic/internal/contest"
+	"github.com/Hylfrd/Crashaholic/internal/secureenv"
 	"github.com/Hylfrd/Crashaholic/internal/settings"
 )
 
@@ -115,6 +117,7 @@ func (p *sdkPlatform) operation(ctx context.Context, operation string, args map[
 	}
 	cmd := exec.CommandContext(ctx, p.profile.Python, "-c", sdkBridge)
 	cmd.Stdin = bytes.NewReader(request)
+	cmd.Env = secureenv.Sanitize(os.Environ())
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	runErr := cmd.Run()

@@ -17,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Hylfrd/Crashaholic/internal/secureenv"
 )
 
 type Config struct {
@@ -42,7 +44,7 @@ type Client struct {
 const maxResponse = 32 << 20
 
 var (
-	ErrUnauthorized = errors.New("比赛 MCP 未授权或凭据已失效，请在设置中使用 OAuth 或填写 Token")
+	ErrUnauthorized = errors.New("比赛 MCP 未授权或凭据已失效，请检查对应的 Token 环境变量")
 	ErrForbidden    = errors.New("比赛 MCP 拒绝访问，请核对账号权限和所选 Agent")
 )
 
@@ -75,7 +77,10 @@ func OpenWithToken(ctx context.Context, cfg Config, token string) (*Client, erro
 		c.http = &http.Client{}
 	} else {
 		cmd := exec.Command(cfg.Command, cfg.Args...)
-		cmd.Env = os.Environ()
+		cmd.Env = secureenv.Sanitize(os.Environ())
+		if cfg.TokenEnv != "" && c.token != "" {
+			cmd.Env = secureenv.WithValue(cmd.Env, cfg.TokenEnv, c.token)
+		}
 		in, err := cmd.StdinPipe()
 		if err != nil {
 			return nil, err

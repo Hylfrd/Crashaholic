@@ -26,27 +26,29 @@ func apiPreferences(c settings.Config, id string) []preference {
 		next.APIs[id] = candidate
 		return nil
 	}}
+	envName := profile.EffectiveTokenEnv(id)
 	status := "未设置"
-	if method, err := c.PlatformAuthMethod(settings.PlatformKey(settings.AccessAPI, id)); err != nil {
-		status = "请重新设置"
-	} else if method != "" {
+	if value, err := settings.ReadEnvSecret(envName); err != nil {
+		status = "格式错误"
+	} else if value != "" {
 		status = "已设置"
 	}
-	token := preference{label: "Token", display: status, secret: true, hint: "输入 Token；留空回车将清除当前凭据", submit: func(a *app, value string) error {
-		next, err := c.SetPlatformToken(settings.PlatformKey(settings.AccessAPI, id), value)
-		if err != nil {
-			return err
+	tokenEnv := preference{label: "Token 变量", section: "api", value: envName, hint: "只保存环境变量名；凭据从进程环境读取", set: func(next *settings.Config, value string) error {
+		name := strings.TrimSpace(value)
+		if !settings.ValidEnvName(name) {
+			return errors.New("请输入有效的环境变量名，例如 BENCHMARK_TOKEN")
 		}
-		a.cfg = next
-		if strings.TrimSpace(value) == "" {
-			a.note = "Token 已清除"
-		} else {
-			a.note = "Token 已保存"
+		if name == settings.DefaultAPITokenEnv(id) {
+			name = ""
 		}
+		candidate := next.APIs[id]
+		candidate.TokenEnv = name
+		next.APIs[id] = candidate
 		return nil
 	}}
+	tokenStatus := preference{label: "Token 状态", display: status}
 	check := preference{label: "验证连接", display: "读取题目列表", action: func(a *app) { a.checkPlatform(settings.PlatformKey(settings.AccessAPI, id)) }}
-	return []preference{endpoint, token, check}
+	return []preference{endpoint, tokenEnv, tokenStatus, check}
 }
 
 func sdkPreferences(c settings.Config, id string) []preference {
@@ -78,27 +80,29 @@ func sdkPreferences(c settings.Config, id string) []preference {
 		candidate.SkipVPNCheck = on
 		next.SDKs[id] = candidate
 	})
+	envName := profile.EffectiveTokenEnv(id)
 	status := "未设置"
-	if method, err := c.PlatformAuthMethod(settings.PlatformKey(settings.AccessSDK, id)); err != nil {
-		status = "请重新设置"
-	} else if method != "" {
+	if value, err := settings.ReadEnvSecret(envName); err != nil {
+		status = "格式错误"
+	} else if value != "" {
 		status = "已设置"
 	}
-	token := preference{label: "Token", display: status, secret: true, hint: "输入 Token；留空回车将清除当前凭据", submit: func(a *app, value string) error {
-		next, err := c.SetPlatformToken(settings.PlatformKey(settings.AccessSDK, id), value)
-		if err != nil {
-			return err
+	tokenEnv := preference{label: "Token 变量", section: "sdk", value: envName, hint: "只保存环境变量名；凭据从进程环境读取", set: func(next *settings.Config, value string) error {
+		name := strings.TrimSpace(value)
+		if !settings.ValidEnvName(name) {
+			return errors.New("请输入有效的环境变量名，例如 BENCHMARK_TOKEN")
 		}
-		a.cfg = next
-		if strings.TrimSpace(value) == "" {
-			a.note = "Token 已清除"
-		} else {
-			a.note = "Token 已保存"
+		if name == settings.DefaultSDKTokenEnv(id) {
+			name = ""
 		}
+		candidate := next.SDKs[id]
+		candidate.TokenEnv = name
+		next.SDKs[id] = candidate
 		return nil
 	}}
+	tokenStatus := preference{label: "Token 状态", display: status}
 	check := preference{label: "验证连接", display: "读取题目列表", action: func(a *app) { a.checkPlatform(settings.PlatformKey(settings.AccessSDK, id)) }}
-	return []preference{python, endpoint, vpn, token, check}
+	return []preference{python, endpoint, vpn, tokenEnv, tokenStatus, check}
 }
 
 func (a *app) checkPlatform(key string) {
@@ -143,9 +147,6 @@ func (a *app) deletePlatformProfile(kind, id string) {
 			return err
 		}
 		a.cfg = cfg
-		if err = settings.DeletePlatformCredential(cfg.Root, settings.PlatformKey(kind, id)); err != nil {
-			return err
-		}
 		var ids []string
 		if kind == settings.AccessSDK {
 			ids = slices.Sorted(maps.Keys(cfg.SDKs))

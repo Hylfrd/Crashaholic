@@ -306,7 +306,7 @@ func (c *Client) downloadPublicFile(ctx context.Context, rawURL, target string, 
 	return PublicDownloadResult{Offset: offset, Total: offset, Complete: true}, nil
 }
 
-// PublicTransport provides a dedicated HTTP transport for OAuth.
+// PublicTransport provides a dedicated guarded HTTP transport for public files.
 func PublicTransport() http.RoundTripper { return networkTransport{systemNetwork()} }
 
 // PublicWebTransport provides the GET-only transport used by web_fetch. A nil

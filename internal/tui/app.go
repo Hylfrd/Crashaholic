@@ -72,7 +72,6 @@ func Run(ctx context.Context, cfg settings.Config) error {
 	a := &app{ctx: ctx, cfg: cfg, screen: s, clip: make(chan clipResult, 1), action: make(chan actionResult, 1)}
 	defer a.close()
 	defer a.resetComposer()
-	defer func() { a.prefs.auth.close() }()
 	a.list()
 	events := make(chan tcell.Event, 32)
 	done := make(chan struct{})
@@ -133,12 +132,7 @@ func Run(ctx context.Context, cfg settings.Config) error {
 			}
 		case result := <-a.prefs.pending:
 			a.modelResponse(result)
-		case update := <-a.prefs.auth.events:
-			a.authorizationUpdate(update)
 		case <-tick.C:
-			if a.prefs.auth.events != nil {
-				break
-			}
 			// The terminal owns uncommitted IME text and does not send a
 			// composition-start event. Avoid moving its cursor on timer ticks.
 			if a.form != "" || a.pendingDelete != nil || a.confirmStop || a.settings || a.toolViewer != nil || (a.panelOptions != nil && a.panelOptions.editing) {

@@ -61,9 +61,7 @@ func TestDeepSeekImageSearchToolModes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := settings.SetDeepSeekSearchKey(cfg.Root, cfg.Search.BaseURL, "image-test-key"); err != nil {
-		t.Fatal(err)
-	}
+	t.Setenv("CTFAGENT_SEARCH_DEEPSEEK_API_KEY", "image-test-key")
 	p, err := project.Create(cfg.Root, "image-search", "manual")
 	if err != nil {
 		t.Fatal(err)

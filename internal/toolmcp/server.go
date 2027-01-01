@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/norma/tool"
+	"github.com/Hylfrd/Crashaholic/internal/secureenv"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -115,7 +116,7 @@ func (s Server) transport(ctx context.Context, workDir, token string, runner Com
 		return nil, errors.New("tool MCP workspace or command unavailable")
 	}
 	if token != "" {
-		cmd.Env = append(cmd.Env, s.TokenEnv+"="+token)
+		cmd.Env = secureenv.WithValue(cmd.Env, s.TokenEnv, token)
 	}
 	return &mcp.CommandTransport{Command: cmd, TerminateDuration: time.Second, MaxLineLength: maxFrame}, nil
 }

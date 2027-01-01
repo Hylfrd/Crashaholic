@@ -51,9 +51,7 @@ func TestHTTPAPIPlatformAdapterNormalizesOperationsAndEvents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = cfg.SetPlatformToken("api:bench", "api-token"); err != nil {
-		t.Fatal(err)
-	}
+	t.Setenv(settings.DefaultAPITokenEnv("bench"), "api-token")
 	check, err := CheckPlatform(context.Background(), cfg, "api:bench")
 	if err != nil || check.Challenges != 1 {
 		t.Fatalf("API check=%+v err=%v", check, err)
@@ -141,9 +139,7 @@ class TSecBenchmark:
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = cfg.SetPlatformToken("sdk:local", "sdk-token"); err != nil {
-		t.Fatal(err)
-	}
+	t.Setenv(settings.DefaultSDKTokenEnv("local"), "sdk-token")
 	check, err := CheckPlatform(context.Background(), cfg, "sdk:local")
 	if err != nil || check.Challenges != 1 {
 		t.Fatalf("SDK check=%+v err=%v", check, err)
@@ -185,9 +181,7 @@ func TestAutomaticProjectSelectsAPIAndSeedsControlledBindings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = cfg.SetPlatformToken("api:bench", "bench-token"); err != nil {
-		t.Fatal(err)
-	}
+	t.Setenv(settings.DefaultAPITokenEnv("bench"), "bench-token")
 	p, err := project.Create(cfg.Root, "api-auto", "auto")
 	if err != nil {
 		t.Fatal(err)

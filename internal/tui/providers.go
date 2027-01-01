@@ -60,12 +60,13 @@ func providerPreferences(c settings.Config, id string) []preference {
 	if !ok {
 		return nil
 	}
-	key, err := settings.ReadCredential(c.Root, id, p.Endpoint())
-	status := "未填写"
-	if err != nil {
-		status = "请重新设置"
+	envName := settings.ProviderKeyEnv(p, id)
+	key, envErr := settings.ReadEnvSecret(envName)
+	status := "未设置"
+	if envErr != nil {
+		status = "格式错误"
 	} else if key != "" {
-		status = "已单独保存"
+		status = "已设置"
 	}
 	count := 0
 	for _, m := range c.Models {
@@ -75,7 +76,7 @@ func providerPreferences(c settings.Config, id string) []preference {
 	}
 	return []preference{
 		{label: "显示名称", value: p.Label, section: "providers", set: func(c *settings.Config, v string) error { p.Label = v; c.Providers[id] = p; return nil }},
-		{label: "API 协议", value: p.Protocol, section: "providers", options: protocols, format: protocolName, hint: "更换协议后需重新配置凭据", set: func(c *settings.Config, v string) error {
+		{label: "API 协议", value: p.Protocol, section: "providers", options: protocols, format: protocolName, hint: "更换协议后请核对密钥变量", set: func(c *settings.Config, v string) error {
 			p.Protocol = v
 			c.Providers[id] = p
 			return nil
@@ -88,12 +89,19 @@ func providerPreferences(c settings.Config, id string) []preference {
 			c.Providers[id] = p
 			return nil
 		}},
-		{label: "API 密钥", display: status, secret: true, hint: "输入新密钥，保存到 config/private。留空并回车清除已存密钥", submit: func(a *app, v string) error {
-			if v == "" {
-				return settings.DeleteCredential(c.Root, id)
+		{label: "密钥变量", section: "providers", value: envName, hint: "只保存环境变量名；凭据从进程环境读取", set: func(c *settings.Config, v string) error {
+			name := strings.TrimSpace(v)
+			if !settings.ValidEnvName(name) {
+				return errors.New("请输入有效的环境变量名，例如 CTFAGENT_PROVIDER_OPENAI_API_KEY")
 			}
-			return settings.SaveCredential(c.Root, id, p.Endpoint(), v)
+			if name == settings.DefaultProviderKeyEnv(id) {
+				name = ""
+			}
+			p.APIKeyEnv = name
+			c.Providers[id] = p
+			return nil
 		}},
+		{label: "密钥状态", display: status},
 		{label: "获取模型列表", value: fmt.Sprintf("已配置 %d 个", count), action: func(a *app) { a.fetchModels(id) }},
 	}
 }
@@ -130,7 +138,7 @@ func (a *app) createProvider(id string, p settings.Provider) error {
 	a.cfg = cfg
 	a.prefs.profile = id
 	a.prefs.row = 3
-	a.note = "已添加 " + id + "，请确认协议并配置密钥"
+	a.note = "已添加 " + id + "，请确认协议并配置密钥变量"
 	return nil
 }
 func (a *app) showEdit(f preference) {
@@ -245,9 +253,6 @@ func (a *app) deleteProvider(id string) {
 			return err
 		}
 		a.cfg = cfg
-		if err = settings.DeleteCredential(cfg.Root, id); err != nil {
-			return err
-		}
 		ids := slices.Sorted(maps.Keys(cfg.Providers))
 		next := ""
 		if len(ids) > 0 {
@@ -275,9 +280,6 @@ func (a *app) deleteContest(id string) {
 			return err
 		}
 		a.cfg = cfg
-		if err = settings.DeleteContestCredential(cfg.Root, id); err != nil {
-			return err
-		}
 		ids := slices.Sorted(maps.Keys(cfg.Servers))
 		next := ""
 		if len(ids) > 0 {

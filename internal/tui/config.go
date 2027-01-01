@@ -19,7 +19,6 @@ type preferences struct {
 	filter    string
 	pending   chan modelResponse
 	cancel    func()
-	auth      contestAuthorization
 }
 
 const (
@@ -68,10 +67,6 @@ func (p *preferences) pageFields(cfg settings.Config, ids []string) []preference
 
 func (a *app) configView() {
 	p := &a.prefs
-	if p.auth.events != nil {
-		a.drawAuthorization()
-		return
-	}
 	ids := p.profiles(a.cfg)
 	fields := p.pageFields(a.cfg, ids)
 	p.row = settleRow(fields, p.row)
@@ -233,18 +228,6 @@ func (a *app) configDialog(x, w int) {
 func (a *app) configKey(e *tcell.EventKey) {
 	p := &a.prefs
 	k, r := e.Key(), e.Rune()
-	if p.auth.events != nil {
-		if !a.pasted {
-			switch {
-			case k == tcell.KeyEscape || k == tcell.KeyCtrlC:
-				p.auth.close()
-				a.note = "已取消 OAuth 授权"
-			case r == 'c' || r == 'C':
-				p.auth.copyLink(copyText)
-			}
-		}
-		return
-	}
 	if a.contestPasteTarget() && !a.pasted {
 		if a.compose.cancel != nil {
 			if k == tcell.KeyEscape {

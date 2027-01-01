@@ -14,11 +14,10 @@ import (
 	"github.com/gdamore/tcell/v2"
 )
 
-func TestContestTokenEditor(t *testing.T) {
-	const token = "fixture-only-value"
+func TestContestTokenEnvironmentNameEditor(t *testing.T) {
 	const envKey = "CTF_TEST_MCP_KEY"
-	t.Setenv(envKey, "old-test-value")
-	seen := make(chan string, 8)
+	t.Setenv(envKey, "fixture-only-value")
+	seen := make(chan string, 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var rpc struct {
 			ID     int
@@ -41,7 +40,7 @@ func TestContestTokenEditor(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg, err = settings.Update(cfg, "mcp", func(c *settings.Config) error {
-		c.Servers["fixture"] = contest.Config{URL: srv.URL, TokenEnv: envKey}
+		c.Servers["fixture"] = contest.Config{URL: srv.URL, TokenEnv: "OLD_MCP_TOKEN"}
 		return nil
 	})
 	if err != nil {
@@ -54,51 +53,33 @@ func TestContestTokenEditor(t *testing.T) {
 	defer screen.Fini()
 	screen.SetSize(95, 32)
 	a := app{cfg: cfg, screen: screen, settings: true, prefs: preferences{page: 3, profile: "fixture", row: 1}}
-	enter := func() { a.key(tcell.NewEventKey(tcell.KeyEnter, 0, 0)) }
 	a.draw()
-	enter()
-	if a.prefs.edit == nil || !a.prefs.edit.secret || a.prefs.edit.label != "Token" {
-		t.Fatal("expected direct masked token editor")
+	a.key(tcell.NewEventKey(tcell.KeyEnter, 0, 0))
+	if a.prefs.edit == nil || a.prefs.edit.secret || a.prefs.edit.label != "Token 变量" {
+		t.Fatalf("expected environment-name editor, got %+v", a.prefs.edit)
 	}
-	a.draft.insert([]rune("Bearer " + token))
-	a.draw()
-	var text strings.Builder
-	for y := range a.h {
-		for x := range a.w {
-			r, _, _, _ := screen.GetContent(x, y)
-			text.WriteRune(r)
-		}
+	a.key(tcell.NewEventKey(tcell.KeyCtrlA, 0, 0))
+	for _, r := range envKey {
+		a.key(tcell.NewEventKey(tcell.KeyRune, r, 0))
 	}
-	if strings.Contains(text.String(), token) || strings.Contains(text.String(), envKey) || !strings.Contains(text.String(), "•••") {
-		t.Fatal("token was not masked")
+	a.key(tcell.NewEventKey(tcell.KeyEnter, 0, 0))
+	loaded, err := settings.Load(cfg.Root)
+	if err != nil {
+		t.Fatal(err)
 	}
-	enter()
-	if a.prefs.edit != nil || len(a.draft.text) != 0 {
-		t.Fatal("save failed or draft retained")
+	if loaded.Servers["fixture"].TokenEnv != envKey {
+		t.Fatalf("TokenEnv=%q note=%q", loaded.Servers["fixture"].TokenEnv, a.note)
 	}
 	data, err := os.ReadFile(filepath.Join(cfg.Root, "config", "mcp.toml"))
-	if err != nil || strings.Contains(string(data), token) || strings.Contains(string(data), envKey) {
-		t.Fatal("credential or old reference in mcp.toml")
+	if err != nil || !strings.Contains(string(data), envKey) || strings.Contains(string(data), "fixture-only-value") {
+		t.Fatalf("mcp.toml must contain only the environment variable name: %v %s", err, data)
 	}
-	checkAuth := func(want string) {
-		c, e := settings.Load(cfg.Root)
-		if e != nil {
-			t.Fatal(e)
-		}
-		client, e := c.OpenContest(t.Context(), "fixture")
-		if e != nil {
-			t.Fatal(e)
-		}
-		client.Close()
-		if <-seen != want {
-			t.Fatal("incorrect Authorization header")
-		}
+	client, err := loaded.OpenContest(t.Context(), "fixture")
+	if err != nil {
+		t.Fatal(err)
 	}
-	checkAuth("Bearer " + token)
-	enter()
-	if len(a.draft.text) != 0 {
-		t.Fatal("stored token loaded into editor")
+	client.Close()
+	if got := <-seen; got != "Bearer fixture-only-value" {
+		t.Fatalf("Authorization=%q", got)
 	}
-	enter()
-	checkAuth("")
 }

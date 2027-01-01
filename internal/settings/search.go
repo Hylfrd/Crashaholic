@@ -10,12 +10,12 @@ const (
 	DefaultDeepSeekSearchURL   = "https://api.deepseek.com"
 	DefaultDeepSeekSearchCount = 6
 	DefaultImageSearchCount    = 10
-	deepSeekSearchCredential   = "deepseek-search"
 )
 
 type SearchConfig struct {
 	TextEnabled  bool   `toml:"text_enabled"`
 	BaseURL      string `toml:"base_url"`
+	APIKeyEnv    string `toml:"api_key_env,omitempty"`
 	Count        int    `toml:"count"`
 	NeedContent  bool   `toml:"need_content"`
 	ImageEnabled bool   `toml:"image_enabled"`
@@ -37,28 +37,12 @@ func (s SearchConfig) Validate() error {
 	if s.ImageCount < 1 || s.ImageCount > 50 {
 		return errors.New("DeepSeek 图片搜索结果数量须在 1 到 50 之间")
 	}
+	if s.APIKeyEnv != "" && !ValidEnvName(s.APIKeyEnv) {
+		return errors.New("搜索密钥环境变量名无效")
+	}
 	return nil
 }
 
-func normalizedSearchURL(raw string) string {
-	raw = strings.TrimRight(strings.TrimSpace(raw), "/")
-	if raw == "" {
-		raw = DefaultDeepSeekSearchURL
-	}
-	return raw
-}
-
-func deepSeekSearchEndpoint(base string) string {
-	return "search|" + normalizedSearchURL(base)
-}
-
-func ReadDeepSeekSearchKey(root, base string) (string, error) {
-	return ReadCredential(root, deepSeekSearchCredential, deepSeekSearchEndpoint(base))
-}
-
-func SetDeepSeekSearchKey(root, base, key string) error {
-	if strings.TrimSpace(key) == "" {
-		return DeleteCredential(root, deepSeekSearchCredential)
-	}
-	return SaveCredential(root, deepSeekSearchCredential, deepSeekSearchEndpoint(base), strings.TrimSpace(key))
+func ReadDeepSeekSearchKey(c SearchConfig) (string, error) {
+	return ReadEnvSecret(SearchKeyEnv(c))
 }

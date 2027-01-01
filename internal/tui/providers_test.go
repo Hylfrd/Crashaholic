@@ -55,17 +55,20 @@ func TestSettingsProviderFlow(t *testing.T) {
 		t.Fatalf("new provider: %s", a.note)
 	}
 	enter()
-	typeText("dummy-value")
+	press(tcell.KeyCtrlA)
+	typeText("CTF_TEST_PROVIDER_KEY")
 	contents, _, _ := s.GetContents()
 	var visible strings.Builder
 	for _, v := range contents {
 		visible.WriteString(string(v.Runes))
 	}
-	if strings.Contains(visible.String(), "dummy-value") || !strings.Contains(visible.String(), "•••") {
-		t.Fatal("expected masked key")
+	if !strings.Contains(visible.String(), "CTF_TEST_PROVIDER_KEY") {
+		t.Fatal("expected environment variable name")
 	}
 	enter()
 	press(tcell.KeyDown)
+	press(tcell.KeyDown)
+	t.Setenv("CTF_TEST_PROVIDER_KEY", "dummy-value")
 	enter()
 	select {
 	case res := <-a.prefs.pending:
@@ -239,9 +242,6 @@ func TestProviderBracketSwitchAndDelete(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := settings.SaveCredential(cfg.Root, "zeta", cfg.Providers["zeta"].Endpoint(), "test-key"); err != nil {
-		t.Fatal(err)
-	}
 	a := app{cfg: cfg, prefs: preferences{page: providerPage, profile: "alpha"}}
 	a.configKey(tcell.NewEventKey(tcell.KeyRune, ']', 0))
 	if a.prefs.profile != "zeta" {
@@ -264,9 +264,6 @@ func TestProviderBracketSwitchAndDelete(t *testing.T) {
 	if _, ok := a.cfg.Models["zeta/model"]; ok {
 		t.Fatal("provider models were not deleted with provider")
 	}
-	if key, err := settings.ReadCredential(cfg.Root, "zeta", cfg.Providers["zeta"].Endpoint()); err != nil || key != "" {
-		t.Fatalf("provider credential survived delete: key=%q err=%v", key, err)
-	}
 }
 
 func TestContestMCPDeleteRemovesCredential(t *testing.T) {
@@ -282,10 +279,6 @@ func TestContestMCPDeleteRemovesCredential(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg, err = cfg.SetContestToken("fixture", "fixture-token")
-	if err != nil {
-		t.Fatal(err)
-	}
 	a := app{cfg: cfg, prefs: preferences{page: 3, profile: "fixture"}}
 	a.deleteContest("fixture")
 	if a.prefs.edit == nil {
@@ -296,8 +289,5 @@ func TestContestMCPDeleteRemovesCredential(t *testing.T) {
 	}
 	if _, ok := a.cfg.Servers["fixture"]; ok {
 		t.Fatal("contest MCP was not deleted")
-	}
-	if key, err := settings.ReadCredential(cfg.Root, "mcp-fixture", "contest|"+endpoint); err != nil || key != "" {
-		t.Fatalf("contest credential survived delete: key=%q err=%v", key, err)
 	}
 }

@@ -2,6 +2,7 @@ package settings
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -57,6 +58,11 @@ func Update(current Config, section string, edit func(*Config) error) (Config, e
 		}
 		doc = next.Models
 	case "mcp":
+		for id, server := range next.Servers {
+			if server.TokenEnv != "" && !ValidEnvName(server.TokenEnv) {
+				return current, fmt.Errorf("%s 的 Token 环境变量名无效", id)
+			}
+		}
 		doc = next.Servers
 	case "api":
 		for id, profile := range next.APIs {

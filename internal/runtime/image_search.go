@@ -36,7 +36,7 @@ func (r *Runtime) imageSearch() tool.CoreTool {
 		if !cfg.Search.ImageEnabled {
 			return nil, errors.New("DeepSeek 图片搜索已在全局设置中关闭")
 		}
-		key, err := settings.ReadDeepSeekSearchKey(cfg.Root, cfg.Search.BaseURL)
+		key, err := settings.ReadDeepSeekSearchKey(cfg.Search)
 		if err != nil {
 			return nil, err
 		}

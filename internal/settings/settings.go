@@ -88,7 +88,7 @@ func Load(root string) (Config, error) {
 		return c, errors.New("数据根不能是源码仓库，请指定 -root ./runtime")
 	}
 	c.Root = dir
-	for _, sub := range []string{"config", "config/private", "config/skills", "project"} {
+	for _, sub := range []string{"config", "config/skills", "project"} {
 		path := filepath.Join(dir, sub)
 		if err := os.MkdirAll(path, 0700); err != nil {
 			return c, err
@@ -146,9 +146,11 @@ func Load(root string) (Config, error) {
 		}
 		c.SDKs[id] = profile
 	}
-	// Brave image search was removed. Drop its orphaned credential if an older
-	// installation left one behind; no active code reads or writes this ID.
-	_ = DeleteCredential(dir, "brave-image-search")
+	for id, server := range c.Servers {
+		if server.TokenEnv != "" && !ValidEnvName(server.TokenEnv) {
+			return c, fmt.Errorf("mcp.toml: %s 的 token_env 无效", id)
+		}
+	}
 	for id, p := range c.Providers {
 		if err := p.Validate(id); err != nil {
 			return c, fmt.Errorf("提供商 %s 校验失败，%w", id, err)

@@ -106,29 +106,29 @@ func (p *preferences) fields(c settings.Config) []preference {
 		if srv.Command != "" {
 			return []preference{{label: "本地命令", value: srv.Command, hint: "在 mcp.toml 中修改命令及参数"}}
 		}
+		envName := c.ContestTokenEnv(profile)
 		display := "未设置"
-		if method, err := c.ContestAuthMethod(profile); err != nil {
-			display = "请重新设置"
-		} else if method == "OAuth" {
-			display = "使用 OAuth"
-		} else if method == "Token" {
+		if key, err := settings.ReadEnvSecret(envName); err != nil {
+			display = "格式错误"
+		} else if key != "" {
 			display = "已设置"
 		}
-		token := preference{label: "Token", display: display, secret: true, hint: "输入 Token；留空回车将清除当前凭据（含 OAuth）", submit: func(a *app, v string) error {
-			next, err := c.SetContestToken(profile, v)
-			if err != nil {
-				return err
+		tokenEnv := preference{label: "Token 变量", section: "mcp", value: envName, hint: "只保存环境变量名；凭据从进程环境读取", set: func(next *settings.Config, v string) error {
+			name := strings.TrimSpace(v)
+			if !settings.ValidEnvName(name) {
+				return errors.New("请输入有效的环境变量名，例如 BENCHMARK_TOKEN")
 			}
-			a.cfg = next
-			a.note = "Token 已保存"
-			if v == "" {
-				a.note = "Token 已清除"
+			if name == settings.DefaultMCPTokenEnv(profile) {
+				name = ""
 			}
+			candidate := srv
+			candidate.TokenEnv = name
+			next.Servers[profile] = candidate
 			return nil
 		}}
-		oauth := preference{label: "OAuth", display: "在浏览器中授权", action: func(a *app) { a.startContestAuthorization(profile, c.AuthorizeContestWithProgress, openContestBrowser) }}
+		tokenStatus := preference{label: "Token 状态", display: display}
 		check := preference{label: "验证连接", display: "读取工具列表", action: func(a *app) { a.checkContest(c, profile) }}
-		return []preference{endpoint, token, oauth, check}
+		return []preference{endpoint, tokenEnv, tokenStatus, check}
 	}
 	return nil
 }
