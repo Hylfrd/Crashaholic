@@ -187,7 +187,14 @@ func (a *app) drawPreferences(x, y, w int, fields []preference) {
 			value = "—"
 		}
 		a.put(x+4, top, 20, f.label, fg, bg, true)
-		a.put(x+26, top, w-28, value, fg, bg, false)
+		valueWidth := w - 28
+		if f.remove != nil {
+			valueWidth -= 7
+			a.put(x+w-7, top, 7, "[删除]", red, bg, true)
+			remove := f.remove
+			a.hits = append(a.hits, hit{x + w - 7, top, 7, 1, func() { remove(a) }})
+		}
+		a.put(x+26, top, valueWidth, value, fg, bg, false)
 		a.hits = append(a.hits, hit{x, top, w, 1, func() {
 			p.row = i
 			a.configKey(tcell.NewEventKey(tcell.KeyEnter, 0, 0))
@@ -349,6 +356,9 @@ func (a *app) configKey(e *tcell.EventKey) {
 		return
 	case k == tcell.KeyEnter && p.row < len(fields) && (fields[p.row].set != nil || fields[p.row].submit != nil):
 		p.edit = &fields[p.row]
+	case k == tcell.KeyDelete && p.row < len(fields) && fields[p.row].remove != nil:
+		fields[p.row].remove(a)
+		return
 	case (r == 'n' || r == 'N') && competitionPage(p.page):
 		f := p.newEntry()
 		p.edit = &f

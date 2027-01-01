@@ -14,10 +14,11 @@ import (
 // ModelRequestResult describes one logical model request. Usage is the total
 // returned by that request, not a delta from an earlier request.
 type ModelRequestResult struct {
-	Usage    llm.Usage
-	Duration time.Duration
-	Status   string
-	Details  *RequestMetrics
+	Usage           llm.Usage
+	Duration        time.Duration
+	Status          string
+	Details         *RequestMetrics
+	UpstreamFailure bool
 }
 
 // ModelObserver belongs to one turn. Callbacks are optional. Started counts
@@ -69,6 +70,7 @@ func (p *modelMeterProvider) Complete(ctx context.Context, r llm.CompletionReque
 	if err := ctx.Err(); err != nil {
 		return llm.Message{}, "", llm.Usage{}, err
 	}
+	callerCtx := ctx
 	started := time.Now()
 	if p.observer.Started != nil {
 		p.observer.Started()
@@ -84,7 +86,10 @@ func (p *modelMeterProvider) Complete(ctx context.Context, r llm.CompletionReque
 	}
 	if p.observer.Finished != nil {
 		metrics.complete(m, stop)
-		p.observer.Finished(ModelRequestResult{Usage: usage, Duration: time.Since(started), Status: modelRequestStatus(err), Details: metrics})
+		p.observer.Finished(ModelRequestResult{
+			Usage: usage, Duration: time.Since(started), Status: modelRequestStatus(err), Details: metrics,
+			UpstreamFailure: err != nil && callerCtx.Err() == nil,
+		})
 	}
 	if err == nil && ack != nil {
 		ack()
@@ -103,6 +108,7 @@ func (p *modelMeterProvider) Stream(ctx context.Context, r llm.CompletionRequest
 			yield(llm.StreamEvent{}, err)
 			return
 		}
+		callerCtx := ctx
 		started := time.Now()
 		if p.observer.Started != nil {
 			p.observer.Started()
@@ -117,7 +123,10 @@ func (p *modelMeterProvider) Stream(ctx context.Context, r llm.CompletionRequest
 			}
 			finished = true
 			if p.observer.Finished != nil {
-				p.observer.Finished(ModelRequestResult{Usage: received, Duration: time.Since(started), Status: modelRequestStatus(err), Details: metrics})
+				p.observer.Finished(ModelRequestResult{
+					Usage: received, Duration: time.Since(started), Status: modelRequestStatus(err), Details: metrics,
+					UpstreamFailure: err != nil && callerCtx.Err() == nil,
+				})
 			}
 		}
 		terminal := false

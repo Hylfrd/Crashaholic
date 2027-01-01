@@ -180,10 +180,12 @@ func (r *Engine) dispatch() error {
 			continue
 		}
 		var cfg agent.Config
+		var modelProfile string
 		if isHelperRole(s.Role) {
 			cfg, err = r.helperModelConfig(s.Role)
+			modelProfile = q.profile
 		} else {
-			cfg, err = r.Config.WithSessionModel(s.Role, q.profile).Model(s.Role)
+			cfg, modelProfile, err = r.modelAssignment(s, q.profile)
 		}
 		if err != nil {
 			// Preserve the message until configuration is supplied on reopen.
@@ -216,9 +218,9 @@ func (r *Engine) dispatch() error {
 		r.markPlatformTurnDelivered(q.key, started)
 		ctx, cancel := context.WithCancelCause(r.ctx)
 		q.preview = &livePreview{id: q.id, started: started}
-		r.active[s.ID] = runningTurn{session: s, cancel: cancel, profile: q.profile, preview: q.preview}
+		r.active[s.ID] = runningTurn{session: s, cancel: cancel, profile: modelProfile, preview: q.preview}
 		r.wg.Add(1)
-		go r.execute(ctx, s, cfg, q)
+		go r.execute(ctx, s, cfg, modelProfile, q)
 	}
 	return nil
 }

@@ -12,11 +12,12 @@ import (
 )
 
 type board struct {
-	Options    runtime.Options
-	Summary    runtime.ProjectUsage
-	Phase      string
-	Name, Mode string
-	Topics     []topic
+	Options       runtime.Options
+	Summary       runtime.ProjectUsage
+	ModelSwitches []runtime.ModelSwitch
+	Phase         string
+	Name, Mode    string
+	Topics        []topic
 }
 
 func (b board) active() bool { return b.Options.InWindow(b.Mode) }
@@ -99,13 +100,14 @@ func (b *backend) exportArtifact(action historyAction) (project.ArtifactDownload
 
 func (b *backend) snapshot() (board, error) {
 	var raw struct {
-		Project    project.Info
-		Options    runtime.Options
-		Usage      map[string]runtime.SessionTokens
-		Summary    runtime.ProjectUsage `json:"summary"`
-		Main       []runtime.SessionState
-		Flags      []project.Flag
-		Challenges []struct {
+		Project       project.Info
+		Options       runtime.Options
+		Usage         map[string]runtime.SessionTokens
+		Summary       runtime.ProjectUsage `json:"summary"`
+		Main          []runtime.SessionState
+		Flags         []project.Flag
+		ModelSwitches []runtime.ModelSwitch `json:"model_switches"`
+		Challenges    []struct {
 			Challenge        project.Challenge
 			TaskState        string `json:"task_state"`
 			Sessions         []runtime.SessionState
@@ -123,7 +125,10 @@ func (b *backend) snapshot() (board, error) {
 		return board{}, err
 	}
 	info, opts, usage := raw.Project, raw.Options, raw.Usage
-	view := board{Name: info.Name, Mode: info.Mode, Options: opts, Summary: raw.Summary}
+	view := board{
+		Name: info.Name, Mode: info.Mode, Options: opts, Summary: raw.Summary,
+		ModelSwitches: raw.ModelSwitches,
+	}
 	phase := service.ProjectState{Info: info, Options: opts}
 	team := func(states []runtime.SessionState) []session {
 		out := make([]session, len(states))

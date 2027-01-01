@@ -24,10 +24,20 @@ type Limits struct {
 const DefaultWindowK = agent.DefaultWindowK
 
 type Role struct {
-	Enabled *bool  `toml:"enabled,omitempty"`
-	Window  int    `toml:"context_window_k,omitempty"`
-	Effort  string `toml:"reasoning_effort,omitempty"`
-	Model   string `toml:"model"`
+	Enabled      *bool    `toml:"enabled,omitempty"`
+	Window       int      `toml:"context_window_k,omitempty"`
+	Effort       string   `toml:"reasoning_effort,omitempty"`
+	Model        string   `toml:"model"`
+	BackupModels []string `toml:"backup_models,omitempty"`
+}
+
+// RouteModels returns the ordered primary and backup model profile IDs.
+func (r Role) RouteModels() []string {
+	out := make([]string, 0, 1+len(r.BackupModels))
+	if r.Model != "" {
+		out = append(out, r.Model)
+	}
+	return append(out, r.BackupModels...)
 }
 
 func (r Role) IsEnabled() bool {
@@ -58,21 +68,37 @@ type Config struct {
 
 func (c Config) Model(role string) (agent.Config, error) {
 	r := c.Agents[role]
-	cfg, err := c.Profile(r.Model)
+	return c.ModelWithProfile(role, r.Model)
+}
+
+// ModelWithProfile builds a role configuration using one specific model
+// profile. Reasoning effort and an explicitly configured role window remain
+// role-wide, including while a backup is active.
+func (c Config) ModelWithProfile(role, profile string) (agent.Config, error) {
+	r := c.Agents[role]
+	if profile == "" {
+		profile = r.Model
+	}
+	cfg, err := c.Profile(profile)
 	if err != nil {
 		return cfg, err
 	}
-	cfg.ContextWindowK = c.WindowK(role)
+	cfg.ContextWindowK = c.windowK(role, profile)
 	cfg.ReasoningEffort = r.Effort
 	return cfg, nil
 }
 
 func (c Config) WindowK(role string) int {
 	r := c.Agents[role]
+	return c.windowK(role, r.Model)
+}
+
+func (c Config) windowK(role, profile string) int {
+	r := c.Agents[role]
 	if r.Window > 0 {
 		return r.Window
 	}
-	if n := c.Models[r.Model].Window; n > 0 {
+	if n := c.Models[profile].Window; n > 0 {
 		return max(32, min(n, 1000))
 	}
 	return DefaultWindowK
@@ -154,6 +180,24 @@ func Load(root string) (Config, error) {
 	for id, p := range c.Providers {
 		if err := p.Validate(id); err != nil {
 			return c, fmt.Errorf("提供商 %s 校验失败，%w", id, err)
+		}
+	}
+	for role, r := range c.Agents {
+		seen := map[string]bool{}
+		for _, profile := range r.RouteModels() {
+			if seen[profile] {
+				return c, fmt.Errorf("角色 %s 的模型路由包含重复项 %s", role, profile)
+			}
+			seen[profile] = true
+			if profile == r.Model {
+				if _, ok := c.Models[profile]; !ok && profile != "default" {
+					return c, fmt.Errorf("角色 %s 使用未配置的模型 %s", role, profile)
+				}
+				continue
+			}
+			if model, ok := c.Models[profile]; !ok || model.Name == "" {
+				return c, fmt.Errorf("角色 %s 使用未配置的备用模型 %s", role, profile)
+			}
 		}
 	}
 	if err := c.Limits.validate(); err != nil {

@@ -40,7 +40,7 @@ func TestModelObserverFinishesEveryLogicalRequest(t *testing.T) {
 	if started != 1 || len(finished) != 1 || finished[0].Status != "completed" ||
 		finished[0].Usage.InputTokens != 100 || finished[0].Usage.OutputTokens != 20 ||
 		finished[0].Usage.CacheReadTokens != 80 || finished[0].Usage.CacheWriteTokens != 4 ||
-		finished[0].Duration < 0 {
+		finished[0].Duration < 0 || finished[0].UpstreamFailure {
 		t.Fatalf("started=%d finished=%+v", started, finished)
 	}
 
@@ -76,15 +76,38 @@ func TestModelObserverFinishesEveryLogicalRequest(t *testing.T) {
 			t.Fatalf("interrupted error=%v", err)
 		}
 	}
-	if len(finished) != 3 || finished[2].Status != "interrupted" {
+	if len(finished) != 3 || finished[2].Status != "interrupted" || !finished[2].UpstreamFailure {
 		t.Fatalf("interrupted finished=%+v", finished)
 	}
 
 	failed := meterProvider(ctx, &scriptedStreamProvider{err: errors.New("provider failed")}, nil)
 	for range streamEvents(t.Context(), failed) {
 	}
-	if len(finished) != 4 || finished[3].Status != "failed" {
+	if len(finished) != 4 || finished[3].Status != "failed" || !finished[3].UpstreamFailure {
 		t.Fatalf("failed finished=%+v", finished)
+	}
+}
+
+type cancellingProvider struct {
+	llm.Provider
+	cancel context.CancelFunc
+}
+
+func (p *cancellingProvider) Complete(ctx context.Context, _ llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+	p.cancel()
+	return llm.Message{}, "", llm.Usage{}, ctx.Err()
+}
+
+func TestModelObserverDoesNotClassifyCallerCancellationAsUpstreamFailure(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	var result ModelRequestResult
+	ctx = WithModelObserver(ctx, &ModelObserver{Finished: func(got ModelRequestResult) { result = got }})
+	provider := meterProvider(ctx, &cancellingProvider{cancel: cancel}, nil)
+	if _, _, _, err := provider.Complete(ctx, llm.CompletionRequest{}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("error=%v", err)
+	}
+	if result.Status != "cancelled" || result.UpstreamFailure {
+		t.Fatalf("cancellation result=%+v", result)
 	}
 }
 

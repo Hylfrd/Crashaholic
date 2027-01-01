@@ -453,6 +453,7 @@ func (a *app) team(t topic, s session) {
 		for i, v := range []string{modeName(a.board.Mode), fmt.Sprintf("题目     %d", len(a.board.Topics)-1), fmt.Sprintf("会话     %d", total), fmt.Sprintf("运行中   %d", running), fmt.Sprintf("待处理   %d", waiting)} {
 			a.put(x+2, 4+2*i, 22, v, text, panel, false)
 		}
+		a.modelSwitchSummary(x, bottom)
 		return
 	}
 	row := func(i, y int) {
@@ -500,6 +501,24 @@ func (a *app) team(t topic, s session) {
 	for i, m := range metrics[:stats] {
 		a.put(x+2, y+i, 12, m[0], dim, panel, false)
 		a.put(x+14, y+i, 10, fmt.Sprintf("%9s", m[1]), white, panel, false)
+	}
+}
+
+func (a *app) modelSwitchSummary(x, bottom int) {
+	if len(a.board.ModelSwitches) == 0 || bottom < 21 {
+		return
+	}
+	a.put(x+2, 19, 22, "模型切换", gold, panel, true)
+	for i, item := range a.board.ModelSwitches {
+		y := 20 + i
+		if y >= bottom {
+			break
+		}
+		profile := item.Profile
+		if slash := strings.LastIndex(profile, "/"); slash >= 0 {
+			profile = profile[slash+1:]
+		}
+		a.put(x+2, y, 22, displayRole(item.Role)+" → "+profile, gold, panel, false)
 	}
 }
 

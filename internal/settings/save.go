@@ -49,11 +49,13 @@ func Update(current Config, section string, edit func(*Config) error) (Config, e
 		doc = next.Providers
 	case "models":
 		for _, role := range next.Agents {
-			if _, used := current.Models[role.Model]; !used {
-				continue
-			}
-			if _, ok := next.Models[role.Model]; !ok {
-				return current, errors.New("模型仍由角色使用，请先重新绑定")
+			for _, profile := range role.RouteModels() {
+				if _, used := current.Models[profile]; !used {
+					continue
+				}
+				if _, ok := next.Models[profile]; !ok {
+					return current, errors.New("模型仍由角色使用，请先重新绑定")
+				}
 			}
 		}
 		doc = next.Models

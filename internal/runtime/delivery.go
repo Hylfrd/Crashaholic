@@ -194,7 +194,15 @@ func (r *Engine) Status() (map[string]any, error) {
 		}
 		items = append(items, pending...)
 	}
-	return map[string]any{"project": r.P.Info, "main": main, "options": opts, "in_window": r.runOpen(opts), "manual_switch": r.manualSwitch(), "challenges": items, "flags": flags}, nil
+	switches, err := r.ActiveModelSwitches()
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"project": r.P.Info, "main": main, "options": opts, "in_window": r.runOpen(opts),
+		"manual_switch": r.manualSwitch(), "challenges": items, "flags": flags,
+		"model_switches": switches,
+	}, nil
 }
 
 func (r *Engine) conversationState(c project.Challenge, opts Options) (map[string]any, error) {

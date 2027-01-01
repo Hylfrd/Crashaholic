@@ -41,25 +41,43 @@ func retryDelay(attempt int) time.Duration {
 	return seconds[attempt-1]*time.Second + time.Duration(time.Now().UnixNano()%int64(500*time.Millisecond))
 }
 
-func (r *Engine) runAttempts(ctx context.Context, s project.Session, cfg agent.Config, preview *livePreview, run func(context.Context, int) (string, error)) (string, error, bool) {
-	observer := r.tokenObserver(s, cfg, preview.id)
-	record := observer.Finished
-	var recovered, modelFailed atomic.Bool
-	observer.Finished = func(result agent.ModelRequestResult) {
-		if result.Status == "completed" {
-			recovered.Store(true)
-		}
-		modelFailed.Store(result.Status != "completed")
-		record(result)
-	}
-	ctx = agent.WithModelObserver(ctx, observer)
+func (r *Engine) runAttempts(
+	ctx context.Context,
+	s project.Session,
+	preview *livePreview,
+	resolve func() (agent.Config, string, error),
+	run func(context.Context, agent.Config, string, int) (string, error),
+) (string, error, bool) {
 	for attempt := 0; ; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return "", err, false
 		}
+		cfg, profile, err := resolve()
+		if err != nil {
+			return "", err, false
+		}
+		observer := r.tokenObserver(s, cfg, preview.id)
+		record := observer.Finished
+		var recovered, modelFailed, switched atomic.Bool
+		observer.Finished = func(result agent.ModelRequestResult) {
+			if result.Status == "completed" {
+				recovered.Store(true)
+			}
+			modelFailed.Store(result.Status != "completed")
+			change, routeErr := r.recordModelResult(s, profile, result)
+			if routeErr != nil {
+				r.mainEvent("model_route_error", s, "模型路由状态保存失败")
+			}
+			if change {
+				switched.Store(true)
+			}
+			record(result)
+		}
+		attemptCtx := agent.WithModelObserver(ctx, observer)
 		recovered.Store(false)
 		modelFailed.Store(false)
-		result, err := run(ctx, attempt)
+		switched.Store(false)
+		result, err := run(attemptCtx, cfg, profile, attempt)
 		if ctx.Err() != nil || !shouldRetryRun(err) {
 			return result, err, false
 		}
@@ -68,10 +86,19 @@ func (r *Engine) runAttempts(ctx context.Context, s project.Session, cfg agent.C
 		if recovered.Load() && modelFailed.Load() {
 			attempt = 0
 		}
+		// A working failover gets a fresh retry budget for the new route. This
+		// lets that backup also prove five consecutive failures before the
+		// next model is considered.
+		if switched.Load() {
+			attempt = 0
+		}
 		if attempt == maxRunRetries {
 			return "", fmt.Errorf("已自动重试 %d 次仍失败：%w", maxRunRetries, err), true
 		}
-		r.mainEvent("turn_retry", s, marshal(map[string]any{"turn_id": preview.id, "attempt": attempt + 1, "max_retries": maxRunRetries, "reason": err.Error()}))
+		r.mainEvent("turn_retry", s, marshal(map[string]any{
+			"turn_id": preview.id, "attempt": attempt + 1, "max_retries": maxRunRetries,
+			"profile": profile, "reason": err.Error(),
+		}))
 		preview.observe("turn_retry", "")
 		if err = r.sleepRetry(ctx, retryDelay(attempt+1)); err != nil {
 			return "", err, false

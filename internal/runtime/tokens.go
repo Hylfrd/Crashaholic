@@ -248,9 +248,11 @@ func (r *Engine) TokenUsage() (map[string]SessionTokens, error) {
  coalesce(t.adapter,''),coalesce(t.input_tokens,0),coalesce(t.output_tokens,0),
  coalesce(t.cache_read_tokens,0),coalesce(t.cache_write_tokens,0),coalesce(t.requests,0),
  coalesce(t.last_input,0),coalesce(t.last_output,0),coalesce(t.last_cache_read,0),
- coalesce(t.last_cache_write,0),coalesce(t.last_duration_ms,0),coalesce(t.last_status,''),coalesce(t.last_at,'')
+ coalesce(t.last_cache_write,0),coalesce(t.last_duration_ms,0),coalesce(t.last_status,''),coalesce(t.last_at,''),
+ coalesce(mr.profile,'')
  FROM sessions s LEFT JOIN session_tokens t ON s.id=t.session_id
- LEFT JOIN session_models m ON s.id=m.session_id`)
+ LEFT JOIN session_models m ON s.id=m.session_id
+ LEFT JOIN session_model_routes mr ON s.id=mr.session_id`)
 	if err != nil {
 		return nil, err
 	}
@@ -259,13 +261,17 @@ func (r *Engine) TokenUsage() (map[string]SessionTokens, error) {
 	for rows.Next() {
 		var id string
 		var u SessionTokens
+		var routed string
 		if err = rows.Scan(&id, &u.Role, &u.Total, &u.Context, &u.Model, &u.Window, &u.Override,
 			&u.Adapter, &u.Input, &u.Output, &u.CacheRead, &u.CacheWrite, &u.Requests,
 			&u.LastInput, &u.LastOutput, &u.LastCacheRead, &u.LastCacheWrite,
-			&u.LastDurationMS, &u.LastStatus, &u.LastAt); err != nil {
+			&u.LastDurationMS, &u.LastStatus, &u.LastAt, &routed); err != nil {
 			return nil, err
 		}
 		u.Active = u.Override
+		if routed != "" {
+			u.Active = routed
+		}
 		if running, ok := r.active[id]; ok {
 			u.Active = running.profile
 		}
@@ -393,7 +399,8 @@ func (r *Engine) ProjectSummary(usage map[string]SessionTokens) (ProjectUsage, e
 func (r *Engine) SetSessionModel(id, profile string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if _, err := r.P.Session(id); err != nil {
+	s, err := r.P.Session(id)
+	if err != nil {
 		return err
 	}
 	if profile != "" {
@@ -401,11 +408,13 @@ func (r *Engine) SetSessionModel(id, profile string) error {
 			return errors.New("此模型尚未配置")
 		}
 	}
-	var err error
 	if profile == "" {
 		_, err = r.P.DB.Exec("DELETE FROM session_models WHERE session_id=?", id)
 	} else {
 		_, err = r.P.DB.Exec("INSERT INTO session_models(session_id,profile) VALUES(?,?) ON CONFLICT(session_id) DO UPDATE SET profile=excluded.profile", id, profile)
+	}
+	if err == nil {
+		err = r.setSessionModelRoute(s.ID, s.Role, profile)
 	}
 	if err == nil {
 		pulse(r.wake)

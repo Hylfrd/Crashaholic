@@ -230,8 +230,10 @@ func (a *app) deleteProvider(id string) {
 			return nil
 		}
 		for roleName, role := range a.cfg.Agents {
-			if model, ok := a.cfg.Models[role.Model]; ok && model.ProviderID == id {
-				return fmt.Errorf("模型仍由角色 %s 使用，请先重新绑定", roleName)
+			for _, profile := range role.RouteModels() {
+				if model, ok := a.cfg.Models[profile]; ok && model.ProviderID == id {
+					return fmt.Errorf("模型仍由角色 %s 使用，请先重新绑定", roleName)
+				}
 			}
 		}
 		cfg, err := settings.Update(a.cfg, "models", func(c *settings.Config) error {

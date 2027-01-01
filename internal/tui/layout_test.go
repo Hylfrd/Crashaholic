@@ -56,14 +56,21 @@ func TestSettingsLayout(t *testing.T) {
 		}
 		a.prefs = preferences{page: 1}
 		got = screen()
-		if !strings.Contains(got, "Main") || !strings.Contains(got, "Triage") || !strings.Contains(got, "256K") || !strings.Contains(got, "Reasoning Effort") || !strings.Contains(got, "max") {
+		if !strings.Contains(got, "Main") || !strings.Contains(got, "Triage") || !strings.Contains(got, "256K") || !strings.Contains(got, "Reasoning Effort") || !strings.Contains(got, "max") || !strings.Contains(got, "添加备用模型") {
 			t.Fatal(got)
 		}
-		for range 19 {
+		foundGPT, foundGemini := false, false
+		for range 50 {
+			got = screen()
+			foundGPT = foundGPT || strings.Contains(got, "GPT Helper")
+			foundGemini = foundGemini || strings.Contains(got, "Gemini Helper")
+			if strings.Contains(got, "Max Turns") || strings.Contains(got, "Tab 切换") {
+				t.Fatal(got)
+			}
 			a.configKey(tcell.NewEventKey(tcell.KeyDown, 0, 0))
 		}
-		if got = screen(); !strings.Contains(got, "GPT Helper") || !strings.Contains(got, "Gemini Helper") || strings.Contains(got, "Max Turns") || strings.Contains(got, "Tab 切换") {
-			t.Fatal(got)
+		if !foundGPT || !foundGemini {
+			t.Fatalf("helper roles not reachable: gpt=%v gemini=%v\n%s", foundGPT, foundGemini, got)
 		}
 	}
 }

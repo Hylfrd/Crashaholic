@@ -109,7 +109,7 @@ func TestSettingsProviderFlow(t *testing.T) {
 			modelRow++ // enabled switch
 		}
 		a.prefs.row = modelRow
-		modelRow += 3 // model, reasoning effort, context
+		modelRow += 4 // model, add-backup action, reasoning effort, context
 		enter()
 		typeText("beta")
 		enter()
@@ -117,10 +117,9 @@ func TestSettingsProviderFlow(t *testing.T) {
 			t.Fatalf("missing %s: %s", role, a.note)
 		}
 	}
-	// Solver is the fourth role (three preceding roles × four fields), so its
-	// reasoning effort is field 14. New helper roles follow it in the same
-	// ordinary role list and do not affect this direct position.
-	a.prefs.row = 14
+	// Solver is the fourth role; each preceding role has heading, model,
+	// add-backup, effort and context rows.
+	a.prefs.row = 18
 	enter()
 	press(tcell.KeyUp)
 	press(tcell.KeyUp)

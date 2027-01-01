@@ -21,6 +21,7 @@ type preference struct {
 	options                     []string
 	set                         func(*settings.Config, string) error
 	action                      func(*app)
+	remove                      func(*app)
 	submit                      func(*app, string) error
 	secret                      bool
 	display                     string
@@ -134,8 +135,7 @@ func (p *preferences) fields(c settings.Config) []preference {
 }
 
 func rolePreferences(c settings.Config) []preference {
-	choices := slices.Sorted(maps.Keys(c.Models))
-	choices = slices.DeleteFunc(choices, func(v string) bool { return c.Models[v].Name == "" })
+	choices := configuredModels(c)
 	var fields []preference
 	for _, role := range roleNames {
 		r := c.Agents[role]
@@ -144,8 +144,14 @@ func rolePreferences(c settings.Config) []preference {
 				if c.Models[v].Name == "" {
 					return errors.New("请先从提供商的模型列表选择模型")
 				}
-				r.Model = v
-				c.Agents[role] = r
+				current := c.Agents[role]
+				for _, backup := range current.BackupModels {
+					if backup == v {
+						return errors.New("该模型已在备用模型列表中")
+					}
+				}
+				current.Model = v
+				c.Agents[role] = current
 				return nil
 			}}
 		if len(choices) == 0 {
@@ -153,11 +159,16 @@ func rolePreferences(c settings.Config) []preference {
 		}
 		effort := preference{label: "Reasoning Effort", section: "agents", value: r.Effort, format: effortName, options: []string{"", "minimal", "low", "medium", "high", "xhigh", "max"},
 			set: func(c *settings.Config, v string) error {
-				r.Effort = v
-				c.Agents[role] = r
+				current := c.Agents[role]
+				current.Effort = v
+				c.Agents[role] = current
 				return nil
 			}}
-		window := integer("Context", "agents", c.WindowK(role), 32, 1000, func(c *settings.Config, n int) { r.Window = n; c.Agents[role] = r })
+		window := integer("Context", "agents", c.WindowK(role), 32, 1000, func(c *settings.Config, n int) {
+			current := c.Agents[role]
+			current.Window = n
+			c.Agents[role] = current
+		})
 		window.display = window.value + "K"
 		window.hint = "单位 K，范围 32–1000。接近上限时自动压缩历史"
 		save := window.set
@@ -192,8 +203,105 @@ func rolePreferences(c settings.Config) []preference {
 			})
 		}
 		fields = append(fields, model, effort, window)
+		insert := len(fields) - 2
+		backupFields := make([]preference, 0, len(r.BackupModels)+1)
+		for index, profile := range r.BackupModels {
+			idx := index
+			backupFields = append(backupFields, preference{
+				label: fmt.Sprintf("备用模型 %d", idx+1), section: "agents", value: profile,
+				display: modelTitle(c, profile), options: choices,
+				set: func(c *settings.Config, v string) error {
+					current := c.Agents[role]
+					if v == current.Model {
+						return errors.New("备用模型不能与主模型相同")
+					}
+					if idx >= len(current.BackupModels) {
+						return errors.New("备用模型列表已变更，请重试")
+					}
+					for i, existing := range current.BackupModels {
+						if i != idx && existing == v {
+							return errors.New("该模型已在备用模型列表中")
+						}
+					}
+					current.BackupModels = append([]string(nil), current.BackupModels...)
+					current.BackupModels[idx] = v
+					c.Agents[role] = current
+					return nil
+				},
+				remove: func(a *app) { a.removeRoleBackup(role, idx) },
+			})
+		}
+		backupFields = append(backupFields, preference{
+			label: "添加备用模型", display: "＋ 选择模型",
+			action: func(a *app) { a.addRoleBackup(role) },
+		})
+		fields = slices.Insert(fields, insert, backupFields...)
 	}
 	return fields
+}
+
+func configuredModels(c settings.Config) []string {
+	choices := slices.Sorted(maps.Keys(c.Models))
+	return slices.DeleteFunc(choices, func(v string) bool { return c.Models[v].Name == "" })
+}
+
+func (a *app) addRoleBackup(role string) {
+	choices := configuredModels(a.cfg)
+	blocked := map[string]bool{}
+	r := a.cfg.Agents[role]
+	for _, profile := range r.RouteModels() {
+		blocked[profile] = true
+	}
+	choices = slices.DeleteFunc(choices, func(v string) bool { return blocked[v] })
+	if len(choices) == 0 {
+		a.note = "没有其他可用模型"
+		return
+	}
+	a.showEdit(preference{
+		label: displayRole(role) + " · 添加备用模型", options: choices,
+		format: func(id string) string { return modelTitle(a.cfg, id) },
+		submit: func(a *app, profile string) error {
+			next, err := settings.Update(a.cfg, "agents", func(c *settings.Config) error {
+				current := c.Agents[role]
+				if profile == current.Model {
+					return errors.New("备用模型不能与主模型相同")
+				}
+				for _, existing := range current.BackupModels {
+					if existing == profile {
+						return errors.New("该模型已在备用模型列表中")
+					}
+				}
+				current.BackupModels = append(append([]string(nil), current.BackupModels...), profile)
+				c.Agents[role] = current
+				return nil
+			})
+			if err != nil {
+				return err
+			}
+			a.cfg = next
+			a.note = displayRole(role) + " 已添加备用模型"
+			return nil
+		},
+	})
+}
+
+func (a *app) removeRoleBackup(role string, index int) {
+	next, err := settings.Update(a.cfg, "agents", func(c *settings.Config) error {
+		current := c.Agents[role]
+		if index < 0 || index >= len(current.BackupModels) {
+			return errors.New("备用模型列表已变更，请重试")
+		}
+		current.BackupModels = append([]string(nil), current.BackupModels...)
+		current.BackupModels = append(current.BackupModels[:index], current.BackupModels[index+1:]...)
+		c.Agents[role] = current
+		return nil
+	})
+	if err != nil {
+		a.note = err.Error()
+		return
+	}
+	a.cfg = next
+	a.note = displayRole(role) + " 已删除备用模型"
 }
 
 func (p *preferences) newEntry() preference {

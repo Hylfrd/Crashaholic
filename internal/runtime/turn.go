@@ -9,7 +9,7 @@ import (
 	"github.com/Hylfrd/Crashaholic/internal/project"
 )
 
-func (r *Engine) execute(ctx context.Context, s project.Session, cfg agent.Config, q pendingTurn) {
+func (r *Engine) execute(ctx context.Context, s project.Session, cfg agent.Config, profile string, q pendingTurn) {
 	defer r.wg.Done()
 	runCtx, stopTurn := context.WithCancelCause(ctx)
 	defer stopTurn(nil)
@@ -64,9 +64,17 @@ func (r *Engine) execute(ctx context.Context, s project.Session, cfg agent.Confi
 				OnTool: recordTool, Emit: emit,
 			}
 		}
-		result, err, retryExhausted = r.runAttempts(runCtx, s, cfg, q.preview, func(ctx context.Context, retry int) (string, error) {
-			return r.runTurn(ctx, cfg, makeTurn(retry), s, q.key, q.profile)
-		})
+		first := true
+		result, err, retryExhausted = r.runAttempts(runCtx, s, q.preview,
+			func() (agent.Config, string, error) {
+				if first {
+					first = false
+					return cfg, profile, nil
+				}
+				return r.modelAssignment(s, q.profile)
+			}, func(ctx context.Context, attemptCfg agent.Config, attemptProfile string, retry int) (string, error) {
+				return r.runTurn(ctx, attemptCfg, makeTurn(retry), s, q.key, attemptProfile)
+			})
 	}
 	if err := r.finishTools(q.preview); err != nil {
 		r.mainEvent("storage_error", s, "未完成的工具状态保存失败")

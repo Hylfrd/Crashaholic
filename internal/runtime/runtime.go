@@ -40,6 +40,7 @@ type Engine struct {
 	cancel     context.CancelCauseFunc
 	mu         sync.Mutex
 	usageMu    sync.Mutex
+	routeMu    sync.Mutex
 	webFetches singleflight.Group
 	// One writer per Session, even if new messages arrive during a tool call.
 	active              map[string]runningTurn
@@ -62,6 +63,8 @@ type Engine struct {
 	confirmMu           sync.Mutex
 	pendingSched        pendingScheduleConfirmation
 	pendingHelperGrants map[string]pendingHelperGrant
+	healthInterval      time.Duration
+	modelProbe          func(context.Context, agent.Config) error
 }
 
 type runningTurn struct {
@@ -190,7 +193,7 @@ CREATE TABLE IF NOT EXISTS hint_bindings(
  constants TEXT NOT NULL DEFAULT '{}',cost_type TEXT NOT NULL DEFAULT 'unknown',
  cost_value INTEGER NOT NULL DEFAULT 0,cost_scope TEXT NOT NULL DEFAULT '',
  cost_note TEXT NOT NULL DEFAULT '',updated_ms INTEGER NOT NULL);
-` + activitySchema + materialSchema
+` + activitySchema + materialSchema + modelRouteSchema
 
 func Open(parent context.Context, p *project.Project, c settings.Config, run Runner) (*Engine, error) {
 	return openRuntime(parent, p, c, run, false, nil)
@@ -260,6 +263,10 @@ func openRuntime(parent context.Context, p *project.Project, c settings.Config, 
 	}
 	ctx, cancel := context.WithCancelCause(parent)
 	r := &Engine{P: p, Config: c, run: run, ctx: ctx, cancel: cancel, active: map[string]runningTurn{}, wake: make(chan struct{}, 1), network: make(chan struct{}, 1), eventWake: make(chan struct{}, 1)}
+	if err := r.initializeModelRoutes(); err != nil {
+		cancel(err)
+		return nil, err
+	}
 	if application != nil {
 		r.app = application(r)
 		if r.app == nil {
@@ -324,10 +331,11 @@ func openRuntime(parent context.Context, p *project.Project, c settings.Config, 
 		cancel(err)
 		return nil, err
 	}
-	r.wg.Add(3)
+	r.wg.Add(4)
 	go r.loop()
 	go r.exchange()
 	go r.platformEventsLoop()
+	go r.modelHealthLoop()
 	r.signal()
 	return r, nil
 }
