@@ -258,7 +258,9 @@ func (r *Engine) grantEnvironmentLocked(server, challengeID string, now int64) (
 	if err != nil {
 		return "", 0, err
 	}
-	if _, err := r.enqueuePriority(main, msg, "auto:env:"+leaseID, 60); err != nil {
+	// A granted lease must start its environment before any further
+	// resource-board review can run on the single Main session.
+	if _, err := r.enqueuePriority(main, msg, "auto:env:"+leaseID, 90); err != nil {
 		return "", 0, err
 	}
 	return leaseID, startDeadline, nil
@@ -322,6 +324,17 @@ func (r *Engine) notifyEnvironmentDecision(server string, canAllocate bool) erro
 	var previous string
 	_ = r.P.DB.QueryRow(`SELECT signature FROM environment_review_state WHERE id=1`).Scan(&previous)
 	if previous == signature {
+		return nil
+	}
+	// Collapse a burst of board changes into one pending review. The signature
+	// is only stored when a review is actually enqueued, so changes observed
+	// while one is queued/running are picked up again after it finishes.
+	var pendingReview int
+	if err := r.P.DB.QueryRow(`SELECT count(*) FROM turns
+ WHERE request_key LIKE 'auto:env-review:%' AND status IN ('queued','running')`).Scan(&pendingReview); err != nil {
+		return err
+	}
+	if pendingReview > 0 {
 		return nil
 	}
 	main, err := r.P.Session(r.P.Info.MainID)

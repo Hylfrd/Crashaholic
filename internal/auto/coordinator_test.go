@@ -535,3 +535,30 @@ func TestCoordinatorAppliesLatestVisibilityAndAdmitsReReleasedChallenge(t *testi
 		}
 	}
 }
+
+func TestAllowAutoAdmissionAllowsEnvironmentUpdateOfExistingChallenge(t *testing.T) {
+	cfg := eventStreamFixture(t)
+	r, p := openAutoRuntime(t, cfg, func(context.Context, agent.Config, agent.LocalTurn) (string, error) {
+		return "ok", nil
+	})
+	coordinator, err := New(t.Context(), r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(coordinator.Close)
+	if _, _, err := p.Import(project.Input{
+		Name: "Existing", Source: "fixture", ExternalID: "case-existing", Description: "already admitted",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{
+		"auto:env:lease-1", "auto:env-review:review-1", "auto:env-release:lease-1", "auto:admit:old-batch",
+	} {
+		if err := coordinator.AllowAutoAdmission("fixture", "case-existing", key); err != nil {
+			t.Fatalf("existing challenge update from %q was rejected: %v", key, err)
+		}
+	}
+	if err := coordinator.AllowAutoAdmission("fixture", "brand-new", "auto:env:lease-2"); err == nil {
+		t.Fatal("brand-new challenge was admitted without an auto batch reservation")
+	}
+}

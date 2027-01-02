@@ -828,6 +828,16 @@ func (c *Coordinator) reservedPending(server string) (int, error) {
 func (c *Coordinator) AllowAutoAdmission(server, externalID, turnKey string) error {
 	c.gateMu.Lock()
 	defer c.gateMu.Unlock()
+	// Registration turns also update the environment slot of a challenge that
+	// was admitted earlier (auto:env:<lease>, auto:env-review:<hash>, ...).
+	// Only a brand-new challenge needs an auto_batch reservation.
+	var exists bool
+	if err := c.p.DB.QueryRow(`SELECT EXISTS(SELECT 1 FROM challenges WHERE source=? AND external_id=?)`, server, externalID).Scan(&exists); err != nil {
+		return err
+	}
+	if exists {
+		return nil
+	}
 	var status string
 	err := c.p.DB.QueryRow(`SELECT b.status FROM auto_batch b
  JOIN auto_reservation r ON r.batch_id=b.id AND r.server=b.server AND r.external_id=?
@@ -840,13 +850,6 @@ func (c *Coordinator) AllowAutoAdmission(server, externalID, turnKey string) err
 	}
 	if status != "queued" && status != "running" && status != "materializing" {
 		return fmt.Errorf("自动接题批次已结束，不能登记题号 %s", externalID)
-	}
-	var exists bool
-	if err := c.p.DB.QueryRow(`SELECT EXISTS(SELECT 1 FROM challenges WHERE source=? AND external_id=?)`, server, externalID).Scan(&exists); err != nil {
-		return err
-	}
-	if exists {
-		return nil
 	}
 	policy, err := readPolicy(c.p.DB)
 	if err != nil {
