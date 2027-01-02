@@ -29,6 +29,25 @@ func (r *Engine) mainTools(s project.Session) []tool.CoreTool {
 func (r *Engine) CoreMainTools(s project.Session) []tool.CoreTool {
 	out := append(r.mainReads(), r.inboxTools()...)
 	out = append(out, r.messenger(s), r.receiptTool(), r.listUploadsTool())
+	out = append(out,
+		spec("defer_challenge", "把一道题可靠地排到后面并持久化恢复意图。condition=queue_idle 表示其他可运行题目没有运行中或排队回合后自动恢复；condition=explicit 表示保持暂停直到显式恢复。用于用户明确说“排后、暂缓以后再跑、先让别的题优先”，不要仅用一次 pause 后依赖对话记忆。", []field{
+			{name: "challenge_id"},
+			choice("condition", "queue_idle", "explicit"),
+			{name: "detail", optional: true, description: "原始要求与恢复说明。"},
+		}, func(a args) (any, error) {
+			return r.DeferChallenge(a["challenge_id"], a["condition"], a["detail"])
+		}),
+		spec("environment_reset", "修复一道题的 primary 环境槽位：清空错误/失效连接、释放该题活动租约并把当前版本重新放回环境队列。只影响指定题；不会停其他题，也不会把别的 observation 写入本题。平台绑定来自当前项目。", []field{
+			{name: "challenge_id", description: "本地题目 ID 或当前平台 external_id。"},
+			{name: "reason", optional: true, description: "真实的重置原因。"},
+		}, func(a args) (any, error) {
+			o, err := r.Options()
+			if err != nil {
+				return nil, err
+			}
+			return r.ResetEnvironment(o.Server, a["challenge_id"], a["reason"])
+		}),
+	)
 	out = append(out, r.accessSettingsGetTool())
 	out = append(out, r.adapterTools()...)
 	out = append(out, r.vpnTools()...)
@@ -270,8 +289,16 @@ func (r *Engine) mainTurnTools(o Options, direct bool, userText, turnKey string)
 				}, nil
 			}))
 	}
-	if r.P.Info.Mode == "auto" && strings.HasPrefix(turnKey, "auto:env:") {
-		out = append(out, r.environmentStartFailedTool(o.Server), r.environmentReadyTool(o.Server))
+	if r.P.Info.Mode == "auto" {
+		if strings.HasPrefix(turnKey, "auto:env:") {
+			out = append(out, r.environmentStartFailedTool(o.Server))
+		}
+		// environment_ready is an idempotent status/repair check. It is useful
+		// after a lease, release, or environment notification, so do not make
+		// its name disappear outside one narrow turn type.
+		if r.runOpen(o) {
+			out = append(out, r.environmentReadyTool(o.Server))
+		}
 	}
 	return out
 }

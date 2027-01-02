@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Hylfrd/Crashaholic/agent"
@@ -11,7 +12,24 @@ import (
 	"github.com/google/uuid"
 )
 
-const ReasonWaitingEnvironment = "waiting_environment"
+const (
+	ReasonWaitingEnvironment = "waiting_environment"
+	ReasonDeferredQueueIdle  = "deferred_queue_idle"
+	ReasonDeferredExplicit   = "deferred_explicit"
+)
+
+const deferredActionSchema = `
+CREATE TABLE IF NOT EXISTS challenge_deferred_actions(
+ challenge_id TEXT PRIMARY KEY REFERENCES challenges(id),
+ condition TEXT NOT NULL,
+ detail TEXT NOT NULL DEFAULT '',
+ created_ms INTEGER NOT NULL,
+ satisfied_ms INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS challenge_deferred_actions_open
+ ON challenge_deferred_actions(satisfied_ms,condition,created_ms);
+`
+
+var deferredActionSchemas sync.Map
 
 // Reason is empty while work is enabled. Waiting for a verdict does not end a challenge.
 type ChallengeControl struct {
@@ -136,6 +154,31 @@ func (c ChallengeControl) allows(role string) bool {
 	return c.Reason == "" && !c.waiting()
 }
 
+func (r *Engine) ensureDeferredActions() error {
+	if _, ok := deferredActionSchemas.Load(r.P.DB); ok {
+		return nil
+	}
+	_, err := r.P.DB.Exec(deferredActionSchema)
+	if err == nil {
+		deferredActionSchemas.Store(r.P.DB, struct{}{})
+	}
+	return err
+}
+
+func (r *Engine) pauseChallengeLocked(id string) error {
+	if _, err := r.P.DB.Exec("UPDATE challenge_control SET paused=1 WHERE challenge_id=?", id); err != nil {
+		return err
+	}
+	r.stopJobs(id, "")
+	r.stopIdleMCP(id, "")
+	for _, a := range r.active {
+		if a.session.ChallengeID == id {
+			a.cancel(agent.AbortPausedByUser)
+		}
+	}
+	return nil
+}
+
 // Called under r.mu. Queued sessions do not consume capacity.
 func (r *Engine) available(s project.Session, c ChallengeControl) bool {
 	return r.availableRole(s, c, s.Role)
@@ -176,21 +219,21 @@ func (r *Engine) SetSolverLimit(id string, n int) error {
 func (r *Engine) ControlChallenge(id, action, detail string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if err := r.ensureDeferredActions(); err != nil {
+		return err
+	}
 	state, e := r.control(id)
 	if e != nil {
 		return e
 	}
 	switch action {
 	case "pause":
-		if _, e = r.P.DB.Exec("UPDATE challenge_control SET paused=1 WHERE challenge_id=?", id); e != nil {
+		if e = r.pauseChallengeLocked(id); e != nil {
 			return e
 		}
-		r.stopJobs(id, "")
-		r.stopIdleMCP(id, "")
-		for _, a := range r.active {
-			if a.session.ChallengeID == id {
-				a.cancel(agent.AbortPausedByUser)
-			}
+		// An explicit pause supersedes an older "resume later" intent.
+		if _, e = r.P.DB.Exec("DELETE FROM challenge_deferred_actions WHERE challenge_id=?", id); e != nil {
+			return e
 		}
 	case "resume", "start":
 		if !state.waiting() {
@@ -223,16 +266,84 @@ func (r *Engine) ControlChallenge(id, action, detail string) error {
 		if _, e = r.P.DB.Exec("UPDATE challenge_control SET paused=0,reason='',detail='' WHERE challenge_id=?", id); e != nil {
 			return e
 		}
+		if _, e = r.P.DB.Exec("DELETE FROM challenge_deferred_actions WHERE challenge_id=?", id); e != nil {
+			return e
+		}
 	case "cancel":
 		if state.Reason == "complete" {
 			return errors.New("challenge already complete")
 		}
+		if _, e = r.P.DB.Exec("DELETE FROM challenge_deferred_actions WHERE challenge_id=?", id); e != nil {
+			return e
+		}
 		return r.halt(id, "stopped", detail)
 	default:
-		return errors.New("expected pause, resume, start or cancel")
+		return errors.New("expected pause, resume, start, cancel or defer")
 	}
 	r.signal()
 	return r.P.Emit("challenge_"+action, id, r.P.Info.MainID, detail)
+}
+
+// DeferChallenge persists a user's "run this later" instruction. queue_idle
+// resumes automatically once no other work-enabled challenge has running or
+// queued turns. explicit keeps the challenge paused until a deliberate resume,
+// while still recording why it was parked and how it can be restored.
+func (r *Engine) DeferChallenge(id, condition, detail string) (map[string]any, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err := r.ensureDeferredActions(); err != nil {
+		return nil, err
+	}
+	id = strings.TrimSpace(id)
+	condition = strings.TrimSpace(strings.ToLower(condition))
+	detail = strings.TrimSpace(detail)
+	if condition == "" {
+		condition = "queue_idle"
+	}
+	if condition != "queue_idle" && condition != "explicit" {
+		return nil, errors.New("condition 只能是 queue_idle 或 explicit")
+	}
+	if len(detail) > 2000 {
+		detail = excerpt(detail)
+	}
+	state, err := r.control(id)
+	if err != nil {
+		return nil, err
+	}
+	if state.Verdict == "ACCEPTED" || state.Reason == "complete" || state.Reason == "stopped" {
+		return nil, errors.New("本题已经结束，不能再安排延后恢复")
+	}
+	reason := ReasonDeferredQueueIdle
+	conditionText := "当其他可运行题目都没有运行中或排队回合后自动恢复"
+	if condition == "explicit" {
+		reason = ReasonDeferredExplicit
+		conditionText = "保持暂停，直到显式恢复"
+	}
+	if detail == "" {
+		detail = "用户或 Main 要求排到后面"
+	}
+	fullDetail := detail + "；" + conditionText
+	if err := r.pauseChallengeLocked(id); err != nil {
+		return nil, err
+	}
+	if _, err := r.P.DB.Exec(`UPDATE challenge_control SET reason=?,detail=? WHERE challenge_id=?`, reason, fullDetail, id); err != nil {
+		return nil, err
+	}
+	now := time.Now().UnixMilli()
+	if _, err := r.P.DB.Exec(`INSERT INTO challenge_deferred_actions(challenge_id,condition,detail,created_ms,satisfied_ms)
+ VALUES(?,?,?,?,0)
+ ON CONFLICT(challenge_id) DO UPDATE SET condition=excluded.condition,detail=excluded.detail,
+  created_ms=excluded.created_ms,satisfied_ms=0`, id, condition, detail, now); err != nil {
+		return nil, err
+	}
+	if err := r.P.Emit("challenge_defer", id, r.P.Info.MainID, fullDetail); err != nil {
+		return nil, err
+	}
+	r.signal()
+	return map[string]any{
+		"challenge_id": id, "status": "deferred", "condition": condition,
+		"detail": fullDetail, "paused": true,
+	}, nil
 }
 
 // WaitForEnvironment parks a registered challenge until Main or the host
@@ -406,11 +517,25 @@ func (r *Engine) maintain() error {
 	if !r.windowOpen {
 		return nil
 	}
+	if err := r.ensureDeferredActions(); err != nil {
+		return err
+	}
+	if err := r.resumeDeferredLocked(); err != nil {
+		return err
+	}
 	rows, e := r.P.DB.Query(`SELECT c.challenge_id FROM challenge_control c
  WHERE c.reason=''
  AND c.paused=0
  AND NOT EXISTS(SELECT 1 FROM flags f WHERE f.challenge_id=c.challenge_id
    AND f.status IN ('FOUND','DELIVERED','SUBMITTING','UNKNOWN'))
+ AND NOT EXISTS(SELECT 1 FROM flags f JOIN flag_sources fs ON fs.flag_id=f.id
+   JOIN challenges cv ON cv.id=f.challenge_id AND cv.version=fs.version
+   WHERE f.challenge_id=c.challenge_id AND f.status IN ('REJECTED','RETRYABLE')
+     AND NOT EXISTS(
+       SELECT 1 FROM flags g JOIN flag_sources gs ON gs.flag_id=g.id
+       JOIN challenges gv ON gv.id=g.challenge_id AND gv.version=gs.version
+       WHERE g.challenge_id=c.challenge_id
+         AND g.status IN ('FOUND','DELIVERED','SUBMITTING','UNKNOWN','ACCEPTED')))
  AND NOT EXISTS(SELECT 1 FROM human_requests h WHERE h.challenge_id=c.challenge_id AND h.status='waiting')
  AND NOT EXISTS(SELECT 1 FROM challenge_environment e JOIN challenges cv ON cv.id=e.challenge_id AND cv.version=e.version
    WHERE e.challenge_id=c.challenge_id AND e.state IN ('awaiting_user','queued','starting'))
@@ -463,6 +588,64 @@ func (r *Engine) maintain() error {
 				return err
 			}
 		}
+	}
+	return nil
+}
+
+// resumeDeferredLocked releases queue_idle deferred challenges as soon as the
+// rest of the project is idle. The intent and its satisfaction time live in
+// SQLite, so a context compaction or service restart cannot turn "later" into
+// "forever".
+func (r *Engine) resumeDeferredLocked() error {
+	rows, err := r.P.DB.Query(`SELECT challenge_id,condition,detail
+ FROM challenge_deferred_actions WHERE satisfied_ms=0 AND condition='queue_idle'
+ ORDER BY created_ms,challenge_id`)
+	if err != nil {
+		return err
+	}
+	type deferred struct{ id, condition, detail string }
+	var pending []deferred
+	for rows.Next() {
+		var item deferred
+		if err = rows.Scan(&item.id, &item.condition, &item.detail); err != nil {
+			rows.Close()
+			return err
+		}
+		pending = append(pending, item)
+	}
+	if err = errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
+	}
+	for _, item := range pending {
+		var busy int
+		if err = r.P.DB.QueryRow(`SELECT EXISTS(
+ SELECT 1 FROM turns t JOIN sessions s ON s.id=t.session_id
+ JOIN challenge_control c ON c.challenge_id=s.challenge_id
+ WHERE t.status IN ('queued','running') AND s.challenge_id<>?
+   AND c.paused=0 AND c.reason='')`, item.id).Scan(&busy); err != nil {
+			return err
+		}
+		if busy != 0 {
+			continue
+		}
+		now := time.Now().UnixMilli()
+		if _, err = r.P.DB.Exec(`UPDATE challenge_control SET paused=0,reason='',detail='' WHERE challenge_id=?`, item.id); err != nil {
+			return err
+		}
+		if _, err = r.P.DB.Exec(`UPDATE challenge_deferred_actions SET satisfied_ms=? WHERE challenge_id=?`, now, item.id); err != nil {
+			return err
+		}
+		owner, _, ownerErr := r.challengeOwner(item.id)
+		if ownerErr != nil {
+			return ownerErr
+		}
+		if _, err = r.enqueueSystem(owner, "[延迟任务已恢复] 之前要求排到后面的题目现已满足恢复条件：其他可运行题目已没有运行中或排队回合。请先核对 checkpoint、成员回报和现有容器状态，再继续推进。原始说明："+item.detail, "resume-deferred"); err != nil {
+			return err
+		}
+		if err = r.P.Emit("challenge_resume", item.id, r.P.Info.MainID, "deferred condition queue_idle satisfied"); err != nil {
+			return err
+		}
+		r.signal()
 	}
 	return nil
 }

@@ -257,3 +257,46 @@ func TestChallengeRegistrationPersistsAttachmentDownloadURL(t *testing.T) {
 		t.Fatalf("attachment was queued without its URL: url=%q status=%q target=%q", downloadURL, status, target)
 	}
 }
+
+func TestChallengeRegistrationAcceptsLiteralStableIdentity(t *testing.T) {
+	cfg, err := settings.Load(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Providers["fixture"] = settings.Provider{Protocol: "openai", BaseURL: "http://localhost/v1"}
+	cfg.Models["default"] = settings.Model{ProviderID: "fixture", Name: "fixture"}
+	cfg.Servers["fixture"] = contest.Config{URL: "http://fixture.invalid"}
+	p, err := project.Create(cfg.Root, "registration-literal", "manual")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = p.Close() })
+	r, err := Open(t.Context(), p, cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(r.Close)
+	if err := r.Configure("fixture", "", "", nil); err != nil {
+		t.Fatal(err)
+	}
+	index := newObservationIndex(p, "fixture")
+	payload := map[string]any{"description": "original description"}
+	text := marshal(payload)
+	ref := index.add("read_challenge", json.RawMessage(`{"id":"stable-1"}`), text, payload)
+	var spec registrationSpec
+	if err := json.Unmarshal([]byte(`{
+		"external_id":"stable-1",
+		"name":"Stable Name",
+		"description":{"from":"/description"}
+	}`), &spec); err != nil {
+		t.Fatal(err)
+	}
+	result, err := r.challengeFromObservation(t.Context(), "fixture", index, ref, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := result.(importResult)
+	if got.ExternalID != "stable-1" || got.Name != "Stable Name" {
+		t.Fatalf("literal identity result=%+v", got)
+	}
+}
