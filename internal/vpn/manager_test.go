@@ -111,3 +111,27 @@ func TestManagerStartWithoutConfigurationFailsClosed(t *testing.T) {
 		}
 	}
 }
+
+func TestManagerResolvesProjectBundledOpenVPN(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("bundled OpenVPN executable uses Linux permissions")
+	}
+	root := t.TempDir()
+	projectDir := filepath.Join(root, "project", "fixture")
+	binary := filepath.Join(root, "openvpn", "bin", "openvpn")
+	library := filepath.Join(root, "openvpn", "lib")
+	if err := os.MkdirAll(filepath.Dir(binary), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(library, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(binary, []byte("fixture"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	manager := Open(projectDir)
+	path, libDir, err := manager.resolveExecutable()
+	if err != nil || path != binary || libDir != library {
+		t.Fatalf("bundled executable path=%q library=%q err=%v", path, libDir, err)
+	}
+}

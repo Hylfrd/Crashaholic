@@ -22,7 +22,7 @@ func (r *Engine) vpnTools() []tool.CoreTool {
 		spec("vpn_status", "查看当前项目 VPN 的脱敏状态：是否已配置、进程状态、是否完成隧道初始化、PID 和通用诊断。不会返回配置内容、地址、密钥或原始日志。", nil, func(args) (any, error) {
 			return r.vpn.Status(), nil
 		}),
-		spec("vpn_start", "启动当前项目已导入的系统 OpenVPN 客户端并建立项目 VPN 链路。仅在 Linux 可用，需要服务进程已有 root 或 CAP_NET_ADMIN；ctfagent 不会自动 sudo。启动后可用 vpn_status 检查隧道是否完成初始化。", nil, func(args) (any, error) {
+		spec("vpn_start", "启动当前项目已导入的 OpenVPN 客户端并建立项目 VPN 链路。优先使用随项目打包的版本及私有动态库，缺失时回退系统 OpenVPN。仅在 Linux 可用；进程需要 root 或文件能力授予的 CAP_NET_ADMIN，ctfagent 不会自动 sudo。启动后可用 vpn_status 检查隧道是否完成初始化。", nil, func(args) (any, error) {
 			return r.vpn.Start()
 		}),
 		spec("vpn_stop", "停止当前项目已启动的 OpenVPN 客户端。只终止 PID、启动指纹和项目配置路径都匹配的 openvpn 进程。", nil, func(args) (any, error) {

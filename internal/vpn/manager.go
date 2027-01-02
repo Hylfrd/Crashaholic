@@ -65,11 +65,17 @@ type Manager struct {
 	statePath  string
 	logPath    string
 	command    string
+	bundleDir  string
 	cmd        *exec.Cmd
 }
 
 func Open(projectDir string) *Manager {
 	dir := filepath.Join(projectDir, "vpn")
+	cleanProject := filepath.Clean(projectDir)
+	var bundleDir string
+	if filepath.Base(filepath.Dir(cleanProject)) == "project" {
+		bundleDir = filepath.Join(filepath.Dir(filepath.Dir(cleanProject)), "openvpn")
+	}
 	return &Manager{
 		projectDir: projectDir, dir: dir,
 		configPath: filepath.Join(dir, "config.ovpn"),
@@ -77,6 +83,7 @@ func Open(projectDir string) *Manager {
 		statePath:  filepath.Join(dir, "state.json"),
 		logPath:    filepath.Join(dir, "openvpn.log"),
 		command:    "openvpn",
+		bundleDir:  bundleDir,
 	}
 }
 
@@ -158,9 +165,9 @@ func (m *Manager) Start() (Status, error) {
 	if runtime.GOOS != "linux" {
 		return status, ErrUnsupported
 	}
-	executable, err := exec.LookPath(m.command)
+	executable, libraryDir, err := m.resolveExecutable()
 	if err != nil {
-		return Status{}, errors.New("未找到系统 openvpn 客户端")
+		return Status{}, errors.New("未找到项目内置或系统 openvpn 客户端")
 	}
 	if err := m.ensureDirLocked(); err != nil {
 		return Status{}, err
@@ -172,11 +179,14 @@ func (m *Manager) Start() (Status, error) {
 	cmd := exec.Command(executable, "--cd", m.dir, "--config", m.configPath, "--script-security", "0")
 	cmd.Dir = m.dir
 	cmd.Env = secureenv.Sanitize(os.Environ())
+	if libraryDir != "" {
+		cmd.Env = secureenv.WithValue(cmd.Env, "LD_LIBRARY_PATH", libraryDir)
+	}
 	cmd.Stdout, cmd.Stderr = logFile, logFile
 	configureProcess(cmd)
 	if err := cmd.Start(); err != nil {
 		_ = logFile.Close()
-		return Status{}, errors.New("无法启动系统 openvpn 客户端")
+		return Status{}, errors.New("无法启动项目内置或系统 openvpn 客户端")
 	}
 	_ = logFile.Close()
 	pid := cmd.Process.Pid
@@ -203,6 +213,43 @@ func (m *Manager) Start() (Status, error) {
 	status.PID = pid
 	status.Diagnostic = "OpenVPN process started; waiting for tunnel initialization"
 	return status, nil
+}
+
+// resolveExecutable prefers the OpenVPN build shipped beside the project data
+// root. Its private library directory is returned separately so the child can
+// run without changing the process-wide environment.
+func (m *Manager) resolveExecutable() (string, string, error) {
+	if m.command != "" && m.command != "openvpn" {
+		path, err := exec.LookPath(m.command)
+		return path, "", err
+	}
+	var roots []string
+	if m.bundleDir != "" {
+		roots = append(roots, m.bundleDir)
+	}
+	if executable, err := os.Executable(); err == nil {
+		roots = append(roots, filepath.Join(filepath.Dir(executable), "openvpn"))
+	}
+	seen := map[string]bool{}
+	for _, root := range roots {
+		root = filepath.Clean(root)
+		if seen[root] {
+			continue
+		}
+		seen[root] = true
+		path := filepath.Join(root, "bin", "openvpn")
+		info, err := os.Lstat(path)
+		if err != nil || !info.Mode().IsRegular() || info.Mode()&0111 == 0 {
+			continue
+		}
+		library := filepath.Join(root, "lib")
+		if info, err := os.Lstat(library); err == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0 {
+			return path, library, nil
+		}
+		return path, "", nil
+	}
+	path, err := exec.LookPath("openvpn")
+	return path, "", err
 }
 
 func openPrivateLog(path string) (*os.File, error) {

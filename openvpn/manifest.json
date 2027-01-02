@@ -1,0 +1,42 @@
+{
+  "schema": 1,
+  "target": "ubuntu-24.04-linux-amd64",
+  "openvpn": {
+    "version": "2.6.19-0ubuntu0.24.04.5",
+    "upstream_sha256": "db7640c3fa4b694a029b3507fd45b9a362a7b6a63e8e4d3431327544dbbe29a6",
+    "sha256": "b7f02f998a9e6669cdd2529c1110dd1d61beb2bd4cb61f41cc511e4df301a77d",
+    "rpath": "$ORIGIN/../lib:/home/hylfrd/ctfagent/openvpn/lib:/usr/lib/x86_64-linux-gnu:/lib/x86_64-linux-gnu"
+  },
+  "packages": {
+    "openvpn": "2.6.19-0ubuntu0.24.04.5",
+    "libpkcs11-helper1t64": "1.29.0-2.1build2",
+    "libnl-3-200": "3.7.0-0.3build1.1",
+    "libnl-genl-3-200": "3.7.0-0.3build1.1",
+    "liblzo2-2": "2.10-2build4",
+    "liblz4-1": "1.9.4-1build1.1",
+    "libssl3t64": "3.0.13-0ubuntu3.18",
+    "libsystemd0": "255.4-1ubuntu8.19",
+    "libcap-ng0": "0.8.4-2build2",
+    "libcap2": "1:2.66-5ubuntu2.4",
+    "libgcrypt20": "1.10.3-2ubuntu0.2",
+    "liblzma5": "5.6.1+really5.4.5-1ubuntu0.4",
+    "libzstd1": "1.5.5+dfsg2-2ubuntu0.1",
+    "libgpg-error0": "1.47-3build2.1"
+  },
+  "libraries": {
+    "libcap-ng.so.0": "25349c22956c7af94f46e728d7e4c1eba57d0e4a0517f72781fb495d541eeef3",
+    "libcap.so.2": "6ac6abc86ac891c6e13486470e26f1d939f47fda9e6b5d5508a7f5ec881adc84",
+    "libcrypto.so.3": "2785b623b3867b92d9c996b65b475a2e7ea048fd62155b80db5fbc1ead88b05e",
+    "libgcrypt.so.20": "6ad6d7007ee1ad8319eb18ba9a512cf09dda49396a303774c68b47477020bad4",
+    "libgpg-error.so.0": "6cb18a007bfcb623029f4528a36b46578fea7dc34c2b505b8e6e0d99e6348cd1",
+    "liblz4.so.1": "40bffd0a098387368b16b992abd5f7cf43c0fa2f05cabe5a6d483719554adfda",
+    "liblzma.so.5": "26b37d25f7ca2a2d348de8ecabacda12e921cd933b21fa069a179760db77219d",
+    "liblzo2.so.2": "67a7624b45b4af0dd0d61122cfe16cf26353533a6b9d443179f6ec72093e0d48",
+    "libnl-3.so.200": "afcb69e2ef0b46c2ce7b7483848332fa9462776d33163f64209acf01f86eddd7",
+    "libnl-genl-3.so.200": "0757db7e6c5fbc4d2a8bbedbac7061fbb8ebb6196b4d2954d3a321e9ff76933c",
+    "libpkcs11-helper.so.1": "7d726da2a42b1a76530adf08d9bb180b32e0ffc6efcdb001b525bec84d56c2c6",
+    "libssl.so.3": "4d1e02ad7927d724df5b3d59d6ec4f5a04e871fb74daf01c18d0714e2fafed2f",
+    "libsystemd.so.0": "b5a4dfe246bfe8a13a465791369e754cd90e6e2bfcc86f69f874e884e2b1e64a",
+    "libzstd.so.1": "05321a36c964ac042689b635bb13a90d4cc550c4d4cef8d099f8f3a413333114"
+  }
+}
