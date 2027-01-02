@@ -129,6 +129,7 @@ func (r *Engine) bindEventSource(server string, discovery contest.Discovery, a a
 		return nil, err
 	}
 	r.signal()
+	pulse(r.platformWake)
 	return map[string]any{
 		"server": server, "method": method, "bound": true,
 		"items_path": paths["items_path"], "id_path": idPath,

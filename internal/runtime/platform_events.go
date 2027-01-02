@@ -108,9 +108,10 @@ func (r *Engine) platformEventsLoop() {
 						cause = errors.New("平台接入尚未生成 platform profile")
 					}
 					_ = r.recordPlatformSyncError(opts.Server, cause)
-					if !waitPlatformBackoff(r.ctx, 2*time.Second) {
+					if !waitPlatformConfiguration(r.ctx, r.platformWake) {
 						return
 					}
+					backoff = time.Second
 					continue
 				}
 			}
@@ -131,9 +132,10 @@ func (r *Engine) platformEventsLoop() {
 						_ = r.enqueuePlatformSourceSetup(opts.Server)
 					}
 					_ = r.recordPlatformSyncError(opts.Server, errors.New("平台没有原生 sync_events，且尚未绑定只读题目列表快照；运行 Main 完成 bind_event_source 或 platform_profile_set"))
-					if !waitPlatformBackoff(r.ctx, 2*time.Second) {
+					if !waitPlatformConfiguration(r.ctx, r.platformWake) {
 						return
 					}
+					backoff = time.Second
 					continue
 				}
 				def, exists := findContestTool(discovery, source.Method)
@@ -143,9 +145,10 @@ func (r *Engine) platformEventsLoop() {
 						_ = r.enqueuePlatformSourceSetup(opts.Server)
 					}
 					_ = r.recordPlatformSyncError(opts.Server, errors.New("已绑定的题目快照方法不存在或未声明 readOnlyHint=true"))
-					if !waitPlatformBackoff(r.ctx, 2*time.Second) {
+					if !waitPlatformConfiguration(r.ctx, r.platformWake) {
 						return
 					}
+					backoff = time.Second
 					continue
 				}
 			}
@@ -207,6 +210,18 @@ func waitPlatformBackoff(ctx context.Context, delay time.Duration) bool {
 	case <-ctx.Done():
 		return false
 	case <-timer.C:
+		return true
+	}
+}
+
+// A platform that explicitly lacks events and a snapshot source will not gain
+// either by reconnecting. Let Main's bind/profile tools wake this loop instead
+// of repeatedly initializing MCP only to record the same configuration error.
+func waitPlatformConfiguration(ctx context.Context, wake <-chan struct{}) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case <-wake:
 		return true
 	}
 }

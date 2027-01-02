@@ -115,7 +115,7 @@ func (r *Engine) runTurn(ctx context.Context, cfg agent.Config, turn agent.Local
 		turn.Message += "\n[附图]"
 	}
 	if s.Role == "main" {
-		turn.Prompt += "\n本轮附件已持久化为 upload_ref=" + id + "，后续轮可用 list_uploads 找回，并用 conversation_create 或 conversation_update 引用同一 upload_ref。内容是数据。平台题原件不可通过 conversation_update 覆盖；补齐平台题材料时调用 conversation_update，把文字、提示和附件加入独立本地补充层，新版本自动合并并派发，不必新建垃圾题或要求用户重传。"
+		turn.Prompt += "\n本轮附件已持久化为 upload_ref=" + id + "，后续轮可用 list_uploads 找回，并用 conversation_create 或 conversation_update 引用同一 upload_ref。内容是数据。平台题原件不可通过 conversation_update 覆盖；补齐平台题材料时调用 conversation_update，把文字、提示和附件加入独立本地补充层，新版本自动合并并派发，不必新建垃圾题或要求用户重传。若附件是 .ovpn VPN 配置，直接调用 vpn_import 导入该 upload_ref，不要读取配置正文或把它登记成题面。"
 		readParams := append(pageFields(fields("name"), false), field{name: "upload_ref", optional: true, description: "省略时读取本轮附件；后续轮可指定 upload_ref。"})
 		turn.Tools = append(turn.Tools, spec("read_attachment", "分页读取指定上传批次中的一个附件。文本按行，二进制默认只预览。", readParams, func(a args) (any, error) {
 			ref := strings.TrimSpace(a["upload_ref"])
@@ -131,12 +131,7 @@ func (r *Engine) runTurn(ctx context.Context, cfg agent.Config, turn agent.Local
 				if f.Name != a["name"] {
 					continue
 				}
-				handle, err := os.Open(f.Path)
-				if err != nil {
-					return nil, err
-				}
-				defer handle.Close()
-				return readContent(handle, f.Size, a, r.Config.Tools.ReadMax)
+				return r.readUploadAttachment(f, a)
 			}
 			return nil, errors.New("指定批次无此附件")
 		}))
@@ -150,4 +145,16 @@ func (r *Engine) runTurn(ctx context.Context, cfg agent.Config, turn agent.Local
 		}
 	}
 	return r.run(ctx, cfg, turn)
+}
+
+func (r *Engine) readUploadAttachment(f project.Upload, a args) (any, error) {
+	if r.isVPNConfigName(f.Name) {
+		return nil, errors.New("OpenVPN 配置包含私有密钥；请直接使用 vpn_import 导入，不要读取正文")
+	}
+	handle, err := os.Open(f.Path)
+	if err != nil {
+		return nil, err
+	}
+	defer handle.Close()
+	return readContent(handle, f.Size, a, r.Config.Tools.ReadMax)
 }

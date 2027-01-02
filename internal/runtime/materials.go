@@ -9,6 +9,7 @@ import (
 
 	"github.com/Autumn-27/norma/tool"
 	"github.com/Hylfrd/Crashaholic/internal/project"
+	vpnmanager "github.com/Hylfrd/Crashaholic/internal/vpn"
 )
 
 func uploadFileRefs(files []project.Upload) []project.FileRef {
@@ -23,12 +24,20 @@ func uploadFileRefs(files []project.Upload) []project.FileRef {
 
 func selectUploads(files []project.Upload, selector string) ([]project.Upload, error) {
 	selector = strings.TrimSpace(selector)
+	rejectVPN := func(selected []project.Upload) ([]project.Upload, error) {
+		for _, file := range selected {
+			if vpnmanager.IsConfigName(file.Name) {
+				return nil, errors.New("OpenVPN 配置包含私有密钥；请直接使用 vpn_import，不能登记为题面材料")
+			}
+		}
+		return selected, nil
+	}
 	if selector == "" || selector == "*" {
-		return append([]project.Upload(nil), files...), nil
+		return rejectVPN(append([]project.Upload(nil), files...))
 	}
 	for _, f := range files {
 		if f.Name == selector {
-			return []project.Upload{f}, nil
+			return rejectVPN([]project.Upload{f})
 		}
 	}
 	return nil, fmt.Errorf("当前附件批次没有 %q", selector)

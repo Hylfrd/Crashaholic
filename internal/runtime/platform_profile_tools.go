@@ -60,6 +60,7 @@ func (r *Engine) platformProfileTools(server string, s project.Session) []tool.C
 				return tool.Errorf(err.Error()), nil
 			}
 			r.signal()
+			pulse(r.platformWake)
 			bindings := map[string]bool{
 				"snapshot": profile.Bindings.Snapshot != nil, "submission": profile.Bindings.Submission != nil,
 				"hint": profile.Bindings.Hint != nil, "progress": profile.Bindings.Progress != nil,

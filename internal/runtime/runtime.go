@@ -14,6 +14,7 @@ import (
 	"github.com/Hylfrd/Crashaholic/internal/dbschema"
 	"github.com/Hylfrd/Crashaholic/internal/project"
 	"github.com/Hylfrd/Crashaholic/internal/settings"
+	vpnmanager "github.com/Hylfrd/Crashaholic/internal/vpn"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -34,6 +35,7 @@ type ApplicationFactory func(*Engine) Application
 type Engine struct {
 	P          *project.Project
 	Config     settings.Config
+	vpn        *vpnmanager.Manager
 	run        Runner
 	app        Application
 	ctx        context.Context
@@ -49,6 +51,7 @@ type Engine struct {
 	wake                chan struct{}
 	network             chan struct{}
 	eventWake           chan struct{}
+	platformWake        chan struct{}
 	wg                  sync.WaitGroup
 	paused              bool
 	managed             bool
@@ -273,7 +276,7 @@ func openRuntime(parent context.Context, p *project.Project, c settings.Config, 
 		run = agent.RunLocal
 	}
 	ctx, cancel := context.WithCancelCause(parent)
-	r := &Engine{P: p, Config: c, run: run, ctx: ctx, cancel: cancel, active: map[string]runningTurn{}, wake: make(chan struct{}, 1), network: make(chan struct{}, 1), eventWake: make(chan struct{}, 1)}
+	r := &Engine{P: p, Config: c, vpn: vpnmanager.Open(p.Dir), run: run, ctx: ctx, cancel: cancel, active: map[string]runningTurn{}, wake: make(chan struct{}, 1), network: make(chan struct{}, 1), eventWake: make(chan struct{}, 1), platformWake: make(chan struct{}, 1)}
 	if err := r.initializeModelRoutes(); err != nil {
 		cancel(err)
 		return nil, err
@@ -364,6 +367,9 @@ func (r *Engine) Close() {
 	r.stopIdleMCP("", "")
 	r.mu.Unlock()
 	r.wg.Wait()
+	if r.vpn != nil {
+		_ = r.vpn.Close()
+	}
 	r.clearProjectScratch()
 	runtimePlatformSessions.closePrefix(r.P.Info.ID + ":")
 }
