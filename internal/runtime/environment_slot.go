@@ -13,6 +13,8 @@ import (
 	"github.com/Hylfrd/Crashaholic/internal/project"
 )
 
+var errEnvironmentSlotMissing = errors.New("当前没有设置环境槽位")
+
 // resumeEnvironmentSlot wakes the session that requested the resource, or the
 // persistent Triage when no requester is recorded. The slot revision is part
 // of the idempotency key; no source revision or Command is created.
@@ -71,7 +73,7 @@ func (r *Engine) currentEnvironment(s project.Session, slot string) (project.Env
 	}
 	raw, readErr := os.ReadFile(filepath.Join(s.SourceDir, "environment.json"))
 	if readErr != nil {
-		return project.EnvironmentSlot{}, errors.New("当前没有设置环境槽位")
+		return project.EnvironmentSlot{}, errEnvironmentSlotMissing
 	}
 	return project.EnvironmentSlot{ChallengeID: s.ChallengeID, Slot: "primary", Revision: 0,
 		State: "ready", Kind: "legacy_source", Connection: strings.TrimSpace(string(raw)), UpdatedBy: "legacy"}, nil
@@ -82,6 +84,16 @@ func (r *Engine) readEnvironmentSlotTool(s project.Session) tool.CoreTool {
 		"读取本题当前可变环境槽位；默认 primary。返回 state、revision、kind 和连接数据。环境槽位独立于 source 版本，更新它不会生成新材料版本，也不会让旧会话失效。连接数据只用于当前题目，不复制到 shared、Writeup 或公开回复。",
 		[]field{{name: "slot", optional: true, description: "环境槽位名，省略时为 primary。"}}, func(a args) (any, error) {
 			e, err := r.currentEnvironment(s, a["slot"])
+			if errors.Is(err, errEnvironmentSlotMissing) {
+				slot := strings.TrimSpace(a["slot"])
+				if slot == "" {
+					slot = "primary"
+				}
+				return map[string]any{
+					"challenge_id": s.ChallengeID, "slot": slot, "state": "missing", "pending": true,
+					"message": "当前没有可用环境槽位；环境请求仍在 queued/starting 时不要轮询 read_environment，等待环境就绪通知。",
+				}, nil
+			}
 			if err != nil {
 				return nil, err
 			}

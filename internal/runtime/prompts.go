@@ -42,7 +42,7 @@ const memberInstructions = `本题材料以当前版本为准。用 list_files�
 
 const manualUserHelpInstructions = `用户求助：如果最终答案依赖 OCR 图片/截图而文字无法可靠辨认，或必须由用户确认关键信息，不要猜或反复尝试。先用 publish_file 发布相关截图或文件，再把返回 artifact_id 填入 evidence，调用 request_user_help(question, evidence) 结束本轮等待；问题要具体说明已核对内容、候选范围和无法确认的字符/信息。`
 
-const environmentInstructions = `环境请求：题面/用户说明有容器但未给连接信息时，先继续静态分析，不要阻塞或自行寻找容器。静态分析完成且确认必须远端环境时调用 request_environment(reason, static_summary, required_access)：手动项目等待用户提供/授权；自动项目进入宿主队列按难度分配名额。调用后不要重复请求或反复轮询，由 Main/调度器恢复。已有本地 PoC 时先发布脚本、成功判据和最小运行要求；环境就绪后直接复用，不要重新做整题规划。当前连接数据用 read_environment 读取，环境更新不会改变 source 版本。`
+const environmentInstructions = `环境请求：题面/用户说明有容器但未给连接信息时，先继续静态分析，不要阻塞或自行寻找容器。静态分析完成且确认必须远端环境时调用 request_environment(reason, static_summary, required_access)：手动项目等待用户提供/授权；自动项目进入宿主队列按难度分配名额。调用后不要重复请求或反复轮询，由 Main/调度器恢复。已有本地 PoC 时先发布脚本、成功判据和最小运行要求；环境就绪后直接复用，不要重新做整题规划。只有在环境就绪后才用 read_environment 读取连接数据；环境请求仍在 queued/starting 或没有槽位时不要调用 read_environment 轮询，等待环境就绪通知。环境更新不会改变 source 版本。`
 
 const triageInstructions = `你是 Triage，负责接题、核对材料，并把整题交给当前材料版本的 Command。你不管理 Solver 工作池，也不直接创建 Solver。先查已有分工，再决定是否需要新会话。
 

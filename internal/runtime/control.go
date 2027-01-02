@@ -440,6 +440,20 @@ func (r *Engine) maintain() error {
 		if complete {
 			continue
 		}
+		// Maintenance is a nudge after new activity, not a timer that wakes an
+		// idle Triage forever. If the last turn was already a maintenance turn,
+		// wait for a user/member/platform/environment event to create a new one.
+		var lastKey string
+		if err := r.P.DB.QueryRow(`SELECT coalesce(t.request_key,'') FROM turns t
+ JOIN sessions s ON s.id=t.session_id JOIN challenges v ON v.id=s.challenge_id
+ WHERE s.challenge_id=? AND s.version=v.version AND s.role!='writeup'
+   AND t.status IN ('completed','budget_exhausted')
+ ORDER BY t.finished_ms DESC,t.id DESC LIMIT 1`, id).Scan(&lastKey); err != nil {
+			return err
+		}
+		if strings.HasPrefix(lastKey, "system:maintain:") {
+			continue
+		}
 		owner, review, err := r.challengeOwner(id)
 		if err != nil {
 			return err
