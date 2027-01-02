@@ -72,7 +72,11 @@ func (r *Engine) platformProfileTools(server string, s project.Session) []tool.C
 			})), nil
 		},
 	})
-	return []tool.CoreTool{get, set}
+	tools := []tool.CoreTool{get, set}
+	if kind == settings.AccessAPI {
+		tools = append([]tool.CoreTool{r.platformProbeTool(server)}, tools...)
+	}
+	return tools
 }
 
 func transportForKind(kind string) string {
@@ -89,10 +93,12 @@ func profilePrompt(server string) string {
 	}
 	return `
 当前平台通过声明式 profile 接入。若尚未发现平台操作，或用户提供了新的 API/SDK 文档，先完整阅读文档，再用 platform_profile_set 写入 version=1 的 profile：
+- 没有文档时先调用 platform_probe。它只读取已配置端点上的标准 OpenAPI/Swagger 元数据，不携带 Token、不调用业务接口。根据真实 operations、参数、请求体、响应和安全方案生成 profile；GET 不自动等于只读。探测不到机器可读文档或仍有歧义时，明确向用户索要技术文档，不要猜接口。
 - 用户上传文档时用 list_uploads 找到 upload_ref，再用 read_attachment 按页读取；不要把截断预览当作完整依据。
 - 每个操作必须带真实 name、description、input_schema、annotations；readOnlyHint=true 只用于文档明确保证无副作用的操作。
 - HTTP 操作用 call.http，Python 操作用 call.python 与 factory/constructor。模板中的 {"$arg":"字段名"} 读取模型输入，{"$connection":"endpoint|token"} 读取连接信息；自定义凭据先在 credentials 声明 name+环境变量，再用 {"$secret":"name"} 引用。不得把 Token 或环境变量值写入 profile。
 - bindings.snapshot 通过一个只读列表操作驱动 Auto 接题，可用 hidden_path 识别仍在列表中但已隐藏的题；bindings.submission 声明 flag/题号字段及 accepted/rejected/duplicate 判定；bindings.hint 声明 Hint 与真实成本；bindings.progress 把真实返回字段映射到总数、正确数、完成和分数。
+- 容量只能来自文档/机器元数据中的显式限制，或在实际启动返回配额/并发冲突后，根据当时已占用的真实环境数学习并调用 auto_configure；不得按平台名称或常见习惯猜容量。
 - 文档不足以确定认证、字段或副作用时保持该绑定为空，并在 discover_contest 后按真实 schema 补全。不要按名称或常见字段猜测。
 `
 }
@@ -109,7 +115,7 @@ func (r *Engine) enqueueProfileSetup(server string) error {
 	if err != nil {
 		return err
 	}
-	message := "[平台接入待配置]\n当前项目选择了 API/Python SDK 平台，但尚未保存 platform profile。请先检查用户是否已提供本平台的 API/SDK 文档：有文档就依据原文生成并调用 platform_profile_set；没有文档时明确告知缺少接入说明，不要连接地址猜测接口。"
+	message := "[平台接入待配置]\n当前项目选择了 API/Python SDK 平台，但尚未保存 platform profile。HTTP API 先调用 platform_probe 读取标准 OpenAPI/Swagger；再结合用户已提供的 API/SDK 文档生成并调用 platform_profile_set。探针没有发现文档或信息不足以确定认证、字段或副作用时，明确向用户索要技术文档，不要猜接口。"
 	_, err = r.enqueuePriority(main, message, "platform-setup:profile:"+server, 90)
 	if err != nil {
 		return err

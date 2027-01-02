@@ -33,7 +33,7 @@ func (r *Runtime) configTools(core *runtime.Engine) []tool.CoreTool {
 				runtime.OptionalChoiceField("gpt_helper", "可选：true/false。", "true", "false"),
 				runtime.OptionalChoiceField("gemini_helper", "可选：true/false。", "true", "false"),
 				runtime.IntegerField("auto_max_challenges", fmt.Sprintf("可选：自动接题在办上限，1-%d。", MaxAutoChallenges), 1, MaxAutoChallenges, true),
-				runtime.IntegerField("container_capacity", "可选：容器并发容量；0 表示尚未配置/禁用分配。", 0, 9_007_199_254_740_991, true),
+				runtime.IntegerField("container_capacity", "可选：容器并发容量；0 表示尚未配置/禁用分配。只按平台显式限制或真实配额冲突学习，不能按平台名称猜。", 0, 9_007_199_254_740_991, true),
 				runtime.IntegerField("container_lease_seconds", "可选：容器租约秒数；0 表示不按时间自动过期。", 0, 9_007_199_254_740_991, true),
 				runtime.OptionalChoiceField("run_state", "可选：keep 不额外启停，start 启动，stop 停止。", "keep", "start", "stop"),
 			},

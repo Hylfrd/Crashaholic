@@ -47,7 +47,7 @@ const autoConfigInstructions = `
 - auto_config_get 是项目配置的当前事实，返回平台与时区、起止时间、剩余时间、运行状态、Writeup/搜索/Helper、自动接题上限、容器容量/租约和 available_platforms。修改前先读取；同一轮已经拿到最新结果时不必重复读取。
 - auto_configure 直接修改传入字段，不需要用户确认。只传确实需要改变的字段，不能顺带重置其他配置；返回修改后的完整快照。
 - start、end 可用 RFC3339，也可用按当前或将同时设置的新时区解释的 YYYY-MM-DD HH:MM。平台填 available_platforms 中的一个 ID，清空用 none；clear_schedule 清空起止时间。修改时间或平台后，项目按新时间窗重新计算运行状态。
-- auto_max_challenges 是自动接题在办上限，范围 1-999。container_capacity 是 Main 可分配的容器并发容量；0 表示尚未配置或禁用分配。container_lease_seconds=0 表示租约不按时间自动过期。不存在应暗中假定的容量或租约默认值。
+- auto_max_challenges 是自动接题在办上限，范围 1-999。container_capacity 是 Main 可分配的容器并发容量；0 表示尚未配置或禁用分配。容量只能来自平台文档/机器元数据中的显式限制，或真实配额/并发冲突响应；依据当时由宿主实际占用的环境数学习后调用 auto_configure，不得按平台名称猜。container_lease_seconds=0 表示租约不按时间自动过期。不存在应暗中假定的容量或租约默认值。
 - run_state=start 手动启动，stop 手动停止，keep 不额外启停。手动启停不会替你改写保存的起止时间。`
 
 // Mode is the immutable application identity for automatic projects.
