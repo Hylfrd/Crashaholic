@@ -169,6 +169,13 @@ func (p *preferences) fields(c settings.Config) []preference {
 				return errors.New("请输入有效的地址环境变量名")
 			}
 			candidate := next.Servers[profile]
+			other := settings.DefaultMCPTokenEnv(profile)
+			if strings.TrimSpace(candidate.TokenEnv) != "" {
+				other = candidate.TokenEnv
+			}
+			if name == other {
+				return errors.New("地址环境变量名不能与 Token 环境变量名相同")
+			}
 			candidate.URLEnv = name
 			next.Servers[profile] = candidate
 			return nil
@@ -190,6 +197,13 @@ func (p *preferences) fields(c settings.Config) []preference {
 				return errors.New("请输入有效的 Token 环境变量名，例如 COMPETITION_TOKEN")
 			}
 			candidate := next.Servers[profile]
+			other := settings.DefaultMCPBaseURLEnv(profile)
+			if strings.TrimSpace(candidate.URLEnv) != "" {
+				other = candidate.URLEnv
+			}
+			if name == other {
+				return errors.New("Token 环境变量名不能与地址环境变量名相同")
+			}
 			candidate.TokenEnv = name
 			next.Servers[profile] = candidate
 			return nil

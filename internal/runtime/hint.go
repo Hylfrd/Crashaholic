@@ -126,6 +126,14 @@ func (r *Engine) bindHint(server string, discovery contest.Discovery, a args) (a
 	if _, conflict := constants[tokens[0]]; conflict {
 		return nil, fmt.Errorf("challenge_path 的顶层字段与 constants_json 冲突")
 	}
+	covered := map[string]bool{}
+	addPointerRoot(covered, challengePath)
+	for key := range constants {
+		covered[key] = true
+	}
+	if err := validateRequiredInputCoverage(def, covered, "hint"); err != nil {
+		return nil, err
+	}
 	if submission, bound, err := r.submissionBinding(server); err != nil {
 		return nil, err
 	} else if bound && submission.Method == method {

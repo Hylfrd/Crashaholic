@@ -24,7 +24,7 @@ func (r *Engine) platformProfile(server string) (contest.Profile, bool, error) {
 		return contest.Profile{}, false, pathErr
 	}
 	if file, readErr := os.ReadFile(path); readErr == nil {
-		profile, digest, parseErr := parsePlatformProfile(server, file)
+		profile, digest, parseErr := loadPlatformProfile(server, file)
 		if parseErr != nil {
 			return contest.Profile{}, false, fmt.Errorf("共享平台 profile 无效：%w", parseErr)
 		}
@@ -50,15 +50,9 @@ func (r *Engine) platformProfile(server string) (contest.Profile, bool, error) {
 	if err != nil {
 		return contest.Profile{}, false, err
 	}
-	var profile contest.Profile
-	decoder := json.NewDecoder(strings.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&profile); err != nil {
-		return contest.Profile{}, false, errors.New("保存的平台 profile 无效，请由 Main 重新生成")
-	}
-	profile.Normalize()
-	if err := profile.Validate(); err != nil {
-		return contest.Profile{}, false, fmt.Errorf("保存的平台 profile 无效：%w", err)
+	profile, _, parseErr := decodePlatformProfile(server, []byte(raw), false)
+	if parseErr != nil {
+		return contest.Profile{}, false, fmt.Errorf("保存的平台 profile 无效：%w（请由 Main 重新生成）", parseErr)
 	}
 	return profile, true, nil
 }
@@ -95,6 +89,17 @@ func (r *Engine) platformVersion(server string) string {
 }
 
 func parsePlatformProfile(server string, raw []byte) (contest.Profile, string, error) {
+	return decodePlatformProfile(server, raw, true)
+}
+
+// loadPlatformProfile intentionally skips semantic binding validation so an
+// existing project with a bad submission/hint binding still loads and lets
+// Main inspect and repair it instead of deadlocking every platform operation.
+func loadPlatformProfile(server string, raw []byte) (contest.Profile, string, error) {
+	return decodePlatformProfile(server, raw, false)
+}
+
+func decodePlatformProfile(server string, raw []byte, enforceBindings bool) (contest.Profile, string, error) {
 	if len(bytes.TrimSpace(raw)) == 0 || len(raw) > 1<<20 {
 		return contest.Profile{}, "", errors.New("platform profile 必须是 1 字节到 1 MiB 的 JSON")
 	}
@@ -108,6 +113,10 @@ func parsePlatformProfile(server string, raw []byte) (contest.Profile, string, e
 		return contest.Profile{}, "", errors.New("platform profile 包含额外内容")
 	}
 	profile.Normalize()
+	if err := profile.CanonicalizeHTTPAuth(); err != nil {
+		return contest.Profile{}, "", err
+	}
+	canonicalizeProfileBindings(&profile)
 	if err := profile.Validate(); err != nil {
 		return contest.Profile{}, "", err
 	}
@@ -118,7 +127,11 @@ func parsePlatformProfile(server string, raw []byte) (contest.Profile, string, e
 	if kind == settings.AccessSDK && profile.Transport != contest.TransportPython {
 		return contest.Profile{}, "", errors.New("SDK 接入必须使用 python transport")
 	}
-	if err := validateProfileBindings(profile); err != nil {
+	if enforceBindings {
+		if err := validateProfileBindings(profile); err != nil {
+			return contest.Profile{}, "", err
+		}
+	} else if err := validateSnapshotBinding(profile); err != nil {
 		return contest.Profile{}, "", err
 	}
 	canonical, err := json.Marshal(profile)
@@ -129,28 +142,54 @@ func parsePlatformProfile(server string, raw []byte) (contest.Profile, string, e
 	return profile, hex.EncodeToString(sum[:]), nil
 }
 
+// canonicalizeProfileBindings fills an unambiguous submission challenge_path.
+// When the profile already declares the snapshot id at /unique_code and the
+// submit schema requires the same unique_code without another source, using
+// that declared id as the submission challenge argument is structural, not a
+// platform-name guess. Anything less exact is left for validation to reject.
+func canonicalizeProfileBindings(profile *contest.Profile) {
+	snapshot := profile.Bindings.Snapshot
+	submission := profile.Bindings.Submission
+	if snapshot == nil || submission == nil || submission.ChallengePath != "" {
+		return
+	}
+	tokens, err := pointerTokens(snapshot.IDPath)
+	if err != nil || len(tokens) == 0 {
+		return
+	}
+	root := tokens[0]
+	def, ok := profile.Tool(submission.Method)
+	if !ok {
+		return
+	}
+	props, _ := def.InputSchema["properties"].(map[string]any)
+	if _, exists := props[root]; !exists {
+		return
+	}
+	required := false
+	for _, name := range requiredFields(def.Tool) {
+		if name == root {
+			required = true
+			break
+		}
+	}
+	if !required {
+		return
+	}
+	covered := map[string]bool{}
+	addPointerRoot(covered, submission.FlagPath)
+	for key := range submission.Constants {
+		covered[key] = true
+	}
+	if covered[root] {
+		return
+	}
+	submission.ChallengePath = "/" + strings.NewReplacer("~", "~0", "/", "~1").Replace(root)
+}
+
 func validateProfileBindings(profile contest.Profile) error {
-	if binding := profile.Bindings.Snapshot; binding != nil {
-		def, ok := profile.Tool(binding.Method)
-		if !ok || def.Annotations["readOnlyHint"] != true {
-			return errors.New("snapshot source must bind a read-only profile tool")
-		}
-		for label, path := range map[string]string{
-			"items_path": binding.ItemsPath, "id_path": binding.IDPath,
-			"name_path": binding.NamePath, "difficulty_path": binding.DifficultyPath,
-			"hidden_path": binding.HiddenPath,
-			"next_path":   binding.NextPath,
-		} {
-			if path == "" {
-				continue
-			}
-			if _, err := pointerTokens(path); err != nil {
-				return fmt.Errorf("snapshot %s must be a JSON Pointer", label)
-			}
-		}
-		if binding.NextPath != "" && binding.CursorArgument == "" {
-			return errors.New("snapshot next_path requires cursor_argument")
-		}
+	if err := validateSnapshotBinding(profile); err != nil {
+		return err
 	}
 	if binding := profile.Bindings.Submission; binding != nil {
 		def, _ := profile.Tool(binding.Method)
@@ -174,8 +213,31 @@ func validateProfileBindings(profile contest.Profile) error {
 		if err := validateVerdictSides(binding.RejectedValues, binding.DuplicateValues); err != nil {
 			return err
 		}
-		if binding.VerdictPath == "" && len(binding.AcceptedValues)+len(binding.RejectedValues)+len(binding.DuplicateValues) != 0 {
-			return errors.New("submission verdict values require verdict_path")
+		if binding.VerdictPath != "" {
+			if _, err := pointerTokens(binding.VerdictPath); err != nil {
+				return errors.New("submission verdict_path must be a JSON Pointer")
+			}
+		} else if len(binding.AcceptedValues)+len(binding.RejectedValues) != 0 {
+			return errors.New("submission accepted/rejected values require verdict_path")
+		}
+		covered := map[string]bool{}
+		addPointerRoot(covered, binding.FlagPath)
+		addPointerRoot(covered, binding.ChallengePath)
+		for key := range binding.Constants {
+			covered[key] = true
+		}
+		if err := validateRequiredInputCoverage(def.Tool, covered, "submission"); err != nil {
+			return err
+		}
+		for _, path := range []string{binding.FlagPath, binding.ChallengePath} {
+			if path == "" {
+				continue
+			}
+			if tokens, err := pointerTokens(path); err == nil && len(tokens) > 0 {
+				if _, conflict := binding.Constants[tokens[0]]; conflict {
+					return fmt.Errorf("submission %s 的顶层字段与 constants 冲突", path)
+				}
+			}
 		}
 	}
 	if binding := profile.Bindings.Hint; binding != nil {
@@ -185,6 +247,19 @@ func validateProfileBindings(profile contest.Profile) error {
 		}
 		if binding.Method == profile.Bindings.SubmissionMethod() {
 			return errors.New("submission and hint cannot bind the same tool")
+		}
+		covered := map[string]bool{}
+		addPointerRoot(covered, binding.ChallengePath)
+		for key := range binding.Constants {
+			covered[key] = true
+		}
+		if err := validateRequiredInputCoverage(def.Tool, covered, "hint"); err != nil {
+			return err
+		}
+		if tokens, err := pointerTokens(binding.ChallengePath); err == nil && len(tokens) > 0 {
+			if _, conflict := binding.Constants[tokens[0]]; conflict {
+				return errors.New("hint challenge_path 的顶层字段与 constants 冲突")
+			}
 		}
 		costType := strings.TrimSpace(binding.CostType)
 		if costType == "" {
@@ -219,6 +294,84 @@ func validateProfileBindings(profile contest.Profile) error {
 				}
 			}
 		}
+	}
+	return nil
+}
+
+func validateSnapshotBinding(profile contest.Profile) error {
+	binding := profile.Bindings.Snapshot
+	if binding == nil {
+		return nil
+	}
+	def, ok := profile.Tool(binding.Method)
+	if !ok || def.Annotations["readOnlyHint"] != true {
+		return errors.New("snapshot source must bind a read-only profile tool")
+	}
+	for label, path := range map[string]string{
+		"items_path": binding.ItemsPath, "id_path": binding.IDPath,
+		"name_path": binding.NamePath, "difficulty_path": binding.DifficultyPath,
+		"hidden_path": binding.HiddenPath,
+		"next_path":   binding.NextPath,
+	} {
+		if path == "" {
+			continue
+		}
+		if _, err := pointerTokens(path); err != nil {
+			return fmt.Errorf("snapshot %s must be a JSON Pointer", label)
+		}
+	}
+	if binding.NextPath != "" && binding.CursorArgument == "" {
+		return errors.New("snapshot next_path requires cursor_argument")
+	}
+	covered := map[string]bool{}
+	for key := range binding.Arguments {
+		covered[key] = true
+	}
+	if binding.CursorArgument != "" {
+		covered[binding.CursorArgument] = true
+	}
+	if err := validateRequiredInputCoverage(def.Tool, covered, "snapshot"); err != nil {
+		return err
+	}
+	if props, ok := def.InputSchema["properties"].(map[string]any); ok && len(props) > 0 {
+		for key := range binding.Arguments {
+			if _, exists := props[key]; !exists {
+				return fmt.Errorf("snapshot arguments 引用了方法 %q 输入 schema 中不存在的字段 %q", binding.Method, key)
+			}
+		}
+	}
+	return nil
+}
+
+func addPointerRoot(set map[string]bool, path string) {
+	if strings.TrimSpace(path) == "" {
+		return
+	}
+	if tokens, err := pointerTokens(path); err == nil && len(tokens) > 0 {
+		set[tokens[0]] = true
+	}
+}
+
+// validateRequiredInputCoverage catches a binding whose bound method needs
+// model-supplied arguments. Host-driven snapshot, submission and hint calls
+// never receive those arguments, so such a binding is guaranteed to fail.
+func validateRequiredInputCoverage(def contest.Tool, covered map[string]bool, label string) error {
+	for _, name := range requiredFields(def) {
+		if covered[name] {
+			continue
+		}
+		var hint string
+		switch label {
+		case "snapshot":
+			hint = "请把固定值写入 snapshot.arguments，或改用无必填参数的只读列表方法"
+		case "submission":
+			hint = "请用 challenge_path / flag_path / constants 覆盖该字段"
+		case "hint":
+			hint = "请用 challenge_path / constants 覆盖该字段"
+		default:
+			hint = "请通过绑定参数覆盖该字段"
+		}
+		return fmt.Errorf("%s 绑定的方法 %q 需要必填输入 %q，但宿主调用不会从模型参数填充；%s", label, def.Name, name, hint)
 	}
 	return nil
 }
@@ -355,13 +508,18 @@ func (r *Engine) savePlatformProfile(server string, profile contest.Profile, dig
 }
 
 func (r *Engine) globalPlatformProfilePath(server string) (string, error) {
+	return platformProfilePath(r.Config.Root, server)
+}
+
+func platformProfilePath(root, server string) (string, error) {
 	kind, id := settings.SplitPlatformKey(server)
 	if kind != settings.AccessAPI && kind != settings.AccessSDK {
 		return "", errors.New("only API and SDK profiles are shared through config")
 	}
 	name := kind + "_" + id + ".json"
-	path := filepath.Join(r.Config.Root, "config", "platform_profiles", name)
-	relative, err := filepath.Rel(filepath.Join(r.Config.Root, "config", "platform_profiles"), path)
+	base := filepath.Join(root, "config", "platform_profiles")
+	path := filepath.Join(base, name)
+	relative, err := filepath.Rel(base, path)
 	if err != nil || filepath.IsAbs(relative) || strings.HasPrefix(relative, "..") || strings.ContainsAny(relative, `\/`) {
 		return "", errors.New("invalid platform profile path")
 	}
@@ -371,6 +529,21 @@ func (r *Engine) globalPlatformProfilePath(server string) (string, error) {
 type platformSourceBinding struct {
 	Method, ItemsPath, IDPath, NamePath, DifficultyPath, HiddenPath, NextPath, CursorArgument string
 	Arguments                                                                                 map[string]any
+}
+
+func platformSourceBindingFromContest(binding *contest.SnapshotBinding) platformSourceBinding {
+	if binding == nil {
+		return platformSourceBinding{}
+	}
+	arguments := map[string]any{}
+	for key, value := range binding.Arguments {
+		arguments[key] = value
+	}
+	return platformSourceBinding{
+		Method: binding.Method, ItemsPath: binding.ItemsPath, IDPath: binding.IDPath,
+		NamePath: binding.NamePath, DifficultyPath: binding.DifficultyPath, HiddenPath: binding.HiddenPath,
+		NextPath: binding.NextPath, CursorArgument: binding.CursorArgument, Arguments: arguments,
+	}
 }
 
 func (r *Engine) platformSource(server string) (platformSourceBinding, bool, error) {

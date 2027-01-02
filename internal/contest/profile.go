@@ -322,6 +322,9 @@ func (t ProfileTool) validateCall(transport string, credentials map[string]bool)
 			if err := validateTemplate(value, t.InputSchema, credentials); err != nil {
 				return err
 			}
+			if containsConnectionToken(value) {
+				return errors.New("HTTP template cannot use $connection token; declare the credential in top-level auth")
+			}
 		}
 	} else {
 		if t.Call.Python == nil || t.Call.HTTP != nil {

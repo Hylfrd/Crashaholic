@@ -115,6 +115,16 @@ func (r *Engine) bindEventSource(server string, discovery contest.Discovery, a a
 	} else if cursorArgument != "" {
 		return nil, errors.New("cursor_argument 只应与 next_path 一起设置")
 	}
+	covered := map[string]bool{}
+	for key := range arguments {
+		covered[key] = true
+	}
+	if cursorArgument != "" {
+		covered[cursorArgument] = true
+	}
+	if err := validateRequiredInputCoverage(def, covered, "snapshot"); err != nil {
+		return nil, err
+	}
 	rawArgs, _ := json.Marshal(arguments)
 	now := time.Now().UnixMilli()
 	if _, err := r.P.DB.Exec(`INSERT INTO platform_sources

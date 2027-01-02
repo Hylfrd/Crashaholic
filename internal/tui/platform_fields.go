@@ -34,6 +34,9 @@ func apiPreferences(c settings.Config, id string) []preference {
 			return errors.New("请输入有效的地址环境变量名")
 		}
 		candidate := next.APIs[id]
+		if name == candidate.EffectiveTokenEnv(id) {
+			return errors.New("地址环境变量名不能与 Token 环境变量名相同")
+		}
 		candidate.EndpointEnv = name
 		next.APIs[id] = candidate
 		return nil
@@ -55,6 +58,9 @@ func apiPreferences(c settings.Config, id string) []preference {
 			return errors.New("请输入有效的 Token 环境变量名，例如 COMPETITION_TOKEN")
 		}
 		candidate := next.APIs[id]
+		if name == candidate.EffectiveEndpointEnv(id) {
+			return errors.New("Token 环境变量名不能与地址环境变量名相同")
+		}
 		candidate.TokenEnv = name
 		next.APIs[id] = candidate
 		return nil

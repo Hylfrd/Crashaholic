@@ -45,6 +45,13 @@ type platformProbeOperation struct {
 	Responses   json.RawMessage `json:"responses,omitempty"`
 }
 
+type platformProbeAuth struct {
+	Scheme string `json:"scheme"`
+	In     string `json:"in"`
+	Name   string `json:"name"`
+	Prefix string `json:"prefix,omitempty"`
+}
+
 type platformProbeDocument struct {
 	Version         string                     `json:"version,omitempty"`
 	Title           string                     `json:"title,omitempty"`
@@ -53,6 +60,7 @@ type platformProbeDocument struct {
 	Servers         json.RawMessage            `json:"servers,omitempty"`
 	Security        json.RawMessage            `json:"security,omitempty"`
 	SecuritySchemes map[string]json.RawMessage `json:"security_schemes,omitempty"`
+	SuggestedAuth   []platformProbeAuth        `json:"suggested_auth,omitempty"`
 	Schemas         map[string]json.RawMessage `json:"schemas,omitempty"`
 	Extensions      map[string]json.RawMessage `json:"extensions,omitempty"`
 	Operations      []platformProbeOperation   `json:"operations"`
@@ -127,7 +135,7 @@ func (r *Engine) probeAPIDocumentation(ctx context.Context, server string) (plat
 		result.Sources = append(result.Sources, source)
 		result.Available = true
 		result.Document = &document
-		result.Guidance = "使用探测到的真实 operations、参数、请求体、响应和安全方案生成 platform profile。GET 不自动等于只读；只有文档明确保证无副作用时才能设置 readOnlyHint=true。平台容量只能来自文档、机器元数据、已知显式限制或真实配额错误；未知时不要猜。"
+		result.Guidance = "使用探测到的真实 operations、参数、请求体、响应和安全方案生成 platform profile；security_schemes 对应的 suggested_auth 可直接映射到顶层 auth（header 名、query 参数名或 Bearer 前缀），不要把 Token 写进每个操作的模板或模型输入。GET 不自动等于只读；只有文档明确保证无副作用时才能设置 readOnlyHint=true。平台容量只能来自文档、机器元数据、已知显式限制或真实配额错误；未知时不要猜。"
 		return result, nil
 	}
 	result.Guidance = "未发现可用的标准 OpenAPI/Swagger 文档。请向用户索要当前平台的技术文档或调用说明，不要凭端点名称或常见路径猜测业务接口。"
@@ -246,6 +254,7 @@ func parsePlatformDocumentation(raw []byte) (platformProbeDocument, bool, error)
 	if document.Schemas == nil {
 		document.Schemas = root.Definitions
 	}
+	document.SuggestedAuth = suggestPlatformAuth(document.SecuritySchemes)
 	for key, value := range root.Info {
 		switch strings.ToLower(key) {
 		case "title":
@@ -333,6 +342,55 @@ func parsePlatformDocumentation(raw []byte) (platformProbeDocument, bool, error)
 		document.Truncated = true
 	}
 	return document, true, nil
+}
+
+func suggestPlatformAuth(schemes map[string]json.RawMessage) []platformProbeAuth {
+	if len(schemes) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(schemes))
+	for name := range schemes {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	var out []platformProbeAuth
+	seen := map[platformProbeAuth]bool{}
+	for _, name := range names {
+		var scheme struct {
+			Type   string `json:"type"`
+			In     string `json:"in"`
+			Name   string `json:"name"`
+			Scheme string `json:"scheme"`
+		}
+		if json.Unmarshal(schemes[name], &scheme) != nil {
+			continue
+		}
+		var suggestion platformProbeAuth
+		switch strings.ToLower(strings.TrimSpace(scheme.Type)) {
+		case "apikey":
+			in := strings.ToLower(strings.TrimSpace(scheme.In))
+			if (in != "header" && in != "query") || strings.TrimSpace(scheme.Name) == "" {
+				continue
+			}
+			suggestion = platformProbeAuth{Scheme: name, In: in, Name: strings.TrimSpace(scheme.Name)}
+		case "http":
+			if !strings.EqualFold(strings.TrimSpace(scheme.Scheme), "bearer") {
+				continue
+			}
+			suggestion = platformProbeAuth{Scheme: name, In: "header", Name: "Authorization", Prefix: "Bearer "}
+		case "oauth2", "openidconnect":
+			suggestion = platformProbeAuth{Scheme: name, In: "header", Name: "Authorization", Prefix: "Bearer "}
+		default:
+			continue
+		}
+		key := platformProbeAuth{In: suggestion.In, Name: suggestion.Name, Prefix: suggestion.Prefix}
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, suggestion)
+	}
+	return out
 }
 
 func mergeProbeParameters(inherited, operation json.RawMessage) json.RawMessage {

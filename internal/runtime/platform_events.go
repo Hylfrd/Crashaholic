@@ -2,7 +2,9 @@ package runtime
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -239,7 +241,7 @@ func (r *Engine) recordPlatformSyncError(server string, cause error) error {
 	if cause == nil {
 		return nil
 	}
-	message := cause.Error()
+	message := r.redactPlatformErrorText(server, cause.Error())
 	if len(message) > 500 {
 		message = message[:500]
 	}
@@ -247,6 +249,80 @@ func (r *Engine) recordPlatformSyncError(server string, cause error) error {
  VALUES(?,'',0,?,?)
  ON CONFLICT(server) DO UPDATE SET last_error=excluded.last_error,updated_ms=excluded.updated_ms`,
 		server, message, time.Now().UnixMilli())
+	if err == nil && r.P.Info.Mode == "auto" && platformErrorNeedsRepair(cause, message) {
+		_ = r.wakeMainForPlatformError(server, message)
+	}
+	return err
+}
+
+func (r *Engine) redactPlatformErrorText(server, text string) string {
+	cfg := r.platformAccessConfig(server)
+	if resolved, err := cfg.ResolvePlatform(server); err == nil && len(resolved.Token) >= 4 {
+		text = strings.ReplaceAll(text, resolved.Token, "[REDACTED]")
+	}
+	if profile, ok, err := r.platformProfile(server); err == nil && ok {
+		for _, reference := range profile.Credentials {
+			if resolution, secretErr := settings.ResolveSecret(cfg.Root, reference.Env); secretErr == nil && len(resolution.Value) >= 4 {
+				text = strings.ReplaceAll(text, resolution.Value, "[REDACTED]")
+			}
+		}
+	}
+	return text
+}
+
+// platformErrorNeedsRepair distinguishes configuration mistakes Main can fix
+// (bad template, binding, auth, response shape) from transient transport
+// failures that should merely be retried by the sync loop.
+func platformErrorNeedsRepair(cause error, message string) bool {
+	lower := strings.ToLower(message)
+	for _, transient := range []string{
+		"transport unavailable", "context deadline", "context canceled", "timeout", "timed out",
+		"i/o timeout", "no such host", "connection refused", "connection reset", "connection reset by peer",
+		"temporarily unavailable", "too many requests", "rate limit", "broken pipe",
+	} {
+		if strings.Contains(lower, transient) {
+			return false
+		}
+	}
+	var callErr *contest.ProfileCallError
+	if errors.As(cause, &callErr) {
+		if callErr.Status == 429 || callErr.Status >= 500 {
+			return false
+		}
+		if callErr.Status >= 400 {
+			return true
+		}
+	}
+	if strings.Contains(lower, "尚未生成 platform profile") || strings.Contains(lower, "尚未绑定只读题目列表快照") {
+		return false // the dedicated setup/source tools already enqueue a turn
+	}
+	for _, marker := range []string{
+		"platform profile", "platform argument", "unknown connection", "missing platform",
+		"snapshot", "items_path", "id_path", "json pointer", "must point", "must be a json",
+		"platform credential", "credential", "凭据", "token", "schema", "binding", "readonly",
+		"只读", "绑定", "尚未设置", "未声明", "required",
+	} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *Engine) wakeMainForPlatformError(server, message string) error {
+	main, err := r.P.Session(r.P.Info.MainID)
+	if err != nil {
+		return err
+	}
+	sum := sha256.Sum256([]byte(server + "\x00" + message))
+	key := "platform-repair:" + server + ":" + hex.EncodeToString(sum[:8])
+	body := "[平台接入配置失败]\n自动同步读取平台时失败：" + message +
+		"\n当前生效 profile 保持不变。请先用 platform_profile_get 查看 valid/validation_error 和当前 profile，必要时用 platform_probe 复核；确认问题后用 platform_profile_set 修复（保存前会用真实凭据执行只读预检，失败不会覆盖当前版本）。" +
+		"\n若缺少用户文档、凭据或明确授权，请向用户说明缺什么，不要猜测接口，也不要调用变更接口试探。相同错误不会重复唤醒。"
+	_, err = r.enqueuePriority(main, body, key, 88)
+	if err == nil {
+		r.signal()
+	}
 	return err
 }
 

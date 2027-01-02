@@ -96,6 +96,9 @@ func providerPreferences(c settings.Config, id string) []preference {
 				return errors.New("请输入有效的地址环境变量名")
 			}
 			candidate := c.Providers[id]
+			if name == settings.ProviderKeyEnv(candidate, id) {
+				return errors.New("地址环境变量名不能与 Token 环境变量名相同")
+			}
 			candidate.BaseURLEnv = name
 			c.Providers[id] = candidate
 			return nil
@@ -111,6 +114,9 @@ func providerPreferences(c settings.Config, id string) []preference {
 				return errors.New("请输入有效的 Token 环境变量名，例如 CTFAGENT_PROVIDER_OPENAI_API_KEY")
 			}
 			candidate := c.Providers[id]
+			if name == settings.ProviderBaseURLEnv(candidate, id) {
+				return errors.New("Token 环境变量名不能与地址环境变量名相同")
+			}
 			candidate.APIKeyEnv = name
 			c.Providers[id] = candidate
 			return nil

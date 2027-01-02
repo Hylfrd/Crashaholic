@@ -88,4 +88,16 @@ func TestCredentialRelatedPreferenceRows(t *testing.T) {
 	if providers[2].set == nil || providers[3].set == nil || !providers[4].secret || providers[4].set == nil || providers[5].set == nil || providers[6].action == nil || providers[7].action == nil {
 		t.Fatalf("provider fields are incomplete: %+v", providers)
 	}
+	if err := api[3].set(&cfg, "CTF_TEST_API_BASE_URL"); err == nil {
+		t.Fatal("API Token variable accepted the address variable name")
+	}
+	if err := api[1].set(&cfg, "CTF_TEST_API_TOKEN"); err == nil {
+		t.Fatal("API address variable accepted the Token variable name")
+	}
+	if err := mcp[3].set(&cfg, "CTF_TEST_MCP_BASE_URL"); err == nil {
+		t.Fatal("MCP Token variable accepted the address variable name")
+	}
+	if err := providers[5].set(&cfg, "CTF_TEST_PROVIDER_BASE_URL"); err == nil {
+		t.Fatal("provider Token variable accepted the address variable name")
+	}
 }

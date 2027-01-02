@@ -129,7 +129,11 @@ func (r *Engine) pollPlatformSnapshot(ctx context.Context, server string, client
 	return batch, nil
 }
 
-func collectSnapshotItems(ctx context.Context, client platformSession, binding platformSourceBinding) ([]snapshotItem, error) {
+type platformCaller interface {
+	Call(context.Context, string, map[string]any) (any, error)
+}
+
+func collectSnapshotItems(ctx context.Context, client platformCaller, binding platformSourceBinding) ([]snapshotItem, error) {
 	args := cloneObject(binding.Arguments)
 	var out []snapshotItem
 	seenPage := map[string]bool{}

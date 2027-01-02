@@ -94,6 +94,10 @@ func TestGenericPlatformProbeSummarizesOpenAPIWithoutCredential(t *testing.T) {
 		probe.Document.Extensions["x-max-concurrent-tasks"] == nil {
 		t.Fatalf("document=%+v", probe.Document)
 	}
+	if len(probe.Document.SuggestedAuth) != 1 || probe.Document.SuggestedAuth[0].In != "header" ||
+		probe.Document.SuggestedAuth[0].Name != "X-Service-Key" || probe.Document.SuggestedAuth[0].Scheme != "serviceKey" {
+		t.Fatalf("suggested auth=%+v", probe.Document.SuggestedAuth)
+	}
 	if got, _ := authorization.Load().(string); got != "" {
 		t.Fatalf("probe leaked bearer credential: %q", got)
 	}

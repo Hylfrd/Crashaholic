@@ -293,6 +293,15 @@ func (r *Engine) bindSubmission(server string, discovery contest.Discovery, a ar
 			return nil, fmt.Errorf("%s 的顶层字段与 constants_json 冲突", path)
 		}
 	}
+	covered := map[string]bool{}
+	addPointerRoot(covered, flagPath)
+	addPointerRoot(covered, challengePath)
+	for key := range constants {
+		covered[key] = true
+	}
+	if err := validateRequiredInputCoverage(def, covered, "submission"); err != nil {
+		return nil, err
+	}
 	accepted, err := decodeValueList(a["accepted_values"])
 	if err != nil {
 		return nil, errors.New("accepted_values 必须是 JSON 标量数组")
@@ -325,8 +334,8 @@ func (r *Engine) bindSubmission(server string, discovery contest.Discovery, a ar
 		if len(accepted) == 0 && len(rejected) == 0 && len(duplicate) == 0 {
 			return nil, errors.New("设置 verdict_path 时至少提供 accepted_values、rejected_values 或 duplicate_values")
 		}
-	} else if len(accepted) != 0 || len(rejected) != 0 || len(duplicate) != 0 {
-		return nil, errors.New("verdict value lists 需要配合 verdict_path")
+	} else if len(accepted) != 0 || len(rejected) != 0 {
+		return nil, errors.New("accepted_values/rejected_values 需要配合 verdict_path；duplicate_values 可单独用于结构化错误码")
 	}
 	rawConstants, _ := json.Marshal(constants)
 	rawAccepted, _ := json.Marshal(accepted)
@@ -856,6 +865,11 @@ func submissionContainer(rest []string) any {
 }
 
 func (b submissionBinding) interpret(data any, isError bool) (string, string) {
+	if isError && len(b.DuplicateValues) > 0 {
+		if evidence, ok := duplicateErrorEvidence(data, b.DuplicateValues); ok {
+			return "DUPLICATE", evidence
+		}
+	}
 	if b.VerdictPath == "" {
 		if isError {
 			return "ERROR", submissionErrorEvidence(data)
@@ -898,6 +912,45 @@ func (b submissionBinding) interpret(data any, isError bool) (string, string) {
 		return "ERROR", b.VerdictPath + "=" + textValue
 	}
 	return "UNKNOWN", ""
+}
+
+// duplicateErrorEvidence recognizes duplicate replies that arrive as a
+// structured error (for example HTTP 409 with code=duplicate) instead of a
+// boolean verdict field. The binding names the real error token(s); matching
+// never guesses from free-form text.
+func duplicateErrorEvidence(data any, values []string) (string, bool) {
+	object, ok := data.(map[string]any)
+	if !ok {
+		if text, scalar := scalarText(data); scalar && containsString(values, strings.ToLower(strings.TrimSpace(text))) {
+			return text, true
+		}
+		return "", false
+	}
+	for _, key := range []string{"code", "error_code", "errorCode", "type", "status", "message", "msg", "detail", "reason", "text", "duplicate", "already_submitted", "alreadySubmitted"} {
+		value, exists := object[key]
+		if !exists {
+			continue
+		}
+		if flag, ok := value.(bool); ok && !flag {
+			continue
+		}
+		text, ok := scalarText(value)
+		if !ok {
+			continue
+		}
+		if containsString(values, strings.ToLower(strings.TrimSpace(text))) ||
+			containsString(values, strings.ToLower(strings.TrimSpace(key))) {
+			return key + "=" + text, true
+		}
+	}
+	for _, key := range []string{"error", "details", "data"} {
+		if nested, ok := object[key].(map[string]any); ok {
+			if evidence, matched := duplicateErrorEvidence(nested, values); matched {
+				return evidence, true
+			}
+		}
+	}
+	return "", false
 }
 
 func submissionErrorEvidence(data any) string {

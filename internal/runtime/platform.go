@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -55,6 +56,10 @@ type PlatformCheck struct {
 }
 
 func CheckPlatform(ctx context.Context, cfg settings.Config, server string) (PlatformCheck, error) {
+	kind, _ := settings.SplitPlatformKey(server)
+	if kind == settings.AccessAPI || kind == settings.AccessSDK {
+		return checkProfilePlatform(ctx, cfg, server)
+	}
 	session, err := openPlatformFromConfig(ctx, cfg, server)
 	if err != nil {
 		return PlatformCheck{}, err
@@ -64,7 +69,6 @@ func CheckPlatform(ctx context.Context, cfg settings.Config, server string) (Pla
 	if err != nil {
 		return PlatformCheck{}, err
 	}
-	kind, _ := settings.SplitPlatformKey(server)
 	if kind == settings.AccessMCP {
 		return PlatformCheck{Tools: len(discovery.Tools)}, nil
 	}
@@ -75,10 +79,68 @@ func CheckPlatform(ctx context.Context, cfg settings.Config, server string) (Pla
 	return PlatformCheck{Challenges: len(batch.Events)}, nil
 }
 
-func (r *Engine) openPlatform(ctx context.Context, server string) (platformSession, error) {
+func checkProfilePlatform(ctx context.Context, cfg settings.Config, server string) (PlatformCheck, error) {
+	path, err := platformProfilePath(cfg.Root, server)
+	if err != nil {
+		return PlatformCheck{}, err
+	}
+	raw, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return PlatformCheck{}, errors.New("尚未生成 platform profile，无法验证连接")
+	}
+	if err != nil {
+		return PlatformCheck{}, err
+	}
+	profile, _, err := loadPlatformProfile(server, raw)
+	if err != nil {
+		return PlatformCheck{}, err
+	}
+	client, err := openProfileClient(cfg, server, profile)
+	if err != nil {
+		return PlatformCheck{}, err
+	}
+	defer client.Close()
+	discovery, err := client.Discover(ctx)
+	if err != nil {
+		return PlatformCheck{}, err
+	}
+	check := PlatformCheck{Tools: len(discovery.Tools)}
+	if binding := profile.Bindings.Snapshot; binding != nil {
+		items, err := collectSnapshotItems(ctx, client, platformSourceBindingFromContest(binding))
+		if err != nil {
+			return PlatformCheck{}, err
+		}
+		check.Challenges = len(items)
+		return check, nil
+	}
+	for _, item := range profile.Tools {
+		if item.Annotations["readOnlyHint"] != true || item.Annotations["destructiveHint"] == true || len(requiredFields(item.Tool)) != 0 {
+			continue
+		}
+		if _, err := client.Call(ctx, item.Name, map[string]any{}); err != nil {
+			return PlatformCheck{}, fmt.Errorf("平台只读验证失败：%w", err)
+		}
+		return check, nil
+	}
+	return PlatformCheck{}, errors.New("平台 profile 尚未绑定只读题目列表，也没有无必填参数的只读操作，无法验证连接")
+}
+
+// platformAccessConfig prefers the live on-disk access configuration. A
+// project opened before the operator edited config/api.toml used to keep the
+// old endpoints, environment names and credentials forever; access operations
+// now see the latest configuration while the project is running.
+func (r *Engine) platformAccessConfig(server string) settings.Config {
 	r.mu.Lock()
 	cfg := r.Config
 	r.mu.Unlock()
+	if latest, err := settings.Load(cfg.Root); err == nil && latest.PlatformExists(server) {
+		return latest
+	}
+	return cfg
+}
+
+func (r *Engine) openPlatform(ctx context.Context, server string) (platformSession, error) {
+	cfg := r.platformAccessConfig(server)
 	kind, id := settings.SplitPlatformKey(server)
 	if kind == settings.AccessMCP {
 		return openPlatformFromConfig(ctx, cfg, server)
@@ -97,10 +159,6 @@ func (r *Engine) openPlatform(ctx context.Context, server string) (platformSessi
 		}
 		return mcpPlatformSession{Client: client}, nil
 	}
-	resolved, err := cfg.ResolvePlatform(server)
-	if err != nil {
-		return nil, err
-	}
 	profile, ok, err := r.platformProfile(server)
 	if err != nil {
 		return nil, err
@@ -108,9 +166,21 @@ func (r *Engine) openPlatform(ctx context.Context, server string) (platformSessi
 	if !ok {
 		return &pendingProfilePlatform{server: server, id: id, kind: kind}, nil
 	}
+	client, err := openProfileClient(cfg, server, profile)
+	if err != nil {
+		return nil, err
+	}
+	return profilePlatformSession{ProfileClient: client}, nil
+}
+
+func openProfileClient(cfg settings.Config, server string, profile contest.Profile) (*contest.ProfileClient, error) {
+	resolved, err := cfg.ResolvePlatform(server)
+	if err != nil {
+		return nil, err
+	}
 	secrets := map[string]string{}
 	for _, reference := range profile.Credentials {
-		resolution, err := settings.ResolveSecret(r.Config.Root, reference.Env)
+		resolution, err := settings.ResolveSecret(cfg.Root, reference.Env)
 		if err != nil {
 			return nil, err
 		}
@@ -129,13 +199,9 @@ func (r *Engine) openPlatform(ctx context.Context, server string) (platformSessi
 			return nil, errors.New("平台接入尚未设置 Token")
 		}
 	}
-	client, err := contest.OpenProfile(profile, contest.ProfileConnection{
+	return contest.OpenProfile(profile, contest.ProfileConnection{
 		Endpoint: resolved.Endpoint, Token: resolved.Token, Python: resolved.Python, Secrets: secrets,
 	})
-	if err != nil {
-		return nil, err
-	}
-	return profilePlatformSession{ProfileClient: client}, nil
 }
 
 func openPlatformFromConfig(ctx context.Context, cfg settings.Config, server string) (platformSession, error) {

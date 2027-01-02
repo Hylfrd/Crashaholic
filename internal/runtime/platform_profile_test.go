@@ -307,7 +307,24 @@ class Client:
 }
 
 func TestPlatformProfileSetValidatesAndSeedsSemanticBindings(t *testing.T) {
-	cfg := profileConfig(t, "api", settings.APIConfig{Endpoint: "https://arbitrary.invalid"})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Access-Key") != "access-value" {
+			http.Error(w, `{"code":"denied","message":"bad header"}`, http.StatusUnauthorized)
+			return
+		}
+		if r.Method != http.MethodGet || r.URL.Path != "/v9/tasks/list" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"payload": map[string]any{"rows": []any{
+				map[string]any{"taskId": "Alpha-7", "title": "Alpha", "level": "easy"},
+			}},
+		})
+	}))
+	defer server.Close()
+	cfg := profileConfig(t, "api", settings.APIConfig{Endpoint: server.URL})
 	t.Setenv("ARBITRARY_ACCESS", "access-value")
 	runtime, _ := profileRuntime(t, cfg)
 	main, err := runtime.P.Session(runtime.P.Info.MainID)
