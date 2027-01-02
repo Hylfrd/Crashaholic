@@ -87,12 +87,13 @@ func (r *Runtime) MainEdits(core *runtime.Engine, _ project.Session, _ string, u
 	return nil
 }
 
-func (r *Runtime) MainTurnTools(core *runtime.Engine, _ project.Session, o runtime.Options, _ bool, _ string, turnKey string) []tool.CoreTool {
+func (r *Runtime) MainTurnTools(core *runtime.Engine, _ project.Session, o runtime.Options, direct bool, userText, turnKey string) []tool.CoreTool {
 	if core == nil {
 		return nil
 	}
+	out := []tool.CoreTool{r.autoConfigureTool(core, direct, userText, turnKey)}
 	if strings.HasPrefix(turnKey, "auto:admit:") && r.coordinator != nil {
-		return []tool.CoreTool{runtime.NewTool(
+		out = append(out, runtime.NewTool(
 			"wait_for_environment",
 			"自动接题批次中，确认候选必须先启动容器环境，但平台当前没有可用环境配额时调用。该候选项会进入“等待环境”状态，不再按冷却时间重复派发；环境容量发生变化后再恢复补题。",
 			[]runtime.ToolField{
@@ -114,32 +115,29 @@ func (r *Runtime) MainTurnTools(core *runtime.Engine, _ project.Session, o runti
 					"status":      runtime.ReasonWaitingEnvironment,
 				}, nil
 			},
-		)}
+		))
 	}
 	if strings.HasPrefix(turnKey, "auto:env:") {
-		return []tool.CoreTool{
-			runtime.NewTool(
-				"environment_start_failed",
-				"仅在收到宿主环境调度消息后使用：当真实平台工具明确显示环境配额仍被占用或启动失败时，报告 external_id 和真实原因。调度器会释放本租约并安排重试；不要自行换题或重复启动。",
-				[]runtime.ToolField{
-					runtime.TextField("external_id", "平台题目 ID。", false),
-					runtime.TextField("reason", "平台返回的真实失败原因。", false),
-				},
-				func(a runtime.ToolArgs) (any, error) {
-					return core.EnvironmentStartFailed(o.Server, a["external_id"], a["reason"])
-				},
-			),
-			runtime.NewTool(
-				"environment_ready",
-				"仅在收到宿主环境调度消息后使用：若已用 challenge_from_observation 在同一 external_id 登记 environment，可确认 primary 环境槽位是否就绪。槽位尚未写入时返回 pending，不要伪造 ready。",
-				[]runtime.ToolField{
-					runtime.TextField("external_id", "平台题目 ID。", false),
-				},
-				func(a runtime.ToolArgs) (any, error) {
-					return core.EnvironmentReady(o.Server, a["external_id"])
-				},
-			),
-		}
+		out = append(out, runtime.NewTool(
+			"environment_start_failed",
+			"仅在收到宿主环境调度消息后使用：当真实平台工具明确显示环境配额仍被占用或启动失败时，报告 external_id 和真实原因。调度器会释放本租约并安排重试；不要自行换题或重复启动。",
+			[]runtime.ToolField{
+				runtime.TextField("external_id", "平台题目 ID。", false),
+				runtime.TextField("reason", "平台返回的真实失败原因。", false),
+			},
+			func(a runtime.ToolArgs) (any, error) {
+				return core.EnvironmentStartFailed(o.Server, a["external_id"], a["reason"])
+			},
+		), runtime.NewTool(
+			"environment_ready",
+			"仅在收到宿主环境调度消息后使用：若已用 challenge_from_observation 在同一 external_id 登记 environment，可确认 primary 环境槽位是否就绪。槽位尚未写入时返回 pending，不要伪造 ready。",
+			[]runtime.ToolField{
+				runtime.TextField("external_id", "平台题目 ID。", false),
+			},
+			func(a runtime.ToolArgs) (any, error) {
+				return core.EnvironmentReady(o.Server, a["external_id"])
+			},
+		))
 	}
-	return nil
+	return out
 }

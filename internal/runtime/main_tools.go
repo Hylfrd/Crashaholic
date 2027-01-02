@@ -29,6 +29,7 @@ func (r *Engine) mainTools(s project.Session) []tool.CoreTool {
 func (r *Engine) CoreMainTools(s project.Session) []tool.CoreTool {
 	out := append(r.mainReads(), r.inboxTools()...)
 	out = append(out, r.messenger(s), r.receiptTool(), r.listUploadsTool())
+	out = append(out, r.accessSettingsGetTool())
 	out = append(out, r.adapterTools()...)
 	out = append(out, r.vpnTools()...)
 	if r.submitFlagAvailable() {
@@ -276,11 +277,47 @@ func (r *Engine) mainTurnTools(o Options, direct bool, userText, turnKey string)
 }
 
 func (r *Engine) coreMainTurnTools(direct bool, userText, turnKey string) []tool.CoreTool {
-	var out []tool.CoreTool
+	out := []tool.CoreTool{r.accessSettingsUpdateTool(direct, userText, turnKey)}
 	if r.helperGrantAvailable() {
 		out = append(out, r.grantHelperCallsTool(direct, userText, turnKey))
 	}
 	return out
+}
+
+// ExplicitUserConfirmation accepts only a direct affirmative reply. It is
+// shared by Main configuration edits: credentials, Auto settings and other
+// host-owned changes that must ask the operator first.
+func ExplicitUserConfirmation(text string) bool {
+	lower := normalizeConfirmationText(text)
+	if lower == "" || strings.ContainsAny(lower, "?？") || strings.Contains(lower, "吗") ||
+		strings.Contains(lower, "是否") || strings.Contains(lower, "能不能") ||
+		strings.Contains(lower, "要不要") || strings.Contains(lower, "可不可以") {
+		return false
+	}
+	for _, negative := range []string{
+		"不可以", "不行", "不好", "不要", "不用", "不必", "拒绝", "先别", "取消", "算了",
+		"不同意", "不批准", "不允许", "暂时不", "先不", "don't", "do not", "deny", "reject",
+	} {
+		if strings.Contains(lower, negative) {
+			return false
+		}
+	}
+	for _, word := range []string{"no", "not", "nope", "never", "cancel"} {
+		if hasConfirmationWord(lower, word) {
+			return false
+		}
+	}
+	for _, common := range []string{"确认", "确定", "同意", "批准", "可以", "没问题", "好的"} {
+		if strings.Contains(lower, common) {
+			return true
+		}
+	}
+	for _, word := range []string{"confirm", "confirmed", "approve", "approved", "allow", "yes", "ok", "okay"} {
+		if hasConfirmationWord(lower, word) {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *Engine) listUploadsTool() tool.CoreTool {

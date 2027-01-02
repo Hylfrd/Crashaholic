@@ -3,6 +3,7 @@ package auto
 import (
 	"context"
 	"errors"
+	"sync"
 
 	"github.com/Hylfrd/Crashaholic/internal/project"
 	"github.com/Hylfrd/Crashaholic/internal/runtime"
@@ -14,7 +15,9 @@ import (
 // private to this runtime.
 type Runtime struct {
 	*runtime.Engine
-	coordinator *Coordinator
+	coordinator   *Coordinator
+	configMu      sync.Mutex
+	pendingConfig *pendingAutoConfig
 }
 
 func Open(parent context.Context, p *project.Project, cfg settings.Config, run runtime.Runner) (*Runtime, error) {

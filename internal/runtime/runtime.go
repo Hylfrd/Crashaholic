@@ -66,6 +66,8 @@ type Engine struct {
 	confirmMu           sync.Mutex
 	pendingSched        pendingScheduleConfirmation
 	pendingHelperGrants map[string]pendingHelperGrant
+	accessMu            sync.Mutex
+	pendingAccess       *pendingAccessChange
 	healthInterval      time.Duration
 	modelProbe          func(context.Context, agent.Config) error
 }
