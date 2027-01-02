@@ -29,30 +29,57 @@ type preference struct {
 	heading                     bool
 }
 
-func credentialStatusLabel(root, name string) string {
-	resolution, err := settings.ResolveSecret(root, name)
-	if err != nil {
-		return "格式错误"
-	}
-	switch resolution.Source {
+func resolutionSource(source string) string {
+	switch source {
 	case "env":
 		return "环境变量（优先）"
 	case "config":
-		return "本地加密配置"
+		return "本地配置"
 	default:
 		return "未设置"
 	}
 }
 
-func encryptedCredentialField(root, name string) preference {
+func addressDisplay(resolution settings.SecretResolution, err error) string {
+	if err != nil {
+		return "配置错误"
+	}
+	if resolution.Value == "" {
+		return "未设置"
+	}
+	return resolution.Value + " · " + resolutionSource(resolution.Source)
+}
+
+func secretDisplay(resolution settings.SecretResolution, err error) string {
+	if err != nil {
+		return "格式错误"
+	}
+	if resolution.Value == "" {
+		return "未设置"
+	}
+	return "已设置 · " + resolutionSource(resolution.Source)
+}
+
+func localCredentialField(root, name string) preference {
+	resolution, err := settings.ResolveSecret(root, name)
 	return preference{
-		label: "设置本地加密凭据", section: "credentials", secret: true,
-		hint: "输入新值后加密保存；进程环境变量非空时仍优先于本地配置",
+		label: "Token", section: "credentials", secret: true, display: secretDisplay(resolution, err),
+		hint: "输入后保存到本地 config；非空环境变量优先于本地配置",
 		submit: func(a *app, value string) error {
 			if err := settings.SetCredential(root, name, value); err != nil {
 				return err
 			}
-			a.note = "本地加密凭据已保存"
+			a.note = "本地 Token 已保存"
+			return nil
+		},
+	}
+}
+
+func configuredSecretField(label, section, local, display, hint string, assign func(*settings.Config, string)) preference {
+	return preference{
+		label: label, section: section, secret: true, value: local, display: display, hint: hint,
+		set: func(config *settings.Config, value string) error {
+			assign(config, strings.TrimSpace(value))
 			return nil
 		},
 	}
@@ -122,39 +149,53 @@ func (p *preferences) fields(c settings.Config) []preference {
 		if !ok {
 			return nil
 		}
-		endpoint := preference{label: "MCP 地址", section: "mcp", value: srv.URL, set: func(c *settings.Config, v string) error {
-			if !settings.ValidContestEndpoint(v) {
-				return errors.New("请填写 HTTPS 地址（本机可用 HTTP），不含凭据、查询或片段")
-			}
-			if srv.URL != v {
-				srv.TokenEnv = ""
-			}
-			srv.URL = v
-			c.Servers[profile] = srv
-			return nil
-		}}
 		if srv.Command != "" {
 			return []preference{{label: "本地命令", value: srv.Command, hint: "在 mcp.toml 中修改命令及参数"}}
 		}
-		envName := c.ContestTokenEnv(profile)
-		display := credentialStatusLabel(c.Root, envName)
-		tokenEnv := preference{label: "Token 变量", section: "mcp", value: envName, hint: "只保存变量名；非空环境变量优先，否则读取本地加密凭据", set: func(next *settings.Config, v string) error {
+		urlResolution, urlErr := c.ContestURLResolution(profile)
+		endpoint := preference{label: "地址", section: "mcp", value: srv.URL, display: addressDisplay(urlResolution, urlErr), hint: "编辑写入本地配置；非空环境变量优先", set: func(c *settings.Config, v string) error {
+			if !settings.ValidContestEndpoint(v) {
+				return errors.New("请填写 HTTPS 地址（本机可用 HTTP），不含凭据、查询或片段")
+			}
+			candidate := c.Servers[profile]
+			candidate.URL = strings.TrimRight(strings.TrimSpace(v), "/")
+			c.Servers[profile] = candidate
+			return nil
+		}}
+		urlEnvName := c.ContestURLEnv(profile)
+		urlEnv := preference{label: "地址变量名", section: "mcp", value: urlEnvName, hint: "非空环境变量优先于本地地址", set: func(next *settings.Config, v string) error {
 			name := strings.TrimSpace(v)
 			if !settings.ValidEnvName(name) {
-				return errors.New("请输入有效的环境变量名，例如 COMPETITION_TOKEN")
+				return errors.New("请输入有效的地址环境变量名")
 			}
-			if name == settings.DefaultMCPTokenEnv(profile) {
-				name = ""
+			candidate := next.Servers[profile]
+			candidate.URLEnv = name
+			next.Servers[profile] = candidate
+			return nil
+		}}
+		tokenResolution, tokenErr := c.ContestTokenResolution(profile)
+		localToken := srv.Token
+		if localToken == "" && tokenErr == nil && tokenResolution.Source == "config" {
+			localToken = tokenResolution.Value
+		}
+		token := configuredSecretField("Token", "mcp", localToken, secretDisplay(tokenResolution, tokenErr), "输入后保存到本地 config；非空环境变量优先", func(next *settings.Config, value string) {
+			candidate := next.Servers[profile]
+			candidate.Token = value
+			next.Servers[profile] = candidate
+		})
+		tokenEnvName := c.ContestTokenEnv(profile)
+		tokenEnv := preference{label: "Token变量名", section: "mcp", value: tokenEnvName, hint: "非空环境变量优先于本地 Token", set: func(next *settings.Config, v string) error {
+			name := strings.TrimSpace(v)
+			if !settings.ValidEnvName(name) {
+				return errors.New("请输入有效的 Token 环境变量名，例如 COMPETITION_TOKEN")
 			}
-			candidate := srv
+			candidate := next.Servers[profile]
 			candidate.TokenEnv = name
 			next.Servers[profile] = candidate
 			return nil
 		}}
-		tokenStatus := preference{label: "Token 状态", display: display}
-		tokenValue := encryptedCredentialField(c.Root, envName)
 		check := preference{label: "验证连接", display: "读取工具列表", action: func(a *app) { a.checkContest(c, profile) }}
-		return []preference{endpoint, tokenEnv, tokenValue, tokenStatus, check}
+		return []preference{endpoint, urlEnv, token, tokenEnv, check}
 	}
 	return nil
 }
@@ -350,7 +391,10 @@ func (p *preferences) newEntry() preference {
 			}
 			switch kind {
 			case settings.AccessAPI:
-				c.APIs[parts[0]] = settings.APIConfig{Endpoint: parts[1]}
+				c.APIs[parts[0]] = settings.APIConfig{
+					Endpoint: parts[1], EndpointEnv: settings.DefaultAPIBaseURLEnv(parts[0]),
+					TokenEnv: settings.DefaultAPITokenEnv(parts[0]),
+				}
 			case settings.AccessSDK:
 				c.SDKs[parts[0]] = settings.SDKConfig{Python: "python3", Endpoint: parts[1]}
 			}
@@ -368,7 +412,10 @@ func (p *preferences) newEntry() preference {
 		if !settings.ValidContestEndpoint(parts[1]) {
 			return errors.New("请填写 HTTPS 地址（本机可用 HTTP），不含凭据、查询或片段")
 		}
-		c.Servers[parts[0]] = contest.Config{URL: parts[1]}
+		c.Servers[parts[0]] = contest.Config{
+			URL: parts[1], URLEnv: settings.DefaultMCPBaseURLEnv(parts[0]),
+			TokenEnv: settings.DefaultMCPTokenEnv(parts[0]),
+		}
 		return nil
 	}}
 }

@@ -32,7 +32,7 @@ func TestCredentialsCLISetListRemove(t *testing.T) {
 		t.Fatal(err)
 	}
 	reader.Close()
-	if strings.Contains(setOutput.String(), secret) || !strings.Contains(setOutput.String(), "encrypted_config") {
+	if strings.Contains(setOutput.String(), secret) || !strings.Contains(setOutput.String(), `"storage":"config"`) {
 		t.Fatalf("set output=%s", setOutput.String())
 	}
 	resolution, err := settings.ResolveSecret(root, name)

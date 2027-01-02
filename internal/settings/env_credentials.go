@@ -29,6 +29,10 @@ func DefaultProviderKeyEnv(id string) string {
 	return "CTFAGENT_PROVIDER_" + envID(id) + "_API_KEY"
 }
 
+func DefaultProviderBaseURLEnv(id string) string {
+	return "CTFAGENT_PROVIDER_" + envID(id) + "_BASE_URL"
+}
+
 func DefaultSearchKeyEnv() string {
 	return "CTFAGENT_SEARCH_DEEPSEEK_API_KEY"
 }
@@ -37,8 +41,16 @@ func DefaultMCPTokenEnv(id string) string {
 	return "CTFAGENT_COMPETITION_MCP_" + envID(id) + "_TOKEN"
 }
 
+func DefaultMCPBaseURLEnv(id string) string {
+	return "CTFAGENT_COMPETITION_MCP_" + envID(id) + "_BASE_URL"
+}
+
 func DefaultAPITokenEnv(id string) string {
 	return "CTFAGENT_COMPETITION_API_" + envID(id) + "_TOKEN"
+}
+
+func DefaultAPIBaseURLEnv(id string) string {
+	return "CTFAGENT_COMPETITION_API_" + envID(id) + "_BASE_URL"
 }
 
 func DefaultSDKTokenEnv(id string) string {
@@ -50,6 +62,13 @@ func ProviderKeyEnv(p Provider, id string) string {
 		return name
 	}
 	return DefaultProviderKeyEnv(id)
+}
+
+func ProviderBaseURLEnv(p Provider, id string) string {
+	if name := strings.TrimSpace(p.BaseURLEnv); name != "" {
+		return name
+	}
+	return DefaultProviderBaseURLEnv(id)
 }
 
 func SearchKeyEnv(s SearchConfig) string {
@@ -64,6 +83,13 @@ func (p APIConfig) EffectiveTokenEnv(id string) string {
 		return name
 	}
 	return DefaultAPITokenEnv(id)
+}
+
+func (p APIConfig) EffectiveEndpointEnv(id string) string {
+	if name := strings.TrimSpace(p.EndpointEnv); name != "" {
+		return name
+	}
+	return DefaultAPIBaseURLEnv(id)
 }
 
 func (p SDKConfig) EffectiveTokenEnv(id string) string {
@@ -84,9 +110,19 @@ func (c Config) ContestTokenEnv(id string) string {
 	return DefaultMCPTokenEnv(id)
 }
 
+func (c Config) ContestURLEnv(id string) string {
+	server, ok := c.Servers[id]
+	if !ok {
+		return ""
+	}
+	if name := strings.TrimSpace(server.URLEnv); name != "" {
+		return name
+	}
+	return DefaultMCPBaseURLEnv(id)
+}
+
 // ReadEnvSecret reads only the process environment. Runtime configuration uses
-// ResolveSecret so an empty or missing variable can fall back to the encrypted
-// credential store.
+// ResolveSecret so an empty or missing variable can fall back to local config.
 func ReadEnvSecret(name string) (string, error) {
 	name = strings.TrimSpace(name)
 	if !ValidEnvName(name) {

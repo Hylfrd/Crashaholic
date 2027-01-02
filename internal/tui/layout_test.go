@@ -41,7 +41,7 @@ func TestSettingsLayout(t *testing.T) {
 			t.Fatal(got)
 		}
 		a.prefs = preferences{page: providerPage, row: 1}
-		if got := screen(); !strings.Contains(got, "密钥变量") || !strings.Contains(got, "密钥状态") || strings.Contains(got, "切换提供商") || strings.Contains(got, "添加提供商") || !strings.Contains(got, "[ ] 切换 提供商") || !strings.Contains(got, "N 新增") || !strings.Contains(got, "Del 删除") {
+		if got := screen(); !strings.Contains(got, "地址变量名") || !strings.Contains(got, "Token变量名") || strings.Contains(got, "密钥状态") || strings.Contains(got, "加密凭据") || strings.Contains(got, "切换提供商") || strings.Contains(got, "添加提供商") || !strings.Contains(got, "[ ] 切换 提供商") || !strings.Contains(got, "N 新增") || !strings.Contains(got, "Del 删除") {
 			t.Fatal(got)
 		}
 		a.configKey(tcell.NewEventKey(tcell.KeyEnter, 0, 0))

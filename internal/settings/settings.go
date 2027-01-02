@@ -158,6 +158,7 @@ func Load(root string) (Config, error) {
 	if err := c.Search.Validate(); err != nil {
 		return c, fmt.Errorf("search.toml: %w", err)
 	}
+	applyCredentialEnvDefaults(&c)
 	for id, profile := range c.APIs {
 		profile.Normalize()
 		if err := profile.Validate(id); err != nil {
@@ -173,8 +174,16 @@ func Load(root string) (Config, error) {
 		c.SDKs[id] = profile
 	}
 	for id, server := range c.Servers {
+		if server.URLEnv != "" && !ValidEnvName(server.URLEnv) {
+			return c, fmt.Errorf("mcp.toml: %s 的 url_env 无效", id)
+		}
 		if server.TokenEnv != "" && !ValidEnvName(server.TokenEnv) {
 			return c, fmt.Errorf("mcp.toml: %s 的 token_env 无效", id)
+		}
+		if server.Token != "" {
+			if normalized, err := normalizeSecret("MCP Token", server.Token); err != nil || normalized == "" {
+				return c, fmt.Errorf("mcp.toml: %s 的本地 token 格式无效", id)
+			}
 		}
 	}
 	for id, p := range c.Providers {
@@ -225,6 +234,38 @@ func Load(root string) (Config, error) {
 		}
 	}
 	return c, nil
+}
+
+func applyCredentialEnvDefaults(c *Config) {
+	for id, profile := range c.APIs {
+		if profile.EndpointEnv == "" {
+			profile.EndpointEnv = DefaultAPIBaseURLEnv(id)
+		}
+		if profile.TokenEnv == "" {
+			profile.TokenEnv = DefaultAPITokenEnv(id)
+		}
+		c.APIs[id] = profile
+	}
+	for id, server := range c.Servers {
+		if server.URL != "" {
+			if server.URLEnv == "" {
+				server.URLEnv = DefaultMCPBaseURLEnv(id)
+			}
+			if server.TokenEnv == "" {
+				server.TokenEnv = DefaultMCPTokenEnv(id)
+			}
+		}
+		c.Servers[id] = server
+	}
+	for id, provider := range c.Providers {
+		if provider.BaseURLEnv == "" {
+			provider.BaseURLEnv = DefaultProviderBaseURLEnv(id)
+		}
+		if provider.APIKeyEnv == "" {
+			provider.APIKeyEnv = DefaultProviderKeyEnv(id)
+		}
+		c.Providers[id] = provider
+	}
 }
 
 func loadFile(path string, value any) error {

@@ -29,7 +29,7 @@ func importServerFixture(c Config, id, endpoint, kind string, headers map[string
 	return c.ImportContest(strings.NewReader(string(input)))
 }
 
-func TestContestImportUsesOnlyEnvReferences(t *testing.T) {
+func TestContestImportSupportsEnvironmentReferencesAndLocalTokens(t *testing.T) {
 	const id = "example_mcp"
 	const endpoint = "https://example.invalid/mcp"
 	root := t.TempDir()
@@ -58,15 +58,18 @@ func TestContestImportUsesOnlyEnvReferences(t *testing.T) {
 	if has, err := c.HasContestToken(id); err != nil || !has {
 		t.Fatalf("environment token not detected: %v %v", has, err)
 	}
-	if _, err := importServerFixture(c, id, endpoint, "http", map[string]string{"Authorization": "Bearer literal-secret"}); err == nil {
-		t.Fatal("literal Token was imported")
+	if _, err := importServerFixture(c, id, endpoint, "http", map[string]string{"Authorization": "Bearer literal-secret"}); err != nil {
+		t.Fatal(err)
 	}
 	data, err := os.ReadFile(filepath.Join(root, "config", "mcp.toml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(data), "FIXTURE_MCP_TOKEN") || strings.Contains(string(data), "fixture-secret") || strings.Contains(string(data), "literal-secret") {
+	if !strings.Contains(string(data), DefaultMCPTokenEnv(id)) || !strings.Contains(string(data), "literal-secret") || strings.Contains(string(data), "fixture-secret") {
 		t.Fatalf("mcp.toml=%s", data)
+	}
+	if loaded := contestImportFixture(t, root).Servers[id]; loaded.Token != "literal-secret" || loaded.TokenEnv != DefaultMCPTokenEnv(id) {
+		t.Fatalf("imported local token=%+v", loaded)
 	}
 	for _, addr := range []string{"http://localhost:8080/mcp", "http://127.0.0.1:8123", "http://[::1]:8080/mcp"} {
 		if !ValidContestEndpoint(addr) {

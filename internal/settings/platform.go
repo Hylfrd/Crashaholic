@@ -15,8 +15,10 @@ const (
 
 // APIConfig is a direct HTTP competition API profile.
 type APIConfig struct {
-	Endpoint string `toml:"endpoint"`
-	TokenEnv string `toml:"token_env,omitempty"`
+	Endpoint    string `toml:"endpoint,omitempty"`
+	EndpointEnv string `toml:"endpoint_env,omitempty"`
+	Token       string `json:"-" toml:"token,omitempty"`
+	TokenEnv    string `toml:"token_env,omitempty"`
 }
 
 func (c *APIConfig) Normalize() {
@@ -27,13 +29,47 @@ func (c APIConfig) Validate(id string) error {
 	if !contestName.MatchString(id) {
 		return errors.New("比赛 API 名称只能包含字母、数字、下划线和连字符")
 	}
-	if !ValidContestEndpoint(c.Endpoint) {
+	if c.Endpoint != "" && !ValidContestEndpoint(c.Endpoint) {
 		return errors.New("比赛 API 地址须为 HTTPS；本机测试可使用 loopback HTTP，且不得包含凭据、查询或片段")
+	}
+	if c.EndpointEnv != "" && !ValidEnvName(c.EndpointEnv) {
+		return errors.New("比赛 API 地址环境变量名无效")
+	}
+	if c.Token != "" {
+		if normalized, err := normalizeSecret("API Token", c.Token); err != nil || normalized == "" {
+			return errors.New("比赛 API 本地 Token 格式无效")
+		}
 	}
 	if c.TokenEnv != "" && !ValidEnvName(c.TokenEnv) {
 		return errors.New("比赛 API Token 环境变量名无效")
 	}
 	return nil
+}
+
+func (c Config) APIEndpoint(id string) (SecretResolution, error) {
+	profile, ok := c.APIs[id]
+	if !ok {
+		return SecretResolution{}, errors.New("未配置比赛 API")
+	}
+	resolved, err := ResolveConfigValue(profile.EffectiveEndpointEnv(id), profile.Endpoint)
+	if err != nil {
+		return SecretResolution{}, err
+	}
+	if resolved.Value == "" {
+		return SecretResolution{}, errors.New("尚未配置比赛 API 地址")
+	}
+	if !ValidContestEndpoint(resolved.Value) {
+		return SecretResolution{}, errors.New("比赛 API 地址须为 HTTPS；本机测试可使用 loopback HTTP，且不得包含凭据、查询或片段")
+	}
+	return resolved, nil
+}
+
+func (c Config) APIToken(id string) (SecretResolution, error) {
+	profile, ok := c.APIs[id]
+	if !ok {
+		return SecretResolution{}, errors.New("未配置比赛 API")
+	}
+	return ResolveConfiguredSecret(c.Root, profile.EffectiveTokenEnv(id), profile.Token)
 }
 
 // SDKConfig drives an installed competition SDK through its Python package.
@@ -136,15 +172,18 @@ func (c Config) ResolvePlatform(key string) (ResolvedPlatform, error) {
 	kind, id := SplitPlatformKey(key)
 	switch kind {
 	case AccessAPI:
-		profile, ok := c.APIs[id]
-		if !ok {
+		if _, ok := c.APIs[id]; !ok {
 			return ResolvedPlatform{}, errors.New("未配置比赛 API")
 		}
-		resolution, err := ResolveSecret(c.Root, profile.EffectiveTokenEnv(id))
+		endpoint, err := c.APIEndpoint(id)
 		if err != nil {
 			return ResolvedPlatform{}, err
 		}
-		return ResolvedPlatform{Kind: kind, ID: id, Endpoint: profile.Endpoint, Token: resolution.Value}, nil
+		token, err := c.APIToken(id)
+		if err != nil {
+			return ResolvedPlatform{}, err
+		}
+		return ResolvedPlatform{Kind: kind, ID: id, Endpoint: endpoint.Value, Token: token.Value}, nil
 	case AccessSDK:
 		profile, ok := c.SDKs[id]
 		if !ok {

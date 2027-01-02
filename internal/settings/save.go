@@ -23,6 +23,7 @@ func Update(current Config, section string, edit func(*Config) error) (Config, e
 	if err := edit(&next); err != nil {
 		return current, err
 	}
+	applyCredentialEnvDefaults(&next)
 	var doc any
 	switch section {
 	case "settings":
@@ -61,8 +62,16 @@ func Update(current Config, section string, edit func(*Config) error) (Config, e
 		doc = next.Models
 	case "mcp":
 		for id, server := range next.Servers {
+			if server.URLEnv != "" && !ValidEnvName(server.URLEnv) {
+				return current, fmt.Errorf("%s 的地址环境变量名无效", id)
+			}
 			if server.TokenEnv != "" && !ValidEnvName(server.TokenEnv) {
 				return current, fmt.Errorf("%s 的 Token 环境变量名无效", id)
+			}
+			if server.Token != "" {
+				if normalized, err := normalizeSecret("MCP Token", server.Token); err != nil || normalized == "" {
+					return current, fmt.Errorf("%s 的本地 Token 格式无效", id)
+				}
 			}
 		}
 		doc = next.Servers
@@ -121,7 +130,10 @@ func saveDocument(root, section string, doc any) error {
 	}
 	defer os.Remove(f.Name())
 	if _, err = f.Write(data); err == nil {
-		err = f.Sync()
+		err = f.Chmod(0600)
+		if err == nil {
+			err = f.Sync()
+		}
 	}
 	if err = errors.Join(err, f.Close()); err != nil {
 		return err

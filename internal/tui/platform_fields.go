@@ -17,33 +17,50 @@ func apiPreferences(c settings.Config, id string) []preference {
 	if !ok {
 		return nil
 	}
-	endpoint := preference{label: "地址", section: "api", value: profile.Endpoint, hint: "比赛 API 根地址，例如 https://benchmark.example.com", set: func(next *settings.Config, value string) error {
+	endpointResolution, endpointErr := c.APIEndpoint(id)
+	endpoint := preference{label: "地址", section: "api", value: profile.Endpoint, display: addressDisplay(endpointResolution, endpointErr), hint: "编辑写入本地配置；非空环境变量优先", set: func(next *settings.Config, value string) error {
 		if !settings.ValidContestEndpoint(value) {
 			return errors.New("请填写 HTTPS 地址（本机可用 HTTP），不含凭据、查询或片段")
 		}
-		candidate := profile
+		candidate := next.APIs[id]
 		candidate.Endpoint = strings.TrimRight(strings.TrimSpace(value), "/")
 		next.APIs[id] = candidate
 		return nil
 	}}
-	envName := profile.EffectiveTokenEnv(id)
-	status := credentialStatusLabel(c.Root, envName)
-	tokenEnv := preference{label: "Token 变量", section: "api", value: envName, hint: "只保存变量名；非空环境变量优先，否则读取本地加密凭据", set: func(next *settings.Config, value string) error {
+	endpointEnvName := profile.EffectiveEndpointEnv(id)
+	endpointEnv := preference{label: "地址变量名", section: "api", value: endpointEnvName, hint: "非空环境变量优先于本地地址", set: func(next *settings.Config, value string) error {
 		name := strings.TrimSpace(value)
 		if !settings.ValidEnvName(name) {
-			return errors.New("请输入有效的环境变量名，例如 COMPETITION_TOKEN")
+			return errors.New("请输入有效的地址环境变量名")
 		}
-		if name == settings.DefaultAPITokenEnv(id) {
-			name = ""
+		candidate := next.APIs[id]
+		candidate.EndpointEnv = name
+		next.APIs[id] = candidate
+		return nil
+	}}
+	tokenResolution, tokenErr := c.APIToken(id)
+	localToken := profile.Token
+	if localToken == "" && tokenErr == nil && tokenResolution.Source == "config" {
+		localToken = tokenResolution.Value
+	}
+	token := configuredSecretField("Token", "api", localToken, secretDisplay(tokenResolution, tokenErr), "输入后保存到本地 config；非空环境变量优先", func(next *settings.Config, value string) {
+		candidate := next.APIs[id]
+		candidate.Token = value
+		next.APIs[id] = candidate
+	})
+	envName := profile.EffectiveTokenEnv(id)
+	tokenEnv := preference{label: "Token变量名", section: "api", value: envName, hint: "非空环境变量优先于本地 Token", set: func(next *settings.Config, value string) error {
+		name := strings.TrimSpace(value)
+		if !settings.ValidEnvName(name) {
+			return errors.New("请输入有效的 Token 环境变量名，例如 COMPETITION_TOKEN")
 		}
 		candidate := next.APIs[id]
 		candidate.TokenEnv = name
 		next.APIs[id] = candidate
 		return nil
 	}}
-	tokenStatus := preference{label: "Token 状态", display: status}
-	tokenValue := encryptedCredentialField(c.Root, envName)
-	return []preference{endpoint, tokenEnv, tokenValue, tokenStatus}
+	check := preference{label: "验证连接", display: "读取题目列表", action: func(a *app) { a.checkPlatform(settings.PlatformKey(settings.AccessAPI, id)) }}
+	return []preference{endpoint, endpointEnv, token, tokenEnv, check}
 }
 
 func sdkPreferences(c settings.Config, id string) []preference {
@@ -72,8 +89,8 @@ func sdkPreferences(c settings.Config, id string) []preference {
 		return nil
 	}}
 	envName := profile.EffectiveTokenEnv(id)
-	status := credentialStatusLabel(c.Root, envName)
-	tokenEnv := preference{label: "Token 变量", section: "sdk", value: envName, hint: "只保存变量名；非空环境变量优先，否则读取本地加密凭据", set: func(next *settings.Config, value string) error {
+	token := localCredentialField(c.Root, envName)
+	tokenEnv := preference{label: "Token变量名", section: "sdk", value: envName, hint: "非空环境变量优先于本地 Token", set: func(next *settings.Config, value string) error {
 		name := strings.TrimSpace(value)
 		if !settings.ValidEnvName(name) {
 			return errors.New("请输入有效的环境变量名，例如 COMPETITION_TOKEN")
@@ -86,9 +103,7 @@ func sdkPreferences(c settings.Config, id string) []preference {
 		next.SDKs[id] = candidate
 		return nil
 	}}
-	tokenStatus := preference{label: "Token 状态", display: status}
-	tokenValue := encryptedCredentialField(c.Root, envName)
-	return []preference{python, endpoint, tokenEnv, tokenValue, tokenStatus}
+	return []preference{python, endpoint, token, tokenEnv}
 }
 
 func (a *app) checkPlatform(key string) {

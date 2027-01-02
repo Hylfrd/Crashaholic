@@ -1,33 +1,24 @@
 package settings
 
 import (
-	"crypto/aes"
-	"crypto/cipher"
-	"crypto/rand"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
 	"sync"
+
+	"github.com/pelletier/go-toml/v2"
 )
 
-const (
-	credentialEnvelopeVersion = 1
-	credentialKeySize         = 32
-	maxCredentialStoreBytes   = 4 << 20
-)
+const maxCredentialStoreBytes = 4 << 20
 
 var credentialStoreMu sync.Mutex
 
-type credentialEnvelope struct {
-	Version    int    `json:"version"`
-	Nonce      []byte `json:"nonce"`
-	Ciphertext []byte `json:"ciphertext"`
+type credentialDocument struct {
+	Credentials map[string]string `toml:"credentials"`
 }
 
 type SecretResolution struct {
@@ -37,8 +28,18 @@ type SecretResolution struct {
 }
 
 // ResolveSecret uses a non-empty process environment variable first. Missing or
-// empty variables fall back to the encrypted project-wide credential store.
+// empty variables fall back to the project's plaintext local credentials file.
 func ResolveSecret(root, name string) (SecretResolution, error) {
+	return resolveConfiguredSecret(root, name, "")
+}
+
+// ResolveConfiguredSecret is ResolveSecret with an explicit value from the
+// owning profile as the second fallback.
+func ResolveConfiguredSecret(root, name, configured string) (SecretResolution, error) {
+	return resolveConfiguredSecret(root, name, configured)
+}
+
+func resolveConfiguredSecret(root, name, configured string) (SecretResolution, error) {
 	name = strings.TrimSpace(name)
 	if !ValidEnvName(name) {
 		return SecretResolution{}, errors.New("凭据名称无效")
@@ -49,6 +50,15 @@ func ResolveSecret(root, name string) (SecretResolution, error) {
 			return SecretResolution{}, err
 		}
 		return SecretResolution{Name: name, Value: normalized, Source: "env"}, nil
+	}
+	if strings.TrimSpace(configured) != "" {
+		normalized, err := normalizeSecret(name, configured)
+		if err != nil {
+			return SecretResolution{}, err
+		}
+		if normalized != "" {
+			return SecretResolution{Name: name, Value: normalized, Source: "config"}, nil
+		}
 	}
 	if strings.TrimSpace(root) == "" {
 		return SecretResolution{Name: name, Source: "missing"}, nil
@@ -81,7 +91,7 @@ func SetCredential(root, name, value string) error {
 	}
 	credentialStoreMu.Lock()
 	defer credentialStoreMu.Unlock()
-	values, err := readCredentialStore(root)
+	values, err := readCredentialStoreLocked(root)
 	if err != nil {
 		return err
 	}
@@ -99,7 +109,7 @@ func DeleteCredential(root, name string) (bool, error) {
 	}
 	credentialStoreMu.Lock()
 	defer credentialStoreMu.Unlock()
-	values, err := readCredentialStore(root)
+	values, err := readCredentialStoreLocked(root)
 	if err != nil {
 		return false, err
 	}
@@ -117,8 +127,6 @@ func StoredCredentialNames(root string) ([]string, error) {
 	if strings.TrimSpace(root) == "" {
 		return nil, errors.New("凭据根目录不能为空")
 	}
-	credentialStoreMu.Lock()
-	defer credentialStoreMu.Unlock()
 	values, err := readCredentialStore(root)
 	if err != nil {
 		return nil, err
@@ -160,212 +168,151 @@ func CredentialStatuses(root string) ([]SecretResolution, error) {
 	if err != nil {
 		return nil, err
 	}
-	names := map[string]bool{}
+	resolved := map[string]SecretResolution{}
+	add := func(resolution SecretResolution) {
+		resolution.Value = ""
+		resolved[resolution.Name] = resolution
+	}
 	for _, name := range stored {
-		names[name] = true
+		resolution, err := ResolveSecret(root, name)
+		if err != nil {
+			return nil, err
+		}
+		add(resolution)
 	}
 	cfg, err := Load(root)
 	if err != nil {
 		return nil, err
 	}
-	for _, name := range cfg.CredentialNames() {
-		names[name] = true
+	for id := range cfg.Providers {
+		resolution, err := cfg.ProviderKeyResolution(id)
+		if err != nil {
+			return nil, err
+		}
+		add(resolution)
 	}
-	sorted := make([]string, 0, len(names))
-	for name := range names {
+	for id := range cfg.Servers {
+		resolution, err := cfg.ContestTokenResolution(id)
+		if err != nil {
+			return nil, err
+		}
+		add(resolution)
+	}
+	for id := range cfg.APIs {
+		resolution, err := cfg.APIToken(id)
+		if err != nil {
+			return nil, err
+		}
+		add(resolution)
+	}
+	for _, name := range cfg.CredentialNames() {
+		if _, ok := resolved[name]; ok {
+			continue
+		}
+		resolution, err := ResolveSecret(root, name)
+		if err != nil {
+			return nil, err
+		}
+		add(resolution)
+	}
+	sorted := make([]string, 0, len(resolved))
+	for name := range resolved {
 		sorted = append(sorted, name)
 	}
 	slices.Sort(sorted)
 	out := make([]SecretResolution, 0, len(sorted))
 	for _, name := range sorted {
-		resolution, err := ResolveSecret(root, name)
-		if err != nil {
-			return nil, err
-		}
-		resolution.Value = ""
-		out = append(out, resolution)
+		out = append(out, resolved[name])
 	}
 	return out, nil
 }
 
 func readCredentialStore(root string) (map[string]string, error) {
-	values := map[string]string{}
-	path := filepath.Join(root, "config", "private", "credentials.enc")
-	info, err := os.Lstat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return values, nil
+	credentialStoreMu.Lock()
+	defer credentialStoreMu.Unlock()
+	return readCredentialStoreLocked(root)
+}
+
+func readCredentialStoreLocked(root string) (map[string]string, error) {
+	path := filepath.Join(root, "config", "credentials.toml")
+	values, exists, err := loadCredentialDocument(path)
+	if err != nil || exists {
+		return values, err
 	}
-	if err != nil {
+	legacy, legacyExists, err := readLegacyEncryptedCredentialStore(root)
+	if err != nil || !legacyExists {
+		return map[string]string{}, err
+	}
+	if err := writeCredentialStore(root, legacy); err != nil {
 		return nil, err
 	}
+	removeLegacyEncryptedCredentialStore(root)
+	return legacy, nil
+}
+
+func loadCredentialDocument(path string) (map[string]string, bool, error) {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return map[string]string{}, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
 	if !info.Mode().IsRegular() || info.Size() > maxCredentialStoreBytes {
-		return nil, errors.New("加密凭据文件不是普通文件或大小无效")
+		return nil, false, errors.New("凭据配置文件不是普通文件或大小无效")
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 {
+		return nil, false, errors.New("凭据配置文件权限无效，需要 0600")
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	var envelope credentialEnvelope
-	decoder := json.NewDecoder(strings.NewReader(string(raw)))
-	decoder.DisallowUnknownFields()
-	if !decodeCredentialJSON(decoder, &envelope) || envelope.Version != credentialEnvelopeVersion ||
-		len(envelope.Nonce) != 12 || len(envelope.Ciphertext) < 16 {
-		return nil, errors.New("加密凭据文件格式无效")
+	var document credentialDocument
+	if err := toml.NewDecoder(strings.NewReader(string(raw))).DisallowUnknownFields().Decode(&document); err != nil {
+		return nil, false, errors.New("凭据配置文件格式无效")
 	}
-	key, err := readCredentialKey(root, false)
-	if err != nil {
-		return nil, err
+	if document.Credentials == nil {
+		document.Credentials = map[string]string{}
 	}
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return nil, errors.New("无法初始化凭据解密")
-	}
-	aead, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, errors.New("无法初始化凭据解密")
-	}
-	plain, err := aead.Open(nil, envelope.Nonce, envelope.Ciphertext, []byte("ctfagent-credentials-v1"))
-	if err != nil {
-		return nil, errors.New("加密凭据无法解密或密钥不匹配")
-	}
-	decoder = json.NewDecoder(strings.NewReader(string(plain)))
-	decoder.DisallowUnknownFields()
-	if !decodeCredentialJSON(decoder, &values) {
-		return nil, errors.New("加密凭据内容无效")
-	}
-	cleaned := make(map[string]string, len(values))
-	for name, value := range values {
+	for name, value := range document.Credentials {
 		if !ValidEnvName(name) {
-			return nil, errors.New("加密凭据包含无效变量名")
+			return nil, false, errors.New("凭据配置文件包含无效变量名")
 		}
 		normalized, err := normalizeSecret(name, value)
 		if err != nil || normalized == "" {
-			return nil, errors.New("加密凭据包含无效值")
+			return nil, false, errors.New("凭据配置文件包含无效值")
 		}
-		cleaned[name] = normalized
+		document.Credentials[name] = normalized
 	}
-	return cleaned, nil
+	return document.Credentials, true, nil
 }
 
 func writeCredentialStore(root string, values map[string]string) error {
-	privateDir := filepath.Join(root, "config", "private")
-	if info, err := os.Lstat(privateDir); err == nil {
-		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-			return errors.New("凭据目录无效")
-		}
-	} else if errors.Is(err, os.ErrNotExist) {
-		if err := os.MkdirAll(privateDir, 0700); err != nil {
-			return err
-		}
-	} else {
+	dir := filepath.Join(root, "config")
+	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
-	if err := os.Chmod(privateDir, 0700); err != nil {
-		return err
+	raw, err := toml.Marshal(credentialDocument{Credentials: values})
+	if err != nil || len(raw) > maxCredentialStoreBytes {
+		return errors.New("凭据配置文件过大或格式无效")
 	}
-	key, err := readCredentialKey(root, true)
+	file, err := os.CreateTemp(dir, ".credentials-*")
 	if err != nil {
 		return err
 	}
-	plain, err := json.Marshal(values)
+	defer os.Remove(file.Name())
+	if err := file.Chmod(0600); err == nil {
+		_, err = file.Write(raw)
+		if err == nil {
+			err = file.Sync()
+		}
+	}
+	err = errors.Join(err, file.Close())
 	if err != nil {
 		return err
 	}
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return errors.New("无法初始化凭据加密")
-	}
-	aead, err := cipher.NewGCM(block)
-	if err != nil {
-		return errors.New("无法初始化凭据加密")
-	}
-	nonce := make([]byte, aead.NonceSize())
-	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
-		return err
-	}
-	envelope := credentialEnvelope{
-		Version: credentialEnvelopeVersion, Nonce: nonce,
-		Ciphertext: aead.Seal(nil, nonce, plain, []byte("ctfagent-credentials-v1")),
-	}
-	raw, err := json.Marshal(envelope)
-	if err != nil {
-		return err
-	}
-	temp, err := os.CreateTemp(privateDir, ".credentials-enc-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(temp.Name())
-	if err = temp.Chmod(0600); err == nil {
-		err = errors.Join(writeAll(temp, raw), temp.Sync())
-	}
-	err = errors.Join(err, temp.Close())
-	if err != nil {
-		return err
-	}
-	return os.Rename(temp.Name(), filepath.Join(privateDir, "credentials.enc"))
-}
-
-func readCredentialKey(root string, create bool) ([]byte, error) {
-	privateDir := filepath.Join(root, "config", "private")
-	path := filepath.Join(privateDir, "credentials.key")
-	info, err := os.Lstat(path)
-	if errors.Is(err, os.ErrNotExist) && create {
-		if err := os.MkdirAll(privateDir, 0700); err != nil {
-			return nil, err
-		}
-		key := make([]byte, credentialKeySize)
-		if _, err := io.ReadFull(rand.Reader, key); err != nil {
-			return nil, err
-		}
-		file, openErr := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-		if errors.Is(openErr, os.ErrExist) {
-			return readCredentialKey(root, false)
-		}
-		if openErr != nil {
-			return nil, openErr
-		}
-		err = errors.Join(writeAll(file, key), file.Sync(), file.Close())
-		if err != nil {
-			return nil, err
-		}
-		return key, nil
-	}
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, errors.New("加密凭据密钥文件不存在")
-		}
-		return nil, err
-	}
-	if !info.Mode().IsRegular() || info.Size() != credentialKeySize {
-		return nil, errors.New("加密凭据密钥文件无效")
-	}
-	if runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 {
-		return nil, errors.New("加密凭据密钥文件权限无效，需要 0600")
-	}
-	key, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	return key, nil
-}
-
-func decodeCredentialJSON(decoder *json.Decoder, out any) bool {
-	return decoder.Decode(out) == nil && decoder.Decode(new(any)) == io.EOF
-}
-
-func writeAll(writer io.Writer, data []byte) error {
-	for len(data) > 0 {
-		n, err := writer.Write(data)
-		if err != nil {
-			return err
-		}
-		if n == 0 {
-			return io.ErrShortWrite
-		}
-		data = data[n:]
-	}
-	return nil
+	return os.Rename(file.Name(), filepath.Join(dir, "credentials.toml"))
 }
 
 func normalizeSecret(name, value string) (string, error) {

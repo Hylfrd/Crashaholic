@@ -32,6 +32,11 @@ func (c Config) FetchModels(ctx context.Context, id string) ([]string, error) {
 		return nil, err
 	}
 	p := c.Providers[id]
+	resolved, err := c.ProviderBaseURL(id)
+	if err != nil {
+		return nil, err
+	}
+	p.BaseURL = resolved.Value
 	base := p.base()
 	if p.Protocol == "anthropic" {
 		base += "/v1"

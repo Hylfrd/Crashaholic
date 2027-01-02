@@ -37,7 +37,7 @@ func runCredentials(cfg settings.Config, args []string, stdin *os.File, stderr i
 		if err := settings.SetCredential(cfg.Root, args[2], value); err != nil {
 			return err
 		}
-		return out.Encode(map[string]any{"name": args[2], "stored": true, "storage": "encrypted_config"})
+		return out.Encode(map[string]any{"name": args[2], "stored": true, "storage": "config"})
 	case "remove":
 		if len(args) != 3 || !settings.ValidEnvName(args[2]) {
 			return errors.New("usage: credentials remove VALID_ENV_NAME")

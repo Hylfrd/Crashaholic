@@ -21,8 +21,8 @@ type contestDefinition struct {
 	Headers map[string]string `json:"headers"`
 }
 
-// ValidContestEndpoint permits plaintext HTTP only on loopback. Endpoints never contain
-// credentials or a query string because mcp.toml is not a secret store.
+// ValidContestEndpoint permits plaintext HTTP only on loopback. Endpoints
+// never contain credentials or a query string; tokens live in separate fields.
 func ValidContestEndpoint(raw string) bool {
 	u, err := url.Parse(raw)
 	if err != nil || u.Hostname() == "" || u.User != nil || u.Opaque != "" || strings.ContainsAny(raw, "?#\\ \t\r\n") || strings.HasSuffix(u.Host, ":") {
@@ -39,26 +39,33 @@ func ValidContestEndpoint(raw string) bool {
 
 var contestName = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 
-// A pasted MCP template may name an environment variable, but it must never
-// import a literal credential into public configuration.
-func contestEnvReference(value string) (string, error) {
-	value = strings.TrimSpace(value)
-	if len(value) >= 7 && strings.EqualFold(value[:6], "Bearer") && (value[6] == ' ' || value[6] == '\t') {
-		value = strings.TrimSpace(value[7:])
+// contestImportedCredential accepts either an environment reference or a
+// literal token. Literal tokens are stored as the profile's local config
+// fallback; the environment variable still takes priority when non-empty.
+func contestImportedCredential(value string) (envName, token string, err error) {
+	raw := strings.TrimSpace(value)
+	if len(raw) >= 7 && strings.EqualFold(raw[:6], "Bearer") && (raw[6] == ' ' || raw[6] == '\t') {
+		raw = strings.TrimSpace(raw[7:])
 	}
-	var name string
-	switch {
-	case strings.HasPrefix(value, "${") && strings.HasSuffix(value, "}"):
-		name = strings.TrimSpace(value[2 : len(value)-1])
-	case strings.HasPrefix(value, "$"):
-		name = strings.TrimSpace(value[1:])
-	default:
-		return "", errors.New("不会把明文 Token 写入配置；请使用 Authorization: Bearer ${ENV_NAME}")
+	if strings.HasPrefix(raw, "${") && strings.HasSuffix(raw, "}") {
+		name := strings.TrimSpace(raw[2 : len(raw)-1])
+		if !ValidEnvName(name) {
+			return "", "", errors.New("请使用有效的环境变量名，例如 ${COMPETITION_TOKEN}")
+		}
+		return name, "", nil
 	}
-	if !ValidEnvName(name) {
-		return "", errors.New("请使用有效的环境变量名，例如 ${COMPETITION_TOKEN}")
+	if strings.HasPrefix(raw, "$") {
+		name := strings.TrimSpace(strings.TrimPrefix(raw, "$"))
+		if !ValidEnvName(name) {
+			return "", "", errors.New("请使用有效的环境变量名，例如 ${COMPETITION_TOKEN}")
+		}
+		return name, "", nil
 	}
-	return name, nil
+	normalized, normalizeErr := normalizeSecret("MCP Token", raw)
+	if normalizeErr != nil || normalized == "" || strings.ContainsAny(normalized, " \t") {
+		return "", "", errors.New("请输入有效的 Bearer Token 或环境变量引用")
+	}
+	return "", normalized, nil
 }
 
 func (c Config) ImportContest(in io.Reader) (string, error) {
@@ -82,6 +89,9 @@ func (c Config) ImportContest(in io.Reader) (string, error) {
 		}
 		server := c.Servers[id]
 		server.URL = s.URL
+		if server.URLEnv == "" {
+			server.URLEnv = DefaultMCPBaseURLEnv(id)
+		}
 		if len(s.Headers) > 0 {
 			if len(s.Headers) != 1 {
 				return "", errors.New("仅支持 Authorization: Bearer ${ENV_NAME} 请求头")
@@ -90,12 +100,16 @@ func (c Config) ImportContest(in io.Reader) (string, error) {
 				if !strings.EqualFold(key, "Authorization") {
 					return "", errors.New("仅支持 Authorization: Bearer ${ENV_NAME} 请求头")
 				}
-				name, err := contestEnvReference(value)
+				name, token, err := contestImportedCredential(value)
 				if err != nil {
 					return "", err
 				}
 				server.TokenEnv = name
+				server.Token = token
 			}
+		}
+		if server.TokenEnv == "" {
+			server.TokenEnv = DefaultMCPTokenEnv(id)
 		}
 		if _, err = Update(c, "mcp", func(next *Config) error {
 			next.Servers[id] = server
@@ -112,11 +126,37 @@ func (c Config) HasContestToken(id string) (bool, error) {
 	if _, ok := c.Servers[id]; !ok {
 		return false, errors.New("未配置比赛 MCP")
 	}
-	resolution, err := ResolveSecret(c.Root, c.ContestTokenEnv(id))
+	resolution, err := c.ContestTokenResolution(id)
 	if err != nil {
 		return false, err
 	}
 	return resolution.Value != "", nil
+}
+
+func (c Config) ContestTokenResolution(id string) (SecretResolution, error) {
+	server, ok := c.Servers[id]
+	if !ok {
+		return SecretResolution{}, errors.New("未配置比赛 MCP")
+	}
+	return ResolveConfiguredSecret(c.Root, c.ContestTokenEnv(id), server.Token)
+}
+
+func (c Config) ContestURLResolution(id string) (SecretResolution, error) {
+	server, ok := c.Servers[id]
+	if !ok {
+		return SecretResolution{}, errors.New("未配置比赛 MCP")
+	}
+	resolved, err := ResolveConfigValue(c.ContestURLEnv(id), server.URL)
+	if err != nil {
+		return SecretResolution{}, err
+	}
+	if resolved.Value == "" {
+		return SecretResolution{}, errors.New("尚未配置比赛 MCP 地址")
+	}
+	if !ValidContestEndpoint(resolved.Value) {
+		return SecretResolution{}, errors.New("比赛 MCP 地址须为 HTTPS，本机可使用 HTTP，且不得包含凭据、查询或片段")
+	}
+	return resolved, nil
 }
 
 func (c Config) OpenContest(ctx context.Context, id string) (*contest.Client, error) {
@@ -124,9 +164,20 @@ func (c Config) OpenContest(ctx context.Context, id string) (*contest.Client, er
 	if !ok {
 		return nil, errors.New("未配置比赛 MCP")
 	}
-	resolution, err := ResolveSecret(c.Root, c.ContestTokenEnv(id))
+	resolution, err := c.ContestTokenResolution(id)
 	if err != nil {
 		return nil, err
+	}
+	if server.Command == "" {
+		urlResolution, err := c.ContestURLResolution(id)
+		if err != nil {
+			return nil, err
+		}
+		server.URL = urlResolution.Value
+		// The token is already resolved (environment first, then local config).
+		// Prevent the wire client from re-reading or requiring an environment
+		// variable for endpoints that intentionally allow unauthenticated MCP.
+		server.TokenEnv = ""
 	}
 	if server.URL != "" && len(server.Headers) != 0 {
 		server.HeaderValues = map[string]string{}

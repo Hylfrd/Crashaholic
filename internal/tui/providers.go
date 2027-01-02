@@ -60,14 +60,20 @@ func providerPreferences(c settings.Config, id string) []preference {
 	if !ok {
 		return nil
 	}
-	envName := settings.ProviderKeyEnv(p, id)
-	status := credentialStatusLabel(c.Root, envName)
 	count := 0
 	for _, m := range c.Models {
 		if m.ProviderID == id {
 			count++
 		}
 	}
+	addressResolution, addressErr := c.ProviderBaseURL(id)
+	urlEnvName := settings.ProviderBaseURLEnv(p, id)
+	tokenResolution, tokenErr := c.ProviderKeyResolution(id)
+	localToken := p.APIKey
+	if localToken == "" && tokenErr == nil && tokenResolution.Source == "config" {
+		localToken = tokenResolution.Value
+	}
+	keyEnvName := settings.ProviderKeyEnv(p, id)
 	return []preference{
 		{label: "显示名称", value: p.Label, section: "providers", set: func(c *settings.Config, v string) error { p.Label = v; c.Providers[id] = p; return nil }},
 		{label: "API 协议", value: p.Protocol, section: "providers", options: protocols, format: protocolName, hint: "更换协议后请核对密钥变量", set: func(c *settings.Config, v string) error {
@@ -75,29 +81,42 @@ func providerPreferences(c settings.Config, id string) []preference {
 			c.Providers[id] = p
 			return nil
 		}},
-		{label: "API 地址", value: p.BaseURL, section: "providers", hint: "修改协议或地址后需重新设置本地密钥", set: func(c *settings.Config, v string) error {
+		{label: "地址", value: p.BaseURL, display: addressDisplay(addressResolution, addressErr), section: "providers", hint: "编辑写入本地配置；非空环境变量优先", set: func(c *settings.Config, v string) error {
 			if err := checkURL(v); err != nil {
 				return err
 			}
-			p.BaseURL = v
-			c.Providers[id] = p
+			candidate := c.Providers[id]
+			candidate.BaseURL = strings.TrimRight(strings.TrimSpace(v), "/")
+			c.Providers[id] = candidate
 			return nil
 		}},
-		{label: "密钥变量", section: "providers", value: envName, hint: "只保存变量名；非空环境变量优先，否则读取本地加密凭据", set: func(c *settings.Config, v string) error {
+		{label: "地址变量名", section: "providers", value: urlEnvName, hint: "非空环境变量优先于本地地址", set: func(c *settings.Config, v string) error {
 			name := strings.TrimSpace(v)
 			if !settings.ValidEnvName(name) {
-				return errors.New("请输入有效的环境变量名，例如 CTFAGENT_PROVIDER_OPENAI_API_KEY")
+				return errors.New("请输入有效的地址环境变量名")
 			}
-			if name == settings.DefaultProviderKeyEnv(id) {
-				name = ""
-			}
-			p.APIKeyEnv = name
-			c.Providers[id] = p
+			candidate := c.Providers[id]
+			candidate.BaseURLEnv = name
+			c.Providers[id] = candidate
 			return nil
 		}},
-		encryptedCredentialField(c.Root, envName),
-		{label: "密钥状态", display: status},
+		configuredSecretField("Token", "providers", localToken, secretDisplay(tokenResolution, tokenErr), "输入后保存到本地 config；非空环境变量优先", func(c *settings.Config, value string) {
+			candidate := c.Providers[id]
+			candidate.APIKey = value
+			c.Providers[id] = candidate
+		}),
+		{label: "Token变量名", section: "providers", value: keyEnvName, hint: "非空环境变量优先于本地 Token", set: func(c *settings.Config, v string) error {
+			name := strings.TrimSpace(v)
+			if !settings.ValidEnvName(name) {
+				return errors.New("请输入有效的 Token 环境变量名，例如 CTFAGENT_PROVIDER_OPENAI_API_KEY")
+			}
+			candidate := c.Providers[id]
+			candidate.APIKeyEnv = name
+			c.Providers[id] = candidate
+			return nil
+		}},
 		{label: "获取模型列表", value: fmt.Sprintf("已配置 %d 个", count), action: func(a *app) { a.fetchModels(id) }},
+		{label: "验证连接", display: "测试地址和 Token", action: func(a *app) { a.checkProvider(id) }},
 	}
 }
 func (a *app) addProvider() {
@@ -117,6 +136,12 @@ func (a *app) addProvider() {
 }
 
 func (a *app) createProvider(id string, p settings.Provider) error {
+	if p.BaseURLEnv == "" {
+		p.BaseURLEnv = settings.DefaultProviderBaseURLEnv(id)
+	}
+	if p.APIKeyEnv == "" {
+		p.APIKeyEnv = settings.DefaultProviderKeyEnv(id)
+	}
 	if err := p.Validate(id); err != nil {
 		return err
 	}
@@ -132,8 +157,8 @@ func (a *app) createProvider(id string, p settings.Provider) error {
 	}
 	a.cfg = cfg
 	a.prefs.profile = id
-	a.prefs.row = 3
-	a.note = "已添加 " + id + "，请确认协议并配置密钥变量"
+	a.prefs.row = 4
+	a.note = "已添加 " + id + "，请填写 Token"
 	return nil
 }
 func (a *app) showEdit(f preference) {
@@ -214,6 +239,17 @@ func (a *app) fetchModels(id string) {
 	a.runQuery("正在读取模型列表", func(ctx context.Context) modelResponse {
 		ids, err := cfg.FetchModels(ctx, id)
 		return modelResponse{provider: id, ids: ids, err: err}
+	})
+}
+
+func (a *app) checkProvider(id string) {
+	cfg := a.cfg
+	a.runQuery("正在验证提供商连接", func(ctx context.Context) modelResponse {
+		ids, err := cfg.FetchModels(ctx, id)
+		if err != nil {
+			return modelResponse{err: err}
+		}
+		return modelResponse{note: fmt.Sprintf("已连接 · %d 个模型", len(ids))}
 	})
 }
 func (a *app) deleteProvider(id string) {

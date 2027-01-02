@@ -55,17 +55,17 @@ func contestSaved(cfg settings.Config, id string, project bool) string {
 		prefix = "项目 MCP 已保存"
 	}
 	envName := cfg.ContestTokenEnv(id)
-	if resolution, err := settings.ResolveSecret(cfg.Root, envName); err == nil && resolution.Value != "" {
+	if resolution, err := cfg.ContestTokenResolution(id); err == nil && resolution.Value != "" {
 		source := "环境变量"
 		if resolution.Source == "config" {
-			source = "本地加密配置"
+			source = "本地配置"
 		}
 		return prefix + "，Token 来自" + source + " " + envName
 	}
 	if project {
-		return prefix + "。未检测到环境变量或本地加密凭据 " + envName
+		return prefix + "。未检测到环境变量或本地 Token：" + envName
 	}
-	return prefix + "。未检测到环境变量或本地加密凭据 " + envName + "，可稍后注入"
+	return prefix + "。未检测到环境变量或本地 Token：" + envName
 }
 
 func (a *app) checkContest(c settings.Config, id string) {

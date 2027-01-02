@@ -21,8 +21,7 @@ func searchPreferences(c settings.Config) []preference {
 		return nil
 	}}
 	envName := settings.SearchKeyEnv(c.Search)
-	display := credentialStatusLabel(c.Root, envName)
-	env := preference{label: "密钥变量", section: "search", value: envName, hint: "只保存变量名；非空环境变量优先，否则读取本地加密凭据", set: func(next *settings.Config, value string) error {
+	env := preference{label: "密钥变量", section: "search", value: envName, hint: "非空环境变量优先于本地 Token", set: func(next *settings.Config, value string) error {
 		name := strings.TrimSpace(value)
 		if !settings.ValidEnvName(name) {
 			return errors.New("请输入有效的环境变量名，例如 DEEPSEEK_API_KEY")
@@ -33,14 +32,13 @@ func searchPreferences(c settings.Config) []preference {
 		next.Search.APIKeyEnv = name
 		return nil
 	}}
-	keyStatus := preference{label: "密钥状态", display: display}
-	keyValue := encryptedCredentialField(c.Root, envName)
+	keyValue := localCredentialField(c.Root, envName)
 	count := integer("默认结果数量", "search", c.Search.Count, 1, 50, func(next *settings.Config, n int) { next.Search.Count = n })
 	content := toggle("默认返回页面正文", "search", c.Search.NeedContent, func(next *settings.Config, on bool) { next.Search.NeedContent = on })
 	imageHeading := preference{label: "DeepSeek 图片搜索", heading: true}
 	imageEnabled := toggle("启用图片搜索", "search", c.Search.ImageEnabled, func(next *settings.Config, on bool) { next.Search.ImageEnabled = on })
 	imageCount := integer("图片结果数量", "search", c.Search.ImageCount, 1, 50, func(next *settings.Config, n int) { next.Search.ImageCount = n })
-	return []preference{textHeading, textEnabled, endpoint, env, keyValue, keyStatus, count, content, imageHeading, imageEnabled, imageCount}
+	return []preference{textHeading, textEnabled, endpoint, env, keyValue, count, content, imageHeading, imageEnabled, imageCount}
 }
 
 func settleRow(fields []preference, row int) int {

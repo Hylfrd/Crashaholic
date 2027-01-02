@@ -23,8 +23,10 @@ import (
 
 type Config struct {
 	URL      string   `json:"url,omitempty" toml:"url,omitempty"`
+	URLEnv   string   `json:"url_env,omitempty" toml:"url_env,omitempty"`
 	Command  string   `json:"command,omitempty" toml:"command,omitempty"`
 	Args     []string `json:"args,omitempty" toml:"args,omitempty"`
+	Token    string   `json:"-" toml:"token,omitempty"`
 	TokenEnv string   `json:"token_env,omitempty" toml:"token_env,omitempty"`
 	// Headers maps HTTP header names to environment-variable templates such
 	// as "Bearer ${COMPETITION_TOKEN}". Literal credential values are rejected.
@@ -53,7 +55,7 @@ type Client struct {
 const maxResponse = 32 << 20
 
 var (
-	ErrUnauthorized = errors.New("比赛 MCP 未授权或凭据已失效，请检查对应的环境变量或本地加密凭据")
+	ErrUnauthorized = errors.New("比赛 MCP 未授权或凭据已失效，请检查对应的环境变量或本地配置")
 	ErrForbidden    = errors.New("比赛 MCP 拒绝访问，请核对账号权限和所选 Agent")
 )
 
@@ -82,6 +84,9 @@ func OpenWithToken(ctx context.Context, cfg Config, token string) (*Client, erro
 			}
 		}
 		c.headers.Set(name, value)
+	}
+	if c.token == "" && strings.TrimSpace(cfg.Token) != "" {
+		c.token = strings.TrimSpace(cfg.Token)
 	}
 	if cfg.TokenEnv != "" && c.token == "" {
 		c.token = os.Getenv(cfg.TokenEnv)

@@ -52,10 +52,10 @@ func TestContestTokenEnvironmentNameEditor(t *testing.T) {
 	}
 	defer screen.Fini()
 	screen.SetSize(95, 32)
-	a := app{cfg: cfg, screen: screen, settings: true, prefs: preferences{page: 3, profile: "fixture", row: 1}}
+	a := app{cfg: cfg, screen: screen, settings: true, prefs: preferences{page: 3, profile: "fixture", row: 3}}
 	a.draw()
 	a.key(tcell.NewEventKey(tcell.KeyEnter, 0, 0))
-	if a.prefs.edit == nil || a.prefs.edit.secret || a.prefs.edit.label != "Token 变量" {
+	if a.prefs.edit == nil || a.prefs.edit.secret || a.prefs.edit.label != "Token变量名" {
 		t.Fatalf("expected environment-name editor, got %+v", a.prefs.edit)
 	}
 	a.key(tcell.NewEventKey(tcell.KeyCtrlA, 0, 0))

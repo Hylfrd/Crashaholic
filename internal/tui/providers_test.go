@@ -56,20 +56,18 @@ func TestSettingsProviderFlow(t *testing.T) {
 	}
 	enter()
 	press(tcell.KeyCtrlA)
-	typeText("CTF_TEST_PROVIDER_KEY")
+	typeText("dummy-value")
+	enter()
 	contents, _, _ := s.GetContents()
 	var visible strings.Builder
 	for _, v := range contents {
 		visible.WriteString(string(v.Runes))
 	}
-	if !strings.Contains(visible.String(), "CTF_TEST_PROVIDER_KEY") {
-		t.Fatal("expected environment variable name")
+	if strings.Contains(visible.String(), "dummy-value") || a.cfg.Providers["relay"].APIKey != "dummy-value" {
+		t.Fatal("local token status was not masked")
 	}
-	enter()
 	press(tcell.KeyDown)
 	press(tcell.KeyDown)
-	press(tcell.KeyDown)
-	t.Setenv("CTF_TEST_PROVIDER_KEY", "dummy-value")
 	enter()
 	select {
 	case res := <-a.prefs.pending:
@@ -150,7 +148,11 @@ func TestSettingsProviderFlow(t *testing.T) {
 			t.Fatal("image input disabled")
 		}
 	}
-	for _, name := range []string{"models", "agents", "providers"} {
+	providerData, err := os.ReadFile(filepath.Join(cfg.Root, "config", "providers.toml"))
+	if err != nil || !strings.Contains(string(providerData), "dummy-value") {
+		t.Fatalf("provider token was not saved in local config: %s err=%v", providerData, err)
+	}
+	for _, name := range []string{"models", "agents"} {
 		data, err := os.ReadFile(filepath.Join(cfg.Root, "config", name+".toml"))
 		if err != nil || strings.Contains(string(data), "dummy-value") {
 			t.Fatal("credentials in shared config or missing file")
