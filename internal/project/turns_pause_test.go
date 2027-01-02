@@ -38,6 +38,8 @@ INSERT INTO options(id,paused,manual_start) VALUES(1,0,0)`); err != nil {
 		{"auto:env-review:stale", "queued"},
 		{"auto:env-checkpoint:stale", "queued"},
 		{"report:stale", "queued"},
+		{"assignment:stale", "queued"},
+		{"peer:stale", "queued"},
 		{"system:maintain:stale", "queued"},
 		{"report:running", "running"},
 	}
@@ -61,6 +63,8 @@ INSERT INTO options(id,paused,manual_start) VALUES(1,0,0)`); err != nil {
 		"auto:env-review:stale":     "cancelled",
 		"auto:env-checkpoint:stale": "cancelled",
 		"report:stale":              "queued",
+		"assignment:stale":          "queued",
+		"peer:stale":                "queued",
 		"system:maintain:stale":     "cancelled",
 		"report:running":            "queued",
 	}
@@ -71,6 +75,29 @@ INSERT INTO options(id,paused,manual_start) VALUES(1,0,0)`); err != nil {
 		}
 		if got != status {
 			t.Fatalf("%s status=%q want %q", key, got, status)
+		}
+	}
+	// An explicit UI pause also discards never-started internal assignments
+	// and reports, while durable user input remains queued.
+	if err := p.SetPaused(true, true); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"report:stale", "assignment:stale", "peer:stale"} {
+		var got string
+		if err := p.DB.QueryRow(`SELECT status FROM turns WHERE request_key=?`, key).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got != "cancelled" {
+			t.Fatalf("explicit user pause left %s status=%q", key, got)
+		}
+	}
+	for _, key := range []string{"user:keep", "upload:keep"} {
+		var got string
+		if err := p.DB.QueryRow(`SELECT status FROM turns WHERE request_key=?`, key).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got != "queued" {
+			t.Fatalf("explicit user pause changed %s to %q", key, got)
 		}
 	}
 }

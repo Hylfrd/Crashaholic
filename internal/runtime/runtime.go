@@ -331,6 +331,12 @@ func openRuntime(parent context.Context, p *project.Project, c settings.Config, 
 		cancel(err)
 		return nil, err
 	}
+	if r.paused {
+		if err := p.CleanupPausedQueuedTurns(); err != nil {
+			cancel(err)
+			return nil, err
+		}
+	}
 	r.managed = managed
 	r.windowCtx, r.endWindow = context.WithCancel(ctx)
 	r.endWindow()

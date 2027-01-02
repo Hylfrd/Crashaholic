@@ -32,16 +32,7 @@ func (p *Project) setPaused(paused, manualStart, user, keepMain bool) error {
 		// are stale snapshots of the world before the pause. Cancel them so a
 		// later resume does not replay a burst of old environment/report
 		// nudges. User input and uploads remain durable.
-		if _, err = tx.Exec(`UPDATE turns
- SET status='cancelled',finished_ms=?,result='项目暂停，排队中的过期自动通知已取消。'
- WHERE status='queued'
-   AND started_ms IS NULL
-   AND (
-     coalesce(request_key,'') GLOB 'auto:env-review:*' OR
-     coalesce(request_key,'') GLOB 'auto:env-checkpoint:*' OR
-     coalesce(request_key,'') GLOB 'system:maintain:*' OR
-     coalesce(request_key,'') GLOB 'system:resume-deferred:*'
-   )`, now); err != nil {
+		if err = cancelQueuedWork(tx, now, user); err != nil {
 			return err
 		}
 		query := "UPDATE turns SET status='queued' WHERE status='running'"
@@ -72,6 +63,36 @@ func (p *Project) setPaused(paused, manualStart, user, keepMain bool) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+// CleanupPausedQueuedTurns removes stale queued work left by an older binary
+// before the current pause-time cleanup existed. User messages and uploads
+// remain durable.
+func (p *Project) CleanupPausedQueuedTurns() error {
+	return cancelQueuedWork(p.DB, time.Now().UnixMilli(), true)
+}
+
+// An explicit user pause may discard every never-started internal item.
+// Programmatic pause keeps assignments, reports, and helper work because the
+// runtime may resume the same work later; only self-regenerating notification
+// loops are removed in that case.
+func cancelQueuedWork(db writer, now int64, allInternal bool) error {
+	query := `UPDATE turns
+ SET status='cancelled',finished_ms=?,result='项目暂停，排队中的过期自动通知已取消。'
+ WHERE status='queued' AND started_ms IS NULL AND `
+	if allInternal {
+		query += `coalesce(request_key,'') NOT GLOB 'user:*'
+   AND coalesce(request_key,'') NOT GLOB 'upload:*'`
+	} else {
+		query += `(
+     coalesce(request_key,'') GLOB 'auto:env-review:*' OR
+     coalesce(request_key,'') GLOB 'auto:env-checkpoint:*' OR
+     coalesce(request_key,'') GLOB 'system:maintain:*' OR
+     coalesce(request_key,'') GLOB 'system:resume-deferred:*'
+   )`
+	}
+	_, err := db.Exec(query, now)
+	return err
 }
 
 func (p *Project) StartTurn(s Session, id, started int64) (bool, error) {
