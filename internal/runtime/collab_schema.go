@@ -59,7 +59,10 @@ CREATE TABLE IF NOT EXISTS environment_policy(
  lease_ms INTEGER NOT NULL DEFAULT 0,
  first_round_ms INTEGER NOT NULL DEFAULT 0,
  updated_ms INTEGER NOT NULL DEFAULT 0);
-INSERT OR IGNORE INTO environment_policy(id,max_environments,lease_ms,first_round_ms,updated_ms) VALUES(1,0,0,0,0);
+-- Keep this bootstrap insert on the original column set. Existing projects
+-- run CREATE TABLE IF NOT EXISTS before EnsureColumns adds first_round_ms, so
+-- referencing the new column here would make old databases fail to open.
+INSERT OR IGNORE INTO environment_policy(id,max_environments,lease_ms,updated_ms) VALUES(1,0,0,0);
 
 CREATE TABLE IF NOT EXISTS environment_handoffs(
  lease_id TEXT PRIMARY KEY,

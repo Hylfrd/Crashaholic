@@ -7,7 +7,40 @@ import (
 	"time"
 
 	"github.com/Hylfrd/Crashaholic/internal/project"
+	"github.com/Hylfrd/Crashaholic/internal/settings"
 )
+
+func TestExistingEnvironmentPolicyMigratesBeforeBootstrapInsert(t *testing.T) {
+	cfg, err := settings.Load(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := project.Create(cfg.Root, "old-environment-policy", "auto")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = p.Close() })
+	if _, err := p.DB.Exec(`CREATE TABLE environment_policy(
+ id INTEGER PRIMARY KEY CHECK(id=1),
+ max_environments INTEGER NOT NULL DEFAULT 0,
+ lease_ms INTEGER NOT NULL DEFAULT 0,
+ updated_ms INTEGER NOT NULL DEFAULT 0);
+INSERT INTO environment_policy VALUES(1,2,90000,7)`); err != nil {
+		t.Fatal(err)
+	}
+	r, err := OpenPaused(t.Context(), p, cfg, nil)
+	if err != nil {
+		t.Fatalf("opening an existing pre-first-round database failed: %v", err)
+	}
+	t.Cleanup(r.Close)
+	maxEnv, leaseMS, firstRoundMS, err := r.EnvironmentPolicySettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if maxEnv != 2 || leaseMS != 90000 || firstRoundMS != 0 {
+		t.Fatalf("migrated policy=%d/%d/%d", maxEnv, leaseMS, firstRoundMS)
+	}
+}
 
 func prepareDynamicEnvironment(t *testing.T, r *Engine, p *project.Project, firstRound time.Duration, end time.Time) (project.Challenge, string, int64) {
 	t.Helper()
