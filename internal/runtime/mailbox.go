@@ -44,7 +44,7 @@ func (r *Engine) inboxTools() []tool.CoreTool {
 func (r *Engine) unreadCount() (int64, error) {
 	var n int64
 	err := r.P.DB.QueryRow(`SELECT count(*) FROM events LEFT JOIN main_inbox_ack ON event_id=id
-        WHERE ` + inboxKinds + ` AND event_id IS NULL`).Scan(&n)
+        WHERE ` + inboxKinds + ` AND kind<>'flag_progress' AND event_id IS NULL`).Scan(&n)
 	return n, err
 }
 
@@ -57,7 +57,7 @@ func (r *Engine) inboxPage(a args) (any, error) {
       'session_id',session_id,'detail',substr(detail,1,800),
       'unread',json(CASE WHEN event_id IS NULL THEN 'true' ELSE 'false' END))
       FROM events LEFT JOIN main_inbox_ack ON event_id=id
-      WHERE ` + inboxKinds + ` AND (?='' OR challenge_id=?) AND id>?`
+      WHERE ` + inboxKinds + ` AND kind<>'flag_progress' AND (?='' OR challenge_id=?) AND id>?`
 	if a["filter"] == "unread" {
 		query += " AND event_id IS NULL"
 	}
@@ -69,7 +69,7 @@ func (r *Engine) ackInbox(a args) (any, error) {
 	// Only an existing inbox event can be acknowledged. In particular, an
 	// invalid or future event ID must not reserve a read marker.
 	err := r.P.DB.QueryRow(`INSERT INTO main_inbox_ack(event_id)
-        SELECT id FROM events WHERE `+inboxKinds+` AND id=? AND (?='' OR challenge_id=?)
+        SELECT id FROM events WHERE `+inboxKinds+` AND kind<>'flag_progress' AND id=? AND (?='' OR challenge_id=?)
         ON CONFLICT(event_id) DO UPDATE SET event_id=excluded.event_id RETURNING event_id`,
 		a["event_id"], a["challenge_id"], a["challenge_id"]).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {

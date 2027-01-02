@@ -65,7 +65,7 @@ WITH recent_ids AS (
    (e.kind='flag_found' AND f.value=e.detail)
    OR (e.kind<>'flag_found' AND f.id=e.detail)
  )
- WHERE ? AND (e.kind GLOB 'flag_*' OR e.kind IN ('writeup_ready','mcp_error','delivery_error'))
+ WHERE ? AND ((e.kind GLOB 'flag_*' AND e.kind<>'flag_progress') OR e.kind IN ('writeup_ready','mcp_error','delivery_error'))
  ORDER BY e.id DESC LIMIT 20
 ), receipts AS (
  SELECT id,created_ms,detail,challenge_id FROM events

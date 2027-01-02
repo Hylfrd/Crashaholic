@@ -16,7 +16,7 @@ import (
 // conversation and platform notifications via the paged mailbox.
 func (r *Engine) Inbox(after int64) ([]project.Event, error) {
 	rows, err := r.P.DB.Query(`SELECT id,created_ms,kind,challenge_id,session_id,detail
- FROM events WHERE id>? AND (kind GLOB 'flag_*' OR kind IN
+ FROM events WHERE id>? AND ((kind GLOB 'flag_*' AND kind<>'flag_progress') OR kind IN
  ('writeup_ready','mcp_error','delivery_error','challenge_needs_human','challenge_waiting_environment','member_report','challenge_timeout','challenge_stopped','report_result',
   'human_help_requested','human_help_answered','human_help_dismissed','human_help_expired',
   'challenge_environment_waiting_user','challenge_environment_queued','challenge_environment_starting',

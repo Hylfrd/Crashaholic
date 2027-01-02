@@ -163,7 +163,9 @@ func (p *Project) SetFlagProgress(in FlagProgress) (FlagProgress, error) {
 	if err != nil {
 		return FlagProgress{}, err
 	}
-	_ = emit(p.DB, "flag_progress", in.ChallengeID, "", in.Evidence)
+	// Flag progress is structured state read by conversation_get, hint_board
+	// and the sidebar. Emitting it as an event used to flood Main's history
+	// and inbox with raw JSON system messages; it is not an inbox notification.
 	return in, nil
 }
 
