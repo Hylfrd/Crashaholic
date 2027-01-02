@@ -1,11 +1,8 @@
 package auto
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -22,128 +19,27 @@ func (r *Runtime) configTools(core *runtime.Engine) []tool.CoreTool {
 			nil,
 			func(runtime.ToolArgs) (any, error) { return r.autoConfigSnapshot(core) },
 		),
+		runtime.NewTool(
+			"auto_configure",
+			"Main 自主修改 Auto 项目运行配置；不需要用户确认。可改平台、时区、开始/结束时间、Writeup、网络搜索、GPT/Gemini Helper、自动接题上限、容器容量/租约秒数，以及直接启动或停止项目。只改传入字段；时间支持 RFC3339 或按项目时区解释的 YYYY-MM-DD HH:MM。schedule 或平台变化后，运行状态按新时间窗重新计算。",
+			[]runtime.ToolField{
+				runtime.TextField("server", "可选：available_platforms 中的平台接入 ID；传 none 表示清空。", true),
+				runtime.TextField("timezone", "可选：IANA 时区，例如 Asia/Shanghai。", true),
+				runtime.TextField("start", "可选：RFC3339 或 YYYY-MM-DD HH:MM，按当前/新时区解释。", true),
+				runtime.TextField("end", "可选：RFC3339 或 YYYY-MM-DD HH:MM，按当前/新时区解释。", true),
+				runtime.OptionalChoiceField("clear_schedule", "可选：true 时清空开始和结束时间。", "true", "false"),
+				runtime.OptionalChoiceField("writeups", "可选：true/false。", "true", "false"),
+				runtime.OptionalChoiceField("web_search", "可选：true/false。", "true", "false"),
+				runtime.OptionalChoiceField("gpt_helper", "可选：true/false。", "true", "false"),
+				runtime.OptionalChoiceField("gemini_helper", "可选：true/false。", "true", "false"),
+				runtime.IntegerField("auto_max_challenges", fmt.Sprintf("可选：自动接题在办上限，1-%d。", MaxAutoChallenges), 1, MaxAutoChallenges, true),
+				runtime.IntegerField("container_capacity", "可选：容器并发容量；0 表示尚未配置/禁用分配。只按平台显式限制或真实配额冲突学习，不能按平台名称猜。", 0, 9_007_199_254_740_991, true),
+				runtime.IntegerField("container_lease_seconds", "可选：容器租约秒数；0 表示不按时间自动过期。", 0, 9_007_199_254_740_991, true),
+				runtime.OptionalChoiceField("run_state", "可选：keep 不额外启停，start 启动，stop 停止。", "keep", "start", "stop"),
+			},
+			func(a runtime.ToolArgs) (any, error) { return r.autoConfigure(core, a) },
+		),
 	}
-}
-
-type pendingAutoConfig struct {
-	Digest  string
-	Summary []string
-	Key     string
-	Text    string
-	At      time.Time
-}
-
-func autoConfigDigest(a runtime.ToolArgs) string {
-	keys := make([]string, 0, len(a))
-	for key := range a {
-		if key != "confirmation" {
-			keys = append(keys, key)
-		}
-	}
-	sort.Strings(keys)
-	parts := make([]string, 0, len(keys))
-	for _, key := range keys {
-		parts = append(parts, key+"="+a[key])
-	}
-	sum := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
-	return hex.EncodeToString(sum[:])
-}
-
-func autoConfigSummary(a runtime.ToolArgs) []string {
-	keys := make([]string, 0, len(a))
-	for key := range a {
-		if key != "confirmation" && strings.TrimSpace(a[key]) != "" {
-			keys = append(keys, key)
-		}
-	}
-	sort.Strings(keys)
-	out := make([]string, 0, len(keys))
-	for _, key := range keys {
-		out = append(out, key+"="+a[key])
-	}
-	return out
-}
-
-func normalizeAutoConfirmText(text string) string {
-	return strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(text))), " ")
-}
-
-func (r *Runtime) autoConfigureTool(core *runtime.Engine, direct bool, userText, turnKey string) tool.CoreTool {
-	return runtime.NewTool(
-		"auto_configure",
-		"Main 修改 Auto 项目运行配置，但修改前必须询问用户。首次调用传 confirmation=request（或省略）：宿主只校验并登记变更、返回摘要，不修改任何设置；向用户说明摘要并询问是否确认。收到下一条用户消息的明确同意后，用相同参数并传 confirmation=user_confirmed 才会应用。可改平台、时区、开始/结束时间、Writeup、网络搜索、GPT/Gemini Helper、自动接题上限、容器容量/租约秒数，以及启动或停止项目。只改传入字段；时间支持 RFC3339 或按项目时区解释的 YYYY-MM-DD HH:MM。",
-		[]runtime.ToolField{
-			runtime.TextField("server", "可选：available_platforms 中的平台接入 ID；传 none 表示清空。", true),
-			runtime.TextField("timezone", "可选：IANA 时区，例如 Asia/Shanghai。", true),
-			runtime.TextField("start", "可选：RFC3339 或 YYYY-MM-DD HH:MM，按当前/新时区解释。", true),
-			runtime.TextField("end", "可选：RFC3339 或 YYYY-MM-DD HH:MM，按当前/新时区解释。", true),
-			runtime.OptionalChoiceField("clear_schedule", "可选：true 时清空开始和结束时间。", "true", "false"),
-			runtime.OptionalChoiceField("writeups", "可选：true/false。", "true", "false"),
-			runtime.OptionalChoiceField("web_search", "可选：true/false。", "true", "false"),
-			runtime.OptionalChoiceField("gpt_helper", "可选：true/false。", "true", "false"),
-			runtime.OptionalChoiceField("gemini_helper", "可选：true/false。", "true", "false"),
-			runtime.IntegerField("auto_max_challenges", fmt.Sprintf("可选：自动接题在办上限，1-%d。", MaxAutoChallenges), 1, MaxAutoChallenges, true),
-			runtime.IntegerField("container_capacity", "可选：容器并发容量；0 表示尚未配置/禁用分配。只按平台显式限制或真实配额冲突学习，不能按平台名称猜。", 0, 9_007_199_254_740_991, true),
-			runtime.IntegerField("container_lease_seconds", "可选：容器租约秒数；0 表示不按时间自动过期。", 0, 9_007_199_254_740_991, true),
-			runtime.OptionalChoiceField("run_state", "可选：keep 不额外启停，start 启动，stop 停止。", "keep", "start", "stop"),
-			runtime.OptionalChoiceField("confirmation", "首次请求传 request；收到用户明确同意后的下一轮传 user_confirmed。", "request", "user_confirmed"),
-		},
-		func(a runtime.ToolArgs) (any, error) {
-			confirmation := strings.TrimSpace(a["confirmation"])
-			if confirmation == "" {
-				confirmation = "request"
-			}
-			if confirmation == "request" {
-				if _, err := r.autoConfigure(core, a, false); err != nil {
-					return nil, err
-				}
-				summary := autoConfigSummary(a)
-				if len(summary) == 0 {
-					return nil, errors.New("没有指定要修改的 Auto 配置字段")
-				}
-				r.configMu.Lock()
-				r.pendingConfig = &pendingAutoConfig{
-					Digest: autoConfigDigest(a), Summary: summary,
-					Key: turnKey, Text: normalizeAutoConfirmText(userText), At: time.Now(),
-				}
-				r.configMu.Unlock()
-				return map[string]any{
-					"status": "confirmation_required", "changed": false, "summary": summary,
-					"message": "尚未修改任何 Auto 设置。请向用户明确说明上面列出的变更并询问是否确认；收到下一条用户消息的明确同意后，用相同参数并传 confirmation=user_confirmed。",
-				}, nil
-			}
-			if confirmation != "user_confirmed" {
-				return nil, errors.New("confirmation 只能是 request 或 user_confirmed")
-			}
-			r.configMu.Lock()
-			pending := r.pendingConfig
-			if pending == nil || pending.At.IsZero() || time.Since(pending.At) > 10*time.Minute || pending.Digest != autoConfigDigest(a) {
-				r.configMu.Unlock()
-				return nil, errors.New("尚未发起这组 Auto 配置变更的确认，或变更参数/确认已过期；请先用相同参数传 confirmation=request 并询问用户")
-			}
-			sameTurn := turnKey != "" && turnKey == pending.Key
-			if turnKey == "" || pending.Key == "" {
-				sameTurn = normalizeAutoConfirmText(userText) == pending.Text
-			}
-			if sameTurn {
-				r.configMu.Unlock()
-				return nil, errors.New("不能在发起询问的同一轮里修改 Auto 配置；请等待用户下一条明确确认")
-			}
-			if !direct || !runtime.ExplicitUserConfirmation(userText) {
-				r.configMu.Unlock()
-				return nil, errors.New("当前用户消息没有明确同意这项 Auto 配置变更；请先询问用户并等待回复")
-			}
-			r.pendingConfig = nil
-			r.configMu.Unlock()
-			result, err := r.autoConfigure(core, a, true)
-			if err != nil {
-				return nil, err
-			}
-			if out, ok := result.(map[string]any); ok {
-				out["status"], out["changed"], out["summary"] = "changed", true, pending.Summary
-			}
-			return result, nil
-		})
 }
 
 func (r *Runtime) autoConfigSnapshot(core *runtime.Engine) (map[string]any, error) {
@@ -199,7 +95,7 @@ func (r *Runtime) autoConfigSnapshot(core *runtime.Engine) (map[string]any, erro
 	}, nil
 }
 
-func (r *Runtime) autoConfigure(core *runtime.Engine, a runtime.ToolArgs, apply bool) (any, error) {
+func (r *Runtime) autoConfigure(core *runtime.Engine, a runtime.ToolArgs) (any, error) {
 	before, err := core.Options()
 	if err != nil {
 		return nil, err
@@ -294,9 +190,6 @@ func (r *Runtime) autoConfigure(core *runtime.Engine, a runtime.ToolArgs, apply 
 	}
 	if runState != "keep" && runState != "start" && runState != "stop" {
 		return nil, errors.New("run_state 只能是 keep、start 或 stop")
-	}
-	if !apply {
-		return map[string]any{"valid": true}, nil
 	}
 	if after != before {
 		if err := core.SaveOptions(before, after); err != nil {

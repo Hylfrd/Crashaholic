@@ -55,51 +55,16 @@ func callAutoConfigTool(t *testing.T, candidate tool.CoreTool, input string) (bo
 	return result.IsError, result.Flatten()
 }
 
-func autoTurnConfigTool(t *testing.T, r *Runtime, direct bool, userText, turnKey string) tool.CoreTool {
-	t.Helper()
-	for _, candidate := range r.MainTurnTools(r.Engine, project.Session{Role: "main"}, runtime.Options{}, direct, userText, turnKey) {
-		if candidate.Name() == "auto_configure" {
-			return candidate
-		}
-	}
-	t.Fatal("Auto Main turn tools are missing auto_configure")
-	return nil
-}
-
-func callAutoConfigConfirmed(t *testing.T, r *Runtime, input string) (bool, string) {
-	t.Helper()
-	request := autoTurnConfigTool(t, r, true, "请帮我调整自动项目配置", "user:config-request")
-	isErr, output := callAutoConfigTool(t, request, input)
-	if isErr {
-		return isErr, output
-	}
-	var object map[string]any
-	if err := json.Unmarshal([]byte(input), &object); err != nil {
-		t.Fatal(err)
-	}
-	object["confirmation"] = "user_confirmed"
-	raw, _ := json.Marshal(object)
-	confirm := autoTurnConfigTool(t, r, true, "确认", "user:config-confirm")
-	return callAutoConfigTool(t, confirm, string(raw))
-}
-
 func TestAutoMainConfigToolsReplaceScheduleConfirmation(t *testing.T) {
 	r, _ := openAutoConfigRuntime(t)
 	names := map[string]bool{}
 	for _, candidate := range r.MainTools(r.Engine, project.Session{Role: "main"}) {
 		names[candidate.Name()] = true
 	}
-	for _, name := range []string{"auto_config_get", "container_board", "container_allocate", "container_release"} {
+	for _, name := range []string{"auto_config_get", "auto_configure", "container_board", "container_allocate", "container_release"} {
 		if !names[name] {
 			t.Fatalf("Auto Main tools = %v, missing %s", names, name)
 		}
-	}
-	turnNames := map[string]bool{}
-	for _, candidate := range r.MainTurnTools(r.Engine, project.Session{Role: "main"}, runtime.Options{}, true, "调整配置", "user:turn") {
-		turnNames[candidate.Name()] = true
-	}
-	if !turnNames["auto_configure"] {
-		t.Fatal("Auto Main turn tools are missing confirmation-gated auto_configure")
 	}
 	if names["contest_schedule"] {
 		t.Fatal("Auto Main still exposes the old confirmation-based contest_schedule tool")
@@ -115,9 +80,6 @@ func TestAutoMainConfigToolsReplaceScheduleConfirmation(t *testing.T) {
 	if !strings.Contains(instructions, "auto_config_get") || !strings.Contains(instructions, "auto_configure") {
 		t.Fatal("Auto Main instructions do not describe autonomous project configuration")
 	}
-	if !strings.Contains(instructions, "confirmation") || strings.Contains(instructions, "不需要用户确认") {
-		t.Fatal("Auto Main instructions do not require user confirmation for configuration changes")
-	}
 	if strings.Contains(instructions, "contest_schedule") {
 		t.Fatal("Auto Main instructions still point to contest_schedule")
 	}
@@ -126,6 +88,7 @@ func TestAutoMainConfigToolsReplaceScheduleConfirmation(t *testing.T) {
 func TestAutoMainConfiguresProjectWithoutResettingOtherFields(t *testing.T) {
 	r, _ := openAutoConfigRuntime(t)
 	get := autoConfigTool(t, r, "auto_config_get")
+	configure := autoConfigTool(t, r, "auto_configure")
 
 	isErr, output := callAutoConfigTool(t, get, `{}`)
 	if isErr ||
@@ -136,7 +99,7 @@ func TestAutoMainConfiguresProjectWithoutResettingOtherFields(t *testing.T) {
 		t.Fatalf("initial configuration = err:%t %s", isErr, output)
 	}
 
-	isErr, output = callAutoConfigConfirmed(t, r, `{
+	isErr, output = callAutoConfigTool(t, configure, `{
 		"server":"fixture",
 		"timezone":"Asia/Tokyo",
 		"start":"2030-01-02 03:04",
@@ -184,7 +147,7 @@ func TestAutoMainConfiguresProjectWithoutResettingOtherFields(t *testing.T) {
 		t.Fatalf("auto admission policy = %+v", policy)
 	}
 
-	isErr, output = callAutoConfigConfirmed(t, r, `{"end":"2030-01-02 06:07"}`)
+	isErr, output = callAutoConfigTool(t, configure, `{"end":"2030-01-02 06:07"}`)
 	if isErr {
 		t.Fatalf("partial configuration failed: %s", output)
 	}
@@ -205,7 +168,7 @@ func TestAutoMainConfiguresProjectWithoutResettingOtherFields(t *testing.T) {
 		t.Fatalf("partial configuration reset environment policy: %d/%d", maxEnv, leaseMS)
 	}
 
-	isErr, output = callAutoConfigConfirmed(t, r, `{"run_state":"start"}`)
+	isErr, output = callAutoConfigTool(t, configure, `{"run_state":"start"}`)
 	if isErr {
 		t.Fatalf("manual start failed: %s", output)
 	}
@@ -213,7 +176,7 @@ func TestAutoMainConfiguresProjectWithoutResettingOtherFields(t *testing.T) {
 	if !o.InWindow("auto") || !o.ManualStart {
 		t.Fatalf("manual start was not applied: %+v", o)
 	}
-	isErr, output = callAutoConfigConfirmed(t, r, `{"run_state":"stop"}`)
+	isErr, output = callAutoConfigTool(t, configure, `{"run_state":"stop"}`)
 	if isErr {
 		t.Fatalf("manual stop failed: %s", output)
 	}
@@ -222,7 +185,7 @@ func TestAutoMainConfiguresProjectWithoutResettingOtherFields(t *testing.T) {
 		t.Fatalf("manual stop was not applied: %+v", o)
 	}
 
-	isErr, output = callAutoConfigConfirmed(t, r, `{"clear_schedule":"true"}`)
+	isErr, output = callAutoConfigTool(t, configure, `{"clear_schedule":"true"}`)
 	if isErr {
 		t.Fatalf("clear schedule failed: %s", output)
 	}
@@ -232,50 +195,9 @@ func TestAutoMainConfiguresProjectWithoutResettingOtherFields(t *testing.T) {
 	}
 }
 
-func TestAutoConfigureRequiresNextTurnUserConfirmation(t *testing.T) {
-	r, _ := openAutoConfigRuntime(t)
-	before, err := r.Options()
-	if err != nil {
-		t.Fatal(err)
-	}
-	request := autoTurnConfigTool(t, r, true, "把 Writeup 打开", "user:auto-config-request")
-	isErr, output := callAutoConfigTool(t, request, `{"writeups":"true"}`)
-	if isErr || !strings.Contains(output, "confirmation_required") {
-		t.Fatalf("request = err:%t %s", isErr, output)
-	}
-	after, _ := r.Options()
-	if after != before {
-		t.Fatalf("configuration changed before confirmation: %+v -> %+v", before, after)
-	}
-
-	sameTurn := autoTurnConfigTool(t, r, true, "把 Writeup 打开", "user:auto-config-request")
-	if isErr, _ := callAutoConfigTool(t, sameTurn, `{"writeups":"true","confirmation":"user_confirmed"}`); !isErr {
-		t.Fatal("same-turn confirmation was accepted")
-	}
-	internal := autoTurnConfigTool(t, r, false, "确认", "auto:events")
-	if isErr, _ := callAutoConfigTool(t, internal, `{"writeups":"true","confirmation":"user_confirmed"}`); !isErr {
-		t.Fatal("internal turn was accepted as user confirmation")
-	}
-	mismatch := autoTurnConfigTool(t, r, true, "确认", "user:auto-config-confirm")
-	if isErr, _ := callAutoConfigTool(t, mismatch, `{"writeups":"false","confirmation":"user_confirmed"}`); !isErr {
-		t.Fatal("confirmation with different parameters was accepted")
-	}
-	if after, _ = r.Options(); after != before {
-		t.Fatalf("rejected confirmation changed configuration: %+v", after)
-	}
-	confirm := autoTurnConfigTool(t, r, true, "确认，打开 Writeup", "user:auto-config-confirm")
-	isErr, output = callAutoConfigTool(t, confirm, `{"writeups":"true","confirmation":"user_confirmed"}`)
-	if isErr || !strings.Contains(output, `"changed":true`) {
-		t.Fatalf("confirmed configuration failed: err:%t %s", isErr, output)
-	}
-	after, _ = r.Options()
-	if !after.Writeups {
-		t.Fatalf("confirmed configuration was not applied: %+v", after)
-	}
-}
-
 func TestAutoMainRejectsInvalidConfigurationWithoutChangingStoredValues(t *testing.T) {
 	r, _ := openAutoConfigRuntime(t)
+	configure := autoConfigTool(t, r, "auto_configure")
 	before, err := r.Options()
 	if err != nil {
 		t.Fatal(err)
@@ -294,7 +216,7 @@ func TestAutoMainRejectsInvalidConfigurationWithoutChangingStoredValues(t *testi
 		`{"auto_max_challenges":0}`,
 		`{"auto_max_challenges":1000}`,
 	} {
-		if isErr, _ := callAutoConfigConfirmed(t, r, input); !isErr {
+		if isErr, _ := callAutoConfigTool(t, configure, input); !isErr {
 			t.Fatalf("invalid configuration was accepted: %s", input)
 		}
 		after, err := r.Options()
