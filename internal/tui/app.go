@@ -67,6 +67,7 @@ type refreshData struct {
 	backend          *backend
 	board            board
 	selected, member int
+	sessionID        string
 	lines            []line
 	progress         turnProgress
 	err              error
@@ -330,6 +331,7 @@ func (a *app) fetchRefresh(req refreshRequest) refreshData {
 	if session.ID == "" {
 		return data
 	}
+	data.sessionID = session.ID
 	data.lines, data.progress, err = req.backend.history(session.ID, session.Override, data.board, req.expand, req.fold)
 	data.err = err
 	return data
@@ -355,12 +357,57 @@ func (a *app) applyRefresh(data refreshData) {
 		a.note = "后台已连接"
 		a.disconnected = false
 	}
-	a.board = data.board
-	a.selected, a.member = data.selected, data.member
-	if a.selected < 0 {
-		a.selected, a.member = 0, 0
+	// The request carries the selection from when it started, but the user may
+	// have moved with the arrow keys while snapshot/history were in flight.
+	// Apply the new board around the selection that exists now; never let a
+	// stale background refresh jump the viewport back to an older topic.
+	currentTopic, currentSession := "", ""
+	if a.selected >= 0 && a.selected < len(a.board.Topics) {
+		topic := a.board.Topics[a.selected]
+		currentTopic = topic.ID
+		if a.member >= 0 && a.member < len(topic.Sessions) {
+			currentSession = topic.Sessions[a.member].ID
+		}
 	}
-	a.lines, a.progress, a.preview = data.lines, data.progress, nil
+	a.board = data.board
+	if len(a.board.Topics) == 0 {
+		a.selected, a.member = 0, 0
+		a.lines, a.progress, a.preview = nil, turnProgress{}, nil
+		return
+	}
+	selected := -1
+	for i, topic := range a.board.Topics {
+		if topic.ID == currentTopic {
+			selected = i
+			break
+		}
+	}
+	if selected < 0 {
+		if currentTopic == "" {
+			selected = data.selected
+		} else {
+			selected = a.selected
+		}
+		selected = max(0, min(selected, len(a.board.Topics)-1))
+	}
+	member := -1
+	if selected == 0 {
+		if len(a.board.Topics[0].Sessions) > 0 {
+			member = 0
+		}
+	} else if currentSession != "" {
+		for i, session := range a.board.Topics[selected].Sessions {
+			if session.ID == currentSession {
+				member = i
+				break
+			}
+		}
+	}
+	a.selected, a.member = selected, member
+	_, current := a.current()
+	if data.sessionID != "" && data.sessionID == current.ID {
+		a.lines, a.progress, a.preview = data.lines, data.progress, nil
+	}
 }
 
 func (a *app) read() {
