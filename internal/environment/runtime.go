@@ -629,6 +629,17 @@ func (r *Runtime) Command(ctx context.Context, scope Scope, executable string, a
 	if err != nil {
 		return nil, err
 	}
+	proxyDNS := ""
+	if strings.TrimSpace(scope.Proxy) != "" {
+		// Public TCP is redirected through redsocks by the WSL deployment.
+		// Force DNS over TCP only inside proxy-enabled sandboxes so tools that
+		// ignore proxy variables still resolve names. Automatic VPN scopes do
+		// not receive this file and keep their direct/VPN resolver.
+		proxyDNS = filepath.Join(scratch, "run", "resolv.conf")
+		if err := os.WriteFile(proxyDNS, []byte("nameserver 1.1.1.1\nnameserver 8.8.8.8\noptions use-vc timeout:2 attempts:2\n"), 0600); err != nil {
+			return nil, err
+		}
+	}
 	bwrap := []string{
 		"--die-with-parent", "--new-session",
 		"--unshare-user", "--unshare-pid", "--unshare-uts", "--unshare-ipc",
@@ -671,7 +682,13 @@ func (r *Runtime) Command(ctx context.Context, scope Scope, executable string, a
 		"/etc/localtime", "/etc/os-release", "/etc/fonts", "/etc/mime.types",
 		"/etc/java-21-openjdk", "/etc/dotnet", "/etc/wine",
 	} {
+		if path == "/etc/resolv.conf" && proxyDNS != "" {
+			continue
+		}
 		bwrap = append(bwrap, "--ro-bind-try", path, path)
+	}
+	if proxyDNS != "" {
+		bwrap = append(bwrap, "--ro-bind", proxyDNS, "/etc/resolv.conf")
 	}
 	bwrap = append(bwrap,
 		"--bind", filepath.Join(scratch, "home"), "/home/ctfagent",

@@ -501,6 +501,8 @@ case ",$NO_PROXY," in
 esac
 python3 -c 'import sys,urllib.request; urllib.request.urlopen(sys.argv[1], timeout=25).read(64)' "$1"
 curl -fsSL --max-time 25 "$1" | head -c 64 >/dev/null
+getent ahostsv4 "$(python3 -c 'import sys,urllib.parse; print(urllib.parse.urlsplit(sys.argv[1]).hostname)' "$1")" >/dev/null
+python3 -c 'import sys,urllib.request; urllib.request.build_opener(urllib.request.ProxyHandler({})).open(sys.argv[1], timeout=25).read(64)' "$1"
 printf proxy-integration-ok
 `
 	cmd, err := r.Command(t.Context(), scope, "/bin/bash", "--noprofile", "--norc", "-c", script, "proxy-check", target, proxy)
