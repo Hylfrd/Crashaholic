@@ -45,15 +45,21 @@ CREATE TABLE IF NOT EXISTS environment_leases(
  lease_until_ms INTEGER NOT NULL,
  created_ms INTEGER NOT NULL,
  released_ms INTEGER NOT NULL DEFAULT 0,
- state TEXT NOT NULL DEFAULT 'active');
+ state TEXT NOT NULL DEFAULT 'active',
+ round INTEGER NOT NULL DEFAULT 0,
+ budget_ms INTEGER NOT NULL DEFAULT 0,
+ extension_ms INTEGER NOT NULL DEFAULT 0,
+ lease_ready INTEGER NOT NULL DEFAULT 0,
+ checkpoint_ms INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS environment_leases_active ON environment_leases(state,challenge_id);
 
 CREATE TABLE IF NOT EXISTS environment_policy(
  id INTEGER PRIMARY KEY CHECK(id=1),
  max_environments INTEGER NOT NULL DEFAULT 0,
  lease_ms INTEGER NOT NULL DEFAULT 0,
+ first_round_ms INTEGER NOT NULL DEFAULT 0,
  updated_ms INTEGER NOT NULL DEFAULT 0);
-INSERT OR IGNORE INTO environment_policy(id,max_environments,lease_ms,updated_ms) VALUES(1,0,0,0);
+INSERT OR IGNORE INTO environment_policy(id,max_environments,lease_ms,first_round_ms,updated_ms) VALUES(1,0,0,0,0);
 
 CREATE TABLE IF NOT EXISTS environment_handoffs(
  lease_id TEXT PRIMARY KEY,

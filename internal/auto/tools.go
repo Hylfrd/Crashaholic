@@ -3,6 +3,7 @@ package auto
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 
 	"github.com/Autumn-27/norma/tool"
@@ -79,8 +80,27 @@ func (r *Runtime) MainTools(core *runtime.Engine, _ project.Session) []tool.Core
 	return out
 }
 
-func (r *Runtime) RoleTools(*runtime.Engine, project.Session) []tool.CoreTool {
-	return nil
+func (r *Runtime) RoleTools(core *runtime.Engine, s project.Session) []tool.CoreTool {
+	if core == nil || s.Role != "command" {
+		return nil
+	}
+	return []tool.CoreTool{runtime.NewTool(
+		"request_container_extension",
+		"第一轮容器到期前最后 3 分钟内，由本题 Command 申请一次有证据的短续期（60-180 秒）。completed 写已经完成并验证到哪一步，remaining_step 写只剩哪个具体动作，evidence 可填产物/共享路径。宿主自动批准或拒绝，不询问用户；每题最多一次，第二轮攻坚租约不能续期。没有明确收尾证据时不要调用。",
+		[]runtime.ToolField{
+			runtime.TextField("completed", "已完成的阶段与可核对证据。", false),
+			runtime.TextField("remaining_step", "剩余的具体动作；不能是泛泛的‘再探索一下’。", false),
+			runtime.IntegerField("requested_seconds", "申请续期秒数，范围 60-180。", 60, 180, false),
+			runtime.TextField("evidence", "可选：共享路径、artifact、checkpoint 或其他可核对证据引用。", true),
+		},
+		func(a runtime.ToolArgs) (any, error) {
+			seconds, err := strconv.ParseInt(strings.TrimSpace(a["requested_seconds"]), 10, 64)
+			if err != nil {
+				return nil, errors.New("requested_seconds 必须是整数")
+			}
+			return core.RequestContainerExtension(s.ID, seconds, a["completed"], a["remaining_step"], a["evidence"])
+		},
+	)}
 }
 
 func (r *Runtime) MainEdits(core *runtime.Engine, _ project.Session, _ string, userText, turnKey string) []tool.CoreTool {

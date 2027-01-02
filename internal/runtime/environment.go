@@ -300,10 +300,32 @@ func (r *Engine) markEnvironmentReady(c project.Challenge, in project.Input, lea
 	if leaseID != "" {
 		var leaseMS int64
 		_ = r.P.DB.QueryRow(`SELECT lease_ms FROM environment_policy WHERE id=1`).Scan(&leaseMS)
-		if leaseMS > 0 {
+		var leaseRound int
+		var leaseBudget, leaseExtension int64
+		leaseErr := r.P.DB.QueryRow(`SELECT round,budget_ms,extension_ms
+ FROM environment_leases WHERE id=? AND state='active'`, leaseID).Scan(&leaseRound, &leaseBudget, &leaseExtension)
+		if leaseErr == nil && leaseRound > 0 {
+			maxEnv, _, firstRoundMS, policyErr := r.environmentPolicySettings()
+			if policyErr != nil {
+				return policyErr
+			}
+			if leaseRound == 2 {
+				leaseBudget, policyErr = r.secondRoundBudgetLocked(c.Source, now, firstRoundMS, maxEnv)
+				if policyErr != nil {
+					return policyErr
+				}
+			}
+			if leaseBudget > 0 {
+				until = now + leaseBudget + leaseExtension
+				until = r.clampLeaseDeadlineLocked(until)
+			}
+			_, _ = r.P.DB.Exec(`UPDATE environment_leases
+ SET lease_until_ms=?,version=?,budget_ms=?,lease_ready=1
+ WHERE id=? AND state='active'`, until, c.Version, leaseBudget, leaseID)
+		} else if leaseMS > 0 {
 			until = now + leaseMS
+			_, _ = r.P.DB.Exec(`UPDATE environment_leases SET lease_until_ms=?,version=? WHERE id=? AND state='active'`, until, c.Version, leaseID)
 		}
-		_, _ = r.P.DB.Exec(`UPDATE environment_leases SET lease_until_ms=?,version=? WHERE id=? AND state='active'`, until, c.Version, leaseID)
 	}
 	if _, err = r.P.DB.Exec(`INSERT INTO challenge_environment
  (challenge_id,version,expected,state,reason,detail,static_summary,required_access,requested_by,priority,lease_id,lease_until_ms,updated_ms)

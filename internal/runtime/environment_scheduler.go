@@ -15,6 +15,11 @@ type envLease struct {
 	UntilMS     int64
 	CreatedMS   int64
 	State       string
+	Round       int
+	BudgetMS    int64
+	ExtensionMS int64
+	LeaseReady  int
+	Checkpoint  int64
 }
 
 // ProcessEnvironments is called by the automatic-project coordinator after
@@ -32,7 +37,8 @@ func (r *Engine) ProcessEnvironments(snapshot AutoWorkSnapshot) error {
 	for _, id := range snapshot.ActiveChallengeIDs {
 		activeSet[id] = true
 	}
-	rows, err := r.P.DB.Query(`SELECT id,challenge_id,version,lease_until_ms,created_ms,state
+	rows, err := r.P.DB.Query(`SELECT id,challenge_id,version,lease_until_ms,created_ms,state,
+ round,budget_ms,extension_ms,lease_ready,checkpoint_ms
  FROM environment_leases WHERE state IN ('active','releasing') ORDER BY created_ms,id`)
 	if err != nil {
 		return err
@@ -40,7 +46,8 @@ func (r *Engine) ProcessEnvironments(snapshot AutoWorkSnapshot) error {
 	var leases []envLease
 	for rows.Next() {
 		var l envLease
-		if err = rows.Scan(&l.ID, &l.ChallengeID, &l.Version, &l.UntilMS, &l.CreatedMS, &l.State); err != nil {
+		if err = rows.Scan(&l.ID, &l.ChallengeID, &l.Version, &l.UntilMS, &l.CreatedMS, &l.State,
+			&l.Round, &l.BudgetMS, &l.ExtensionMS, &l.LeaseReady, &l.Checkpoint); err != nil {
 			rows.Close()
 			return err
 		}
@@ -115,8 +122,21 @@ func (r *Engine) ProcessEnvironments(snapshot AutoWorkSnapshot) error {
 			reason = "赛程已关闭"
 			requeue = true
 		case l.UntilMS > 0 && l.UntilMS <= now:
-			reason = "环境租约已到期"
+			switch l.Round {
+			case 1:
+				reason = "第一轮单容器时间已到期"
+			case 2:
+				reason = "第二轮动态攻坚时间片已到期"
+			default:
+				reason = "环境租约已到期"
+			}
 			requeue = true
+		}
+		if reason == "" && canAllocate && l.Round == 1 && l.LeaseReady != 0 && l.ExtensionMS == 0 &&
+			l.UntilMS > now && l.UntilMS-now <= containerExtensionWindowMS {
+			if err = r.notifyFirstRoundCheckpoint(l, now); err != nil {
+				return err
+			}
 		}
 		if reason == "" {
 			continue

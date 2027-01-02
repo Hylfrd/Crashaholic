@@ -27,6 +27,23 @@ func (p *Project) setPaused(paused, manualStart, user, keepMain bool) error {
 		return err
 	}
 	if paused {
+		now := time.Now().UnixMilli()
+		// Notifications and internal follow-ups already waiting in the queue
+		// are stale snapshots of the world before the pause. Cancel them so a
+		// later resume does not replay a burst of old environment/report
+		// nudges. User input and uploads remain durable.
+		if _, err = tx.Exec(`UPDATE turns
+ SET status='cancelled',finished_ms=?,result='项目暂停，排队中的过期自动通知已取消。'
+ WHERE status='queued'
+   AND started_ms IS NULL
+   AND (
+     coalesce(request_key,'') GLOB 'auto:env-review:*' OR
+     coalesce(request_key,'') GLOB 'auto:env-checkpoint:*' OR
+     coalesce(request_key,'') GLOB 'system:maintain:*' OR
+     coalesce(request_key,'') GLOB 'system:resume-deferred:*'
+   )`, now); err != nil {
+			return err
+		}
 		query := "UPDATE turns SET status='queued' WHERE status='running'"
 		if keepMain {
 			query += " AND session_id<>?"

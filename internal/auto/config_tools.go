@@ -15,13 +15,13 @@ func (r *Runtime) configTools(core *runtime.Engine) []tool.CoreTool {
 	return []tool.CoreTool{
 		runtime.NewTool(
 			"auto_config_get",
-			"读取 Auto 项目的全部运行配置：当前时间、平台候选与当前绑定、时区、起止时间及可读格式、运行窗口状态、Writeup/搜索/Helper 开关、自动接题上限、容器容量和租约时长。",
+			"读取 Auto 项目的全部运行配置：当前时间、平台候选与当前绑定、时区、起止时间及可读格式、运行窗口状态、Writeup/搜索/Helper 开关、自动接题上限、容器容量、兼容租约时长和两轮动态调度的第一轮单容器时长。",
 			nil,
 			func(runtime.ToolArgs) (any, error) { return r.autoConfigSnapshot(core) },
 		),
 		runtime.NewTool(
 			"auto_configure",
-			"Main 自主修改 Auto 项目运行配置；不需要用户确认。可改平台、时区、开始/结束时间、Writeup、网络搜索、GPT/Gemini Helper、自动接题上限、容器容量/租约秒数，以及直接启动或停止项目。只改传入字段；时间支持 RFC3339 或按项目时区解释的 YYYY-MM-DD HH:MM。schedule 或平台变化后，运行状态按新时间窗重新计算。",
+			"Main 自主修改 Auto 项目运行配置；不需要用户确认。可改平台、时区、开始/结束时间、Writeup、网络搜索、GPT/Gemini Helper、自动接题上限、容器容量、兼容租约秒数和第一轮单容器分钟数，以及直接启动或停止项目。first_round_minutes>0 启用两轮动态容器；0 关闭并保留旧 lease 行为。只改传入字段；时间支持 RFC3339 或按项目时区解释的 YYYY-MM-DD HH:MM。",
 			[]runtime.ToolField{
 				runtime.TextField("server", "可选：available_platforms 中的平台接入 ID；传 none 表示清空。", true),
 				runtime.TextField("timezone", "可选：IANA 时区，例如 Asia/Shanghai。", true),
@@ -35,6 +35,7 @@ func (r *Runtime) configTools(core *runtime.Engine) []tool.CoreTool {
 				runtime.IntegerField("auto_max_challenges", fmt.Sprintf("可选：自动接题在办上限，1-%d。", MaxAutoChallenges), 1, MaxAutoChallenges, true),
 				runtime.IntegerField("container_capacity", "可选：容器并发容量；0 表示尚未配置/禁用分配。只按平台显式限制或真实配额冲突学习，不能按平台名称猜。", 0, 9_007_199_254_740_991, true),
 				runtime.IntegerField("container_lease_seconds", "可选：容器租约秒数；0 表示不按时间自动过期。", 0, 9_007_199_254_740_991, true),
+				runtime.IntegerField("first_round_minutes", "可选：两轮动态容器的第一轮单容器分钟数；0 表示关闭动态机制并沿用兼容租约。", 0, 1440, true),
 				runtime.OptionalChoiceField("run_state", "可选：keep 不额外启停，start 启动，stop 停止。", "keep", "start", "stop"),
 			},
 			func(a runtime.ToolArgs) (any, error) { return r.autoConfigure(core, a) },
@@ -47,7 +48,7 @@ func (r *Runtime) autoConfigSnapshot(core *runtime.Engine) (map[string]any, erro
 	if err != nil {
 		return nil, err
 	}
-	maxEnv, leaseMS, err := core.EnvironmentPolicy()
+	maxEnv, leaseMS, firstRoundMS, err := core.EnvironmentPolicySettings()
 	if err != nil {
 		return nil, err
 	}
@@ -90,8 +91,12 @@ func (r *Runtime) autoConfigSnapshot(core *runtime.Engine) (map[string]any, erro
 		"auto_max_challenges": policy.MaxActiveChallenges,
 		"container_capacity":  maxEnv, "container_lease_ms": leaseMS,
 		"container_lease_seconds":        leaseMS / 1000,
+		"first_round_ms":                 firstRoundMS,
+		"first_round_seconds":            firstRoundMS / 1000,
+		"first_round_minutes":            firstRoundMS / 60000,
 		"container_capacity_configured":  maxEnv > 0,
 		"container_lease_expiry_enabled": leaseMS > 0,
+		"first_round_enabled":            firstRoundMS > 0,
 	}, nil
 }
 
@@ -165,7 +170,7 @@ func (r *Runtime) autoConfigure(core *runtime.Engine, a runtime.ToolArgs) (any, 
 			return nil, fmt.Errorf("auto_max_challenges 必须在 1-%d", MaxAutoChallenges)
 		}
 	}
-	maxEnv, leaseMS, err := core.EnvironmentPolicy()
+	maxEnv, leaseMS, firstRoundMS, err := core.EnvironmentPolicySettings()
 	if err != nil {
 		return nil, err
 	}
@@ -183,6 +188,13 @@ func (r *Runtime) autoConfigure(core *runtime.Engine, a runtime.ToolArgs) (any, 
 			return nil, errors.New("container_lease_seconds 必须是非负整数")
 		}
 		leaseMS, envChanged = value*1000, true
+	}
+	if text := strings.TrimSpace(a["first_round_minutes"]); text != "" {
+		value, parseErr := strconv.ParseInt(text, 10, 64)
+		if parseErr != nil || value < 0 || value > 1440 {
+			return nil, errors.New("first_round_minutes 必须在 0-1440 之间")
+		}
+		firstRoundMS, envChanged = value*60_000, true
 	}
 	runState := strings.TrimSpace(a["run_state"])
 	if runState == "" {
@@ -206,7 +218,7 @@ func (r *Runtime) autoConfigure(core *runtime.Engine, a runtime.ToolArgs) (any, 
 		}
 	}
 	if envChanged {
-		if err := core.ConfigureEnvironmentPolicy(maxEnv, leaseMS); err != nil {
+		if err := core.ConfigureEnvironmentPolicySettings(maxEnv, leaseMS, firstRoundMS); err != nil {
 			return nil, err
 		}
 	}

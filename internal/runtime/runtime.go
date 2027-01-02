@@ -243,6 +243,18 @@ func openRuntime(parent context.Context, p *project.Project, c settings.Config, 
 	if _, e := p.DB.Exec(collabSchema); e != nil {
 		return nil, e
 	}
+	if err := dbschema.EnsureColumns(p.DB, "environment_policy",
+		dbschema.Column{Name: "first_round_ms", Definition: "INTEGER NOT NULL DEFAULT 0"}); err != nil {
+		return nil, err
+	}
+	if err := dbschema.EnsureColumns(p.DB, "environment_leases",
+		dbschema.Column{Name: "round", Definition: "INTEGER NOT NULL DEFAULT 0"},
+		dbschema.Column{Name: "budget_ms", Definition: "INTEGER NOT NULL DEFAULT 0"},
+		dbschema.Column{Name: "extension_ms", Definition: "INTEGER NOT NULL DEFAULT 0"},
+		dbschema.Column{Name: "lease_ready", Definition: "INTEGER NOT NULL DEFAULT 0"},
+		dbschema.Column{Name: "checkpoint_ms", Definition: "INTEGER NOT NULL DEFAULT 0"}); err != nil {
+		return nil, err
+	}
 	if err := dbschema.EnsureColumns(p.DB, "turns", dbschema.Column{Name: "priority", Definition: "INTEGER NOT NULL DEFAULT 0"}); err != nil {
 		return nil, err
 	}

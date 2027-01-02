@@ -16,15 +16,17 @@ import (
 )
 
 type projectPanel struct {
-	before, next runtime.Options
-	beforeAuto   int
-	autoMax      int
-	mode         string
-	zone         *time.Location
-	servers      []string
-	row          int
-	first        int
-	editing      bool
+	before, next            runtime.Options
+	beforeAuto              int
+	autoMax                 int
+	beforeFirstRoundSeconds int64
+	firstRoundSeconds       int64
+	mode                    string
+	zone                    *time.Location
+	servers                 []string
+	row                     int
+	first                   int
+	editing                 bool
 }
 
 const (
@@ -35,6 +37,7 @@ const (
 	projectWebSearch
 	projectServer
 	projectAutoLimit
+	projectFirstRound
 )
 
 func (a *app) openProjectPanel() {
@@ -52,6 +55,12 @@ func (a *app) openProjectPanel() {
 			return
 		}
 		p.beforeAuto, p.autoMax = policy.MaxActiveChallenges, policy.MaxActiveChallenges
+		var environment runtime.EnvironmentPolicySnapshot
+		if err := a.backend.call(service.Request{Action: "environment-policy"}, &environment); err != nil {
+			a.note = err.Error()
+			return
+		}
+		p.beforeFirstRoundSeconds, p.firstRoundSeconds = environment.FirstRoundSeconds, environment.FirstRoundSeconds
 	}
 	if a.board.Mode == "manual" {
 		p.first, p.row = projectWriteups, projectWriteups
@@ -129,7 +138,11 @@ func (p *projectPanel) fields() []string {
 	}
 	fields := []string{o.Zone, p.clock(o.Start), p.clock(o.End), onOff(o.Writeups), onOff(o.WebSearch), o.Server}
 	if p.mode == "auto" {
-		fields = append(fields, strconv.Itoa(p.autoMax))
+		minutes := int64(0)
+		if p.firstRoundSeconds > 0 {
+			minutes = (p.firstRoundSeconds + 59) / 60
+		}
+		fields = append(fields, strconv.Itoa(p.autoMax), strconv.FormatInt(minutes, 10))
 	}
 	return fields
 }
@@ -137,20 +150,28 @@ func (p *projectPanel) fields() []string {
 func projectFieldNames(mode string) []string {
 	names := []string{"比赛时区", "开始时间", "结束时间", "生成 Writeup", "网络搜索", "比赛接入"}
 	if mode == "auto" {
-		names = append(names, "自动接题上限")
+		names = append(names, "自动接题上限", "第一轮单容器时长")
 	}
 	return names
 }
 
 func (p *projectPanel) fieldCount() int {
 	if p.mode == "auto" {
-		return projectAutoLimit + 1
+		return projectFirstRound + 1
 	}
 	return projectServer + 1
 }
 
 func (p *projectPanel) apply(value string) error {
 	v := strings.TrimSpace(value)
+	if p.row == projectFirstRound {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || n < 0 || n > 1440 {
+			return fmt.Errorf("请输入 0 到 1440 之间的分钟数，0 表示关闭")
+		}
+		p.firstRoundSeconds = n * 60
+		return nil
+	}
 	if p.row == projectAutoLimit {
 		n, err := strconv.Atoi(v)
 		if err != nil || n < 1 || n > autop.MaxAutoChallenges {
@@ -201,7 +222,8 @@ func (a *app) saveProjectPanel() {
 	}
 	runtimeChanged := p.next != p.before
 	autoChanged := p.mode == "auto" && p.autoMax != p.beforeAuto
-	if !runtimeChanged && !autoChanged {
+	firstRoundChanged := p.mode == "auto" && p.firstRoundSeconds != p.beforeFirstRoundSeconds
+	if !runtimeChanged && !autoChanged && !firstRoundChanged {
 		a.note = projectSavedNote
 		return
 	}
@@ -211,8 +233,13 @@ func (a *app) saveProjectPanel() {
 			return
 		}
 	}
-	if autoChanged {
-		if err := a.backend.call(service.Request{Action: "auto-configure", AutoMaxChallenges: p.autoMax}, nil); err != nil {
+	if autoChanged || firstRoundChanged {
+		request := service.Request{Action: "auto-configure", AutoMaxChallenges: p.autoMax}
+		if firstRoundChanged {
+			seconds := p.firstRoundSeconds
+			request.FirstRoundSeconds = &seconds
+		}
+		if err := a.backend.call(request, nil); err != nil {
 			a.note = err.Error()
 			return
 		}
@@ -226,7 +253,12 @@ func (a *app) saveProjectPanel() {
 	// options as the baseline for the next edit in this same panel.
 	p.before, p.next = a.board.Options, a.board.Options
 	p.beforeAuto = p.autoMax
+	p.beforeFirstRoundSeconds = p.firstRoundSeconds
 	p.zone, _ = time.LoadLocation(p.next.Zone)
+}
+
+func projectEditableRow(row int) bool {
+	return row < projectWriteups || row == projectAutoLimit || row == projectFirstRound
 }
 
 func (a *app) editProjectField() {
@@ -241,7 +273,7 @@ func (a *app) projectKey(e *tcell.EventKey) {
 	p := a.panelOptions
 	k := e.Key()
 	if a.pasted {
-		if (p.row < projectWriteups || p.row == projectAutoLimit) && k == tcell.KeyRune {
+		if projectEditableRow(p.row) && k == tcell.KeyRune {
 			if !p.editing {
 				a.editProjectField()
 			}
@@ -277,7 +309,7 @@ func (a *app) projectKey(e *tcell.EventKey) {
 	case tcell.KeyEnter:
 		a.saveProjectPanel()
 	case tcell.KeyF2, tcell.KeyRune:
-		if p.row < projectWriteups || p.row == projectAutoLimit {
+		if projectEditableRow(p.row) {
 			a.editProjectField()
 			if k == tcell.KeyRune {
 				a.draft.edit(e, false)
@@ -402,7 +434,7 @@ func (a *app) drawProjectPanel() {
 		}
 	}
 	prefix, confirm, cancel := "↑↓ 选择    ←→ 切换    ", "Enter 保存", "Esc 退出"
-	if p.row < projectWriteups || p.row == projectAutoLimit {
+	if projectEditableRow(p.row) {
 		prefix = "↑↓ 选择    F2 编辑    "
 		if p.editing {
 			prefix = "Tab 下一项    "

@@ -151,8 +151,8 @@ func TestProjectSettingsPartialSchedule(t *testing.T) {
 
 func TestProjectSettingsAutomaticLimitOnlyForAutomaticProjects(t *testing.T) {
 	autoPanel := &projectPanel{mode: "auto", autoMax: 5, row: projectAutoLimit}
-	if got := len(autoPanel.fields()); got != 7 {
-		t.Fatalf("automatic project fields = %d, want 7", got)
+	if got := len(autoPanel.fields()); got != 8 {
+		t.Fatalf("automatic project fields = %d, want 8", got)
 	}
 	if err := autoPanel.apply("999"); err != nil || autoPanel.autoMax != 999 {
 		t.Fatalf("apply automatic limit: max=%d err=%v", autoPanel.autoMax, err)
@@ -162,6 +162,21 @@ func TestProjectSettingsAutomaticLimitOnlyForAutomaticProjects(t *testing.T) {
 	}
 	if err := autoPanel.apply("1000"); err == nil {
 		t.Fatal("oversized automatic limit was accepted")
+	}
+	autoPanel.row = projectFirstRound
+	if got := projectFieldNames("auto")[projectFirstRound]; got != "第一轮单容器时长" {
+		t.Fatalf("first-round label=%q", got)
+	}
+	if err := autoPanel.apply("15"); err != nil || autoPanel.firstRoundSeconds != 900 {
+		t.Fatalf("apply first-round minutes: seconds=%d err=%v", autoPanel.firstRoundSeconds, err)
+	}
+	if err := autoPanel.apply("0"); err != nil || autoPanel.firstRoundSeconds != 0 {
+		t.Fatalf("disable first-round minutes: seconds=%d err=%v", autoPanel.firstRoundSeconds, err)
+	}
+	for _, invalid := range []string{"-1", "1441", "x"} {
+		if err := autoPanel.apply(invalid); err == nil {
+			t.Fatalf("invalid first-round minutes accepted: %q", invalid)
+		}
 	}
 	manualPanel := &projectPanel{mode: "manual", autoMax: 0}
 	if got := len(manualPanel.fields()); got != 6 {
@@ -199,7 +214,7 @@ func TestAutomaticProjectSettingsShowTimeFormat(t *testing.T) {
 		return text.String()
 	}
 	plain := render()
-	for _, want := range []string{"比赛时区", "开始时间", "结束时间", "YYYY-MM-DD HH:MM", "自动接题上限"} {
+	for _, want := range []string{"比赛时区", "开始时间", "结束时间", "YYYY-MM-DD HH:MM", "自动接题上限", "第一轮单容器时长"} {
 		if !strings.Contains(plain, want) {
 			t.Fatalf("automatic settings missing %q:\n%s", want, plain)
 		}

@@ -28,8 +28,9 @@ type Request struct {
 	Uploads                        []project.Upload
 	Before, Next                   rt.Options
 	TurnID, StartedMS              int64
-	AutoMaxChallenges              int  `json:"auto_max_challenges,omitempty"`
-	OmitAutoStatus                 bool `json:"omit_auto_status,omitempty"`
+	AutoMaxChallenges              int    `json:"auto_max_challenges,omitempty"`
+	FirstRoundSeconds              *int64 `json:"first_round_seconds,omitempty"`
+	OmitAutoStatus                 bool   `json:"omit_auto_status,omitempty"`
 }
 type ProjectState struct {
 	project.Info
@@ -61,6 +62,12 @@ type host struct {
 	root     string
 	mu       sync.RWMutex
 	projects map[string]*resident
+}
+
+type environmentPolicyRuntime interface {
+	EnvironmentPolicySnapshot() (rt.EnvironmentPolicySnapshot, error)
+	EnvironmentPolicySettings() (int64, int64, int64, error)
+	ConfigureEnvironmentPolicySettings(int64, int64, int64) error
 }
 
 func newHost(ctx context.Context, root string) (*host, error) {
@@ -339,14 +346,42 @@ func (h *host) handle(q Request) (any, error) {
 			return nil, errors.New("仅自动项目提供自动接题设置")
 		}
 		return runtime.AutoPolicy()
+	case "environment-policy":
+		environmentRuntime, ok := p.app.(environmentPolicyRuntime)
+		if !ok {
+			return nil, errors.New("当前项目不支持容器时间策略")
+		}
+		return environmentRuntime.EnvironmentPolicySnapshot()
 	case "auto-configure":
 		runtime, ok := p.app.(automaticRuntime)
 		if !ok {
 			return nil, errors.New("仅自动项目提供自动接题设置")
 		}
 		return true, func() error {
-			_, err := runtime.SetAutoMaxActive(q.AutoMaxChallenges)
-			return err
+			if q.FirstRoundSeconds != nil && *q.FirstRoundSeconds < 0 {
+				return errors.New("第一轮单容器时长不能为负数")
+			}
+			if q.AutoMaxChallenges != 0 {
+				if _, err := runtime.SetAutoMaxActive(q.AutoMaxChallenges); err != nil {
+					return err
+				}
+			} else if q.FirstRoundSeconds == nil {
+				return errors.New("自动接题上限必须提供")
+			}
+			if q.FirstRoundSeconds != nil {
+				environmentRuntime, ok := p.app.(environmentPolicyRuntime)
+				if !ok {
+					return errors.New("当前项目不支持容器时间策略")
+				}
+				maxEnv, leaseMS, _, err := environmentRuntime.EnvironmentPolicySettings()
+				if err != nil {
+					return err
+				}
+				if err = environmentRuntime.ConfigureEnvironmentPolicySettings(maxEnv, leaseMS, *q.FirstRoundSeconds*1000); err != nil {
+					return err
+				}
+			}
+			return nil
 		}()
 	case "configure":
 		return true, r.SaveOptions(q.Before, q.Next)

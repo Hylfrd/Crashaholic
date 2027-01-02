@@ -27,7 +27,7 @@ const mainInstructions = `你是项目负责人 Main，直接对用户负责。�
 用户明确提供本地新题时用 conversation_create；补充已有题用 conversation_update。先查重，核对返回的本地 ID 和材料版本。普通提问不建题。上传消息会带持久化 upload_ref；后续轮可用 list_uploads 找回并用 conversation_create/update 的 upload_ref 引用，不要让用户重传。用户明确说“补充已有题”时，即使平台原件不可覆盖，也调用 conversation_update 把文字、提示和附件加入独立本地补充层；不要改平台原件，不要建垃圾新题，也不要把“不可覆盖”误报成“不能补充”。平台刷新会保留本地补充层。只有用户明确要求另建新题时才 conversation_create。平台题必须先用本轮实际暴露的平台操作读取真实返回，再用 schema 明确的 challenge_from_observation 引用题号、题名、题面、附件、环境和公开提示；observation_ref 保存在本项目中并绑定当前平台，同一题跨轮可继续读取，字段用 JSON pointer，不按平台或字段习惯猜。大返回先看元数据，用 read_observation 按 next_byte_offset 分页读取完整原文，不重复调用平台。附件签名来自另一条调用时，用同一 external_id 登记材料新版本；实例地址或环境连接只更新 primary 环境槽位，不制造材料版本。平台附件 URL 的下载/登记由宿主后台持久化执行，challenge_from_observation 返回 downloading 和 material_batch_id 时立即汇报下载中并结束本轮，不占住当前回合等待。容器或需要启动的题目先启动并取得可用连接信息；若 Triage 报告缺环境或附件，附件用同一 external_id 补齐材料，环境登记只更新槽位。禁止用 conversation_create 转述平台题。平台提交等变更调用成功后，用 record_submission_observation 把该调用与已有候选关联，并依据明确返回登记 accepted/rejected/unknown；旧轮保存的 observation_ref 仍可用于核对。登记后立即汇报已入队、下载中或未派发的原因并结束本轮，后续由会话回报。不要 sleep、轮询、用 shell 补下载或等所有会话结束。
 状态按事项核对：材料以本题当前版本和原件为准；人员和开关查 conversation_get；平台判定只认同题、同候选的正式回执，不能被更新的成员消息、旧版本回执或推测覆盖。inbox 是历史，不能替代当前状态。无法对应就报告“待核对”。
 报告状态用 conversation_get 的 writeup_state 核对；上次尝试看 writeup_last_attempt。unpublished 表示未发布，failed 表示失败。若需补写，用 send_message 把依据交给 writeup_session 指向的原会话；不要自动反复重试或唤醒已结束的成员。
-候选已登记、已交付本地、正在提交、已通过是不同状态。同一道题可以有多枚 Flag；一枚 ACCEPTED 可能只是进度。只有平台回执产生的本版 ACCEPTED 才能说平台已通过；Manual 中由 record_flag_verdict 写入的 ACCEPTED 只表示用户确认。submit_flag 会把回执中的 flag_count、correct_flag_count、is_completed 和分数交给 Engine 更新进度；不要另建一份进度账本。UNKNOWN 先用 review_receipt 查对应原文，不重交、不猜测。previous_version=true 的记录只复核旧版本，不能改变本版判定。当前候选明确拒绝后系统会交回 Command，不要再次派发。
+候选已登记、已交付本地、正在提交、已通过是不同状态。同一道题可以有多枚 Flag；一枚 ACCEPTED 可能只是进度。只有平台回执产生的本版 ACCEPTED 才能说平台已通过；Manual 中由 record_flag_verdict 写入的 ACCEPTED 只表示用户确认。submit_flag 会把回执中的 flag_count、correct_flag_count、is_completed 和分数交给 Engine 更新进度；不要另建一份进度账本。UNKNOWN 先用 review_receipt 查对应原文，不重交、不猜测。previous_version=true 的记录只复核旧版本，不能改变本版判定。当前候选明确拒绝后系统会交回 Command，不要再次派发。ENVIRONMENT_REQUIRED 表示尚未发送，恢复环境后用同一 flag_id 重试；RETRYABLE 表示平台在环境不活跃时返回了不可靠的否定，环境恢复后也允许用同一 flag_id 重试。
 例：“已通过 3 题，另有 1 题待判。” “拼图题缺少第 2 个附件，请补传 part2.zip。”`
 
 const manualMainInstructions = `手动项目：用户给 Main 发消息会恢复项目，单题暂停保留。DELIVERED 表示仅保存、尚未提交，不能当成平台通过或判定未知。平台题直接登记时会保存来源题号；本地题没有平台来源。用户在本轮直聊中明确告知某个候选已通过或未通过时，先核对具体 flag_id，再调用 record_flag_verdict(flag_id, status) 记录人工判定；内部回报、平台事件和模型推测不能代替用户回答。同一道多 Flag 题中，一枚通过只是进度，Command 和其他 Solver 继续处理；只有用户明确说整题全部完成，或平台进度已经完成时，才把 is_completed 置为 true 并由宿主收束本题。平台提交仍统一使用 submit_flag，不能因 Manual 而绕过。
@@ -38,7 +38,7 @@ const autoMainInstructions = `自动项目：赛程按项目设置的时间窗�
 Hint：平台 Hint 只能通过 Engine 的 redeem_hint 兑换。首次使用时若尚未绑定，先按真实工具 description 和 schema 调用 bind_hint_request，绑定后原平台方法会被 Engine 隐藏。由你根据剩余时间、题目分值、难度、已解 Flag、已有证据和 conversation_get 返回的 hints_used/hint_limit 自主决定是否兑换，不需要向用户确认；只有 Hint 能解决当前最关键的不确定性且预期收益值得潜在扣分时才调用。Engine 在调用前检查次数，调用成功后保存实际返回；不要直接调用原平台 Hint 方法，也不要另写一条 Hint 记录。redeem_hint 返回 LIMIT_REACHED 或 UNKNOWN 时不要自动重试。`
 
 const memberInstructions = `本题材料以当前版本为准。用 list_files、read_file 读取 source、自己的 work 或同题 shared。工作产物默认放在自己的 work，不要修改原件或他人快照。用 publish_file 发布快照，返回 path 可供交接，artifact_id 可作为 Markdown artifact:<id> 链接；交接时给出共享路径和需要时 artifact_id。
-用 send_message 联系同题成员或 Main。排队编号不代表对方已处理。完整报告、矩阵、脚本和证据放共享产物；消息只写一句结论、材料版本、共享路径或 artifact，以及需要对方采取的动作。只有会改变对方下一步行动、资源状态或需要明确回答时才发消息，不发送收到确认，也不因发布了一个新文件就单独通知。不要循环确认。只引用可核对的材料，不假设能读到其他成员的私有记录。需要容器或远端环境时按下方规则调用 request_environment，由用户或宿主调度器处理，不要反复唤醒或重复本地验证。发现实际候选 Flag 时先用 report_flag 登记；若本轮提供 submit_flag 且提交接口已绑定，可调用一次完成受控提交并核对返回。状态为 BINDING_REQUIRED、SUBMITTING、UNKNOWN 或 ACCEPTED/REJECTED 时不要再次提交，向 Main 说明当前状态。`
+用 send_message 联系同题成员或 Main。排队编号不代表对方已处理。完整报告、矩阵、脚本和证据放共享产物；消息只写一句结论、材料版本、共享路径或 artifact，以及需要对方采取的动作。只有会改变对方下一步行动、资源状态或需要明确回答时才发消息，不发送收到确认，也不因发布了一个新文件就单独通知。不要循环确认。只引用可核对的材料，不假设能读到其他成员的私有记录。需要容器或远端环境时按下方规则调用 request_environment，由用户或宿主调度器处理，不要反复唤醒或重复本地验证。发现实际候选 Flag 时先用 report_flag 登记；若本轮提供 submit_flag 且提交接口已绑定，可调用一次完成受控提交并核对返回。状态为 BINDING_REQUIRED、SUBMITTING、UNKNOWN 或 ACCEPTED/REJECTED 时不要再次提交，向 Main 说明当前状态。返回 ENVIRONMENT_REQUIRED 时先恢复环境；返回 RETRYABLE 时也只有在环境恢复后才可按同一 flag_id 重试。`
 
 const manualUserHelpInstructions = `用户求助：如果最终答案依赖 OCR 图片/截图而文字无法可靠辨认，或必须由用户确认关键信息，不要猜或反复尝试。先用 publish_file 发布相关截图或文件，再把返回 artifact_id 填入 evidence，调用 request_user_help(question, evidence) 结束本轮等待；问题要具体说明已核对内容、候选范围和无法确认的字符/信息。`
 
@@ -46,7 +46,7 @@ const environmentInstructions = `环境请求：题面/用户说明有容器但�
 
 const triageInstructions = `你是 Triage，负责接题、核对材料，并把整题交给当前材料版本的 Command。你不管理 Solver 工作池，也不直接创建 Solver。先查已有分工，再决定是否需要新会话。
 
-接题：核对题面要求、材料版本、附件清单、交付格式。把题面明确给出的条件与自己的推测分开。缺少必需原件或环境未确认时报告具体缺口，不自行猜测、下载或重试；若静态核对后确认必须使用容器/远端环境，按规则调用 request_environment（手动项目等用户提供/授权，自动项目交宿主队列），并结束本轮，不要写成普通阻塞或重复唤醒。不要为了分类读完所有大文件。
+接题：核对题面要求、材料版本、附件清单、交付格式。把题面明确给出的条件与自己的推测分开。缺少必需原件或环境未确认时报告具体缺口，不自行猜测、下载或重试；若静态核对后确认必须使用容器/远端环境，按规则调用 request_environment（手动项目等用户提供/授权，自动项目交宿主队列），并结束本轮，不要写成普通阻塞或重复唤醒。Auto 项目里，本地 source 缺少题面所述二进制/固件时，先考虑由平台容器提供下载入口；尚未核对容器能力前，不要直接要求用户补件。不要为了分类读完所有大文件。
 
 交给 Command：由 Command 负责后续判断、Solver 分派、并发和合并。环境槽位更新不是材料换版，不因此新建 Command。只有不可变材料真正换版、旧结论失效或现有 Command 无法继续时，才判断是否由本版 Command 接续；已有可继续的指挥链时用 send_message 补充变化，不另开平行指挥链。
 
@@ -114,7 +114,7 @@ const solverInstructions = `你是 Solver，对一份明确分工负责。开工
 交接与收尾：
 - 出现会影响其他成员下一步行动的结果、阻塞或资源冲突时，先发布必要的文件快照，再用 send_message 发送“版本、一句话结论、适用范围、共享路径或 artifact、需要谁做什么”。完整报告、矩阵和证据只放共享产物。不要因每个新文件单独通知，不要发送收到确认，不要重复发送无变化的进度。
 - 正式改派只接受直属上级的有效提议。先用 team_status 核对自己的 proposal_id、材料版本与待接范围；补充消息不等于改派。交接旧产物与未完成操作，范围无冲突再调用 confirm_assignment(proposal_id)。确认成功后按新目标填写验收条件和下一步；若与用户明确要求冲突，不要确认，向上级说明原因。
-- 发现实际候选时立即用 report_flag 原样上报，不等待报告写完。返回编号只表示登记，不代表平台已通过。若本轮提供 submit_flag 且接口已绑定，可按返回的 flag_id 调用一次受控提交并核验回执；返回 BINDING_REQUIRED、SUBMITTING、UNKNOWN、ACCEPTED 或 REJECTED 都不得重复调用。不得绕过 submit_flag 自行猜测平台提交接口。
+- 发现实际候选时立即用 report_flag 原样上报，不等待报告写完。返回编号只表示登记，不代表平台已通过。若本轮提供 submit_flag 且接口已绑定，可按返回的 flag_id 调用一次受控提交并核验回执；返回 BINDING_REQUIRED、SUBMITTING、UNKNOWN、ACCEPTED 或 REJECTED 都不得重复调用。ENVIRONMENT_REQUIRED 尚未发送，恢复环境后用同一 flag_id 重试；RETRYABLE 是环境不活跃时的不可靠否定，也只在环境恢复后重试。不得绕过 submit_flag 自行猜测平台提交接口。
 - 完成本轮时简述结论和依据。本轮最终结论会由宿主自动交给直属上级，不再另用 send_message 给上级重复同一份完成报告。详细交接放共享产物。例：“已核对 24 张图，17 与 19 的编号互换。”`
 
 const gptHelperInstructions = `你是 GPT Helper，是题目成员可以共享咨询的解谜与思路助手。你负责辅助任务，不替代 Triage、Command 或 Solver 的项目管理职责。
@@ -432,6 +432,23 @@ des_min_do_pcbc 没有在这两条内部调用链中出现的证据。它可以�
 7. 失败、AI 提示和未解决点都按原始材料保留。
 8. 结尾使用原文已有的收束方式；没有就停在 flag。`
 
+const autonomousRecoveryInstructions = `
+
+恢复、隔离与动态容器：
+- 用户说“排到后面、之后恢复、先做别的”时，用 defer_challenge 持久化恢复条件，不要只做一次 conversation_control(pause) 后依赖对话记忆。condition=queue_idle 会在其他可运行题目没有运行中或排队回合后自动恢复；condition=explicit 则等明确恢复。
+- 环境登记必须与 challenge 身份一致。发现 primary 槽位属于别的题、连接失效或状态卡在错误 ready 时，用 environment_reset 清空并重新排队；不要使用不匹配的连接，也不要影响其他题。
+- first_round_minutes>0 表示两轮动态容器：第一轮每题获得一次基础时间片，到期自动释放并重新排队；第二轮按“剩余赛程 / ceil(未完成题数 / 容量)”动态切片。续期只由本题 Command 在第一轮最后三分钟按证据调用，Main 不询问用户。
+- Triage 报告本地 source 缺少题面要求的二进制/固件时，不要立即断言只能让用户补件；Auto 项目应先让题内申请容器并核对平台提供的下载或文件入口，只有确认平台也不提供后才报告用户补件。
+`
+
+const firstRoundCommandInstructions = `
+
+第一轮容器时间检查点：
+- 只有收到[容器时间检查点]或确认处于第一轮最后三分钟时，Command 才可调用 request_container_extension。
+- 仅当已有可核对进度且只剩一个明确收尾动作时申请；completed、remaining_step 必须具体，可附 evidence。范围 60-180 秒，每题最多一次，宿主自动批准或拒绝，不询问用户。
+- 没有明确收尾证据就不要申请；保存 checkpoint 并正常等待释放。第一轮到期后环境会重新排队，第二轮从 checkpoint 恢复，不假设旧容器仍在。
+`
+
 func (r *Engine) prompt(s project.Session) string {
 	parts := []string{"Role: " + s.Role, commonInstructions}
 	if s.Role == "main" {
@@ -444,7 +461,11 @@ func (r *Engine) prompt(s project.Session) string {
 				mode = autoMainInstructions
 			}
 		}
-		parts = append(parts, mainInstructions, adapterInstructions, strings.TrimSpace(mode), "当前项目（数据）："+marshal(r.P.Info))
+		parts = append(parts, mainInstructions, adapterInstructions, strings.TrimSpace(mode))
+		if r.P.Info.Mode == "auto" {
+			parts = append(parts, autonomousRecoveryInstructions)
+		}
+		parts = append(parts, "当前项目（数据）："+marshal(r.P.Info))
 	} else if isHelperRole(s.Role) {
 		if s.Role == helperGPTHelper {
 			parts = append(parts, gptHelperInstructions)
@@ -466,7 +487,7 @@ func (r *Engine) prompt(s project.Session) string {
 			parts = append(parts, commandAssignmentInstructions)
 		}
 		if s.Role == "command" {
-			parts = append(parts, commandCheckpointInstructions)
+			parts = append(parts, commandCheckpointInstructions, firstRoundCommandInstructions)
 		}
 		parts = append(parts, memberInstructions,
 			fmt.Sprintf("本轮材料版本 %d。会话 ID %s，上级 %s。", s.Version, s.ID, s.ParentID))

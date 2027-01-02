@@ -90,6 +90,9 @@ func TestCoordinatorRequestsMainContainerDecision(t *testing.T) {
 		}
 		return "ok", nil
 	})
+	if err := r.ConfigureEnvironmentPolicySettings(3, 0, 0); err != nil {
+		t.Fatal(err)
+	}
 	now := time.Now().UnixMilli()
 	for _, item := range []struct {
 		id, name string

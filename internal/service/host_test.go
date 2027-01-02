@@ -77,7 +77,8 @@ func TestAutomaticPolicyActionsOnlyAffectAutomaticProjects(t *testing.T) {
 	if policy.MaxActiveChallenges != 5 {
 		t.Fatalf("default automatic policy = %+v", policy)
 	}
-	if _, err := h.handle(Request{Project: autoProject.Info.ID, Action: "auto-configure", AutoMaxChallenges: 3}); err != nil {
+	firstRoundSeconds := int64(15 * 60)
+	if _, err := h.handle(Request{Project: autoProject.Info.ID, Action: "auto-configure", AutoMaxChallenges: 3, FirstRoundSeconds: &firstRoundSeconds}); err != nil {
 		t.Fatal(err)
 	}
 	if err := h.handleValue(Request{Project: autoProject.Info.ID, Action: "auto-policy"}, &policy); err != nil {
@@ -85,6 +86,40 @@ func TestAutomaticPolicyActionsOnlyAffectAutomaticProjects(t *testing.T) {
 	}
 	if policy.MaxActiveChallenges != 3 {
 		t.Fatalf("updated automatic policy = %+v", policy)
+	}
+	var environment rt.EnvironmentPolicySnapshot
+	if err := h.handleValue(Request{Project: autoProject.Info.ID, Action: "environment-policy"}, &environment); err != nil {
+		t.Fatal(err)
+	}
+	if environment.FirstRoundSeconds != firstRoundSeconds {
+		t.Fatalf("first-round seconds=%d want %d", environment.FirstRoundSeconds, firstRoundSeconds)
+	}
+	// A legacy auto-configure request without the optional container setting
+	// must preserve the two-round policy.
+	if _, err := h.handle(Request{Project: autoProject.Info.ID, Action: "auto-configure", AutoMaxChallenges: 4}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.handleValue(Request{Project: autoProject.Info.ID, Action: "environment-policy"}, &environment); err != nil {
+		t.Fatal(err)
+	}
+	if environment.FirstRoundSeconds != firstRoundSeconds {
+		t.Fatalf("legacy auto-configure reset first-round seconds to %d", environment.FirstRoundSeconds)
+	}
+	onlyFirstRound := int64(10 * 60)
+	if _, err := h.handle(Request{Project: autoProject.Info.ID, Action: "auto-configure", FirstRoundSeconds: &onlyFirstRound}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.handleValue(Request{Project: autoProject.Info.ID, Action: "auto-policy"}, &policy); err != nil {
+		t.Fatal(err)
+	}
+	if policy.MaxActiveChallenges != 4 {
+		t.Fatalf("first-round-only update changed auto max to %d", policy.MaxActiveChallenges)
+	}
+	if err := h.handleValue(Request{Project: autoProject.Info.ID, Action: "environment-policy"}, &environment); err != nil {
+		t.Fatal(err)
+	}
+	if environment.FirstRoundSeconds != onlyFirstRound {
+		t.Fatalf("first-round-only update stored %d seconds", environment.FirstRoundSeconds)
 	}
 	if _, err := h.handle(Request{Project: manualProject.Info.ID, Action: "auto-policy"}); err == nil {
 		t.Fatal("manual project exposed automatic policy")

@@ -94,6 +94,7 @@ func TestAutoMainConfiguresProjectWithoutResettingOtherFields(t *testing.T) {
 	if isErr ||
 		!strings.Contains(output, `"container_capacity":0`) ||
 		!strings.Contains(output, `"container_lease_ms":0`) ||
+		!strings.Contains(output, `"first_round_minutes":0`) ||
 		!strings.Contains(output, `"auto_max_challenges":5`) ||
 		!strings.Contains(output, `"available_platforms":["fixture"]`) {
 		t.Fatalf("initial configuration = err:%t %s", isErr, output)
@@ -111,6 +112,7 @@ func TestAutoMainConfiguresProjectWithoutResettingOtherFields(t *testing.T) {
 		"auto_max_challenges":999,
 		"container_capacity":3,
 		"container_lease_seconds":90,
+		"first_round_minutes":15,
 		"run_state":"keep"
 	}`)
 	if isErr {
@@ -132,12 +134,12 @@ func TestAutoMainConfiguresProjectWithoutResettingOtherFields(t *testing.T) {
 	if !o.Writeups || !o.WebSearch || o.GPTHelper || o.GeminiHelper {
 		t.Fatalf("project switches = %+v", o)
 	}
-	maxEnv, leaseMS, err := r.EnvironmentPolicy()
+	maxEnv, leaseMS, firstRoundMS, err := r.EnvironmentPolicySettings()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if maxEnv != 3 || leaseMS != 90_000 {
-		t.Fatalf("environment policy = capacity %d, lease %d", maxEnv, leaseMS)
+	if maxEnv != 3 || leaseMS != 90_000 || firstRoundMS != 900_000 {
+		t.Fatalf("environment policy = capacity %d, lease %d, first round %d", maxEnv, leaseMS, firstRoundMS)
 	}
 	policy, err := readPolicy(r.P.DB)
 	if err != nil {
@@ -160,12 +162,12 @@ func TestAutoMainConfiguresProjectWithoutResettingOtherFields(t *testing.T) {
 		!o.Writeups || !o.WebSearch || o.GPTHelper || o.GeminiHelper {
 		t.Fatalf("partial configuration reset another field: %+v", o)
 	}
-	maxEnv, leaseMS, err = r.EnvironmentPolicy()
+	maxEnv, leaseMS, firstRoundMS, err = r.EnvironmentPolicySettings()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if maxEnv != 3 || leaseMS != 90_000 {
-		t.Fatalf("partial configuration reset environment policy: %d/%d", maxEnv, leaseMS)
+	if maxEnv != 3 || leaseMS != 90_000 || firstRoundMS != 900_000 {
+		t.Fatalf("partial configuration reset environment policy: %d/%d/%d", maxEnv, leaseMS, firstRoundMS)
 	}
 
 	isErr, output = callAutoConfigTool(t, configure, `{"run_state":"start"}`)
@@ -213,6 +215,8 @@ func TestAutoMainRejectsInvalidConfigurationWithoutChangingStoredValues(t *testi
 		`{"server":"missing"}`,
 		`{"container_capacity":-1}`,
 		`{"container_lease_seconds":-1}`,
+		`{"first_round_minutes":-1}`,
+		`{"first_round_minutes":1441}`,
 		`{"auto_max_challenges":0}`,
 		`{"auto_max_challenges":1000}`,
 	} {
@@ -233,6 +237,24 @@ func TestAutoMainRejectsInvalidConfigurationWithoutChangingStoredValues(t *testi
 		if maxAfter != maxBefore || leaseAfter != leaseBefore {
 			t.Fatalf("invalid configuration %s changed environment policy", input)
 		}
+	}
+}
+
+func TestAutoCommandReceivesContainerExtensionTool(t *testing.T) {
+	r, _ := openAutoConfigRuntime(t)
+	has := func(role project.Session) bool {
+		for _, candidate := range r.RoleTools(r.Engine, role) {
+			if candidate.Name() == "request_container_extension" {
+				return true
+			}
+		}
+		return false
+	}
+	if !has(project.Session{ID: "command-fixture", Role: "command"}) {
+		t.Fatal("Command did not receive request_container_extension")
+	}
+	if has(project.Session{ID: "triage-fixture", Role: "triage"}) {
+		t.Fatal("Triage unexpectedly received the Command-only extension tool")
 	}
 }
 

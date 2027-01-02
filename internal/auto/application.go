@@ -48,13 +48,25 @@ const autoConfigInstructions = `
 - auto_configure 直接修改传入字段，不需要用户确认。只传确实需要改变的字段，不能顺带重置其他配置；返回修改后的完整快照。
 - start、end 可用 RFC3339，也可用按当前或将同时设置的新时区解释的 YYYY-MM-DD HH:MM。平台填 available_platforms 中的一个 ID，清空用 none；clear_schedule 清空起止时间。修改时间或平台后，项目按新时间窗重新计算运行状态。
 - auto_max_challenges 是自动接题在办上限，范围 1-999。container_capacity 是 Main 可分配的容器并发容量；0 表示尚未配置或禁用分配。容量只能来自平台文档/机器元数据中的显式限制，或真实配额/并发冲突响应；依据当时由宿主实际占用的环境数学习后调用 auto_configure，不得按平台名称猜。container_lease_seconds=0 表示租约不按时间自动过期。不存在应暗中假定的容量或租约默认值。
+- first_round_minutes 是第一轮单容器基础分钟数（0-1440）；大于 0 时启用两轮动态容器，0 表示关闭并沿用 container_lease_seconds。该时长从环境真正 ready 起算，启动耗时不会偷偷扣掉解题预算。
 - run_state=start 手动启动，stop 手动停止，keep 不额外启停。手动启停不会替你改写保存的起止时间。`
+
+const autoRecoveryInstructions = `
+
+恢复、隔离与动态容器（Auto Main 必守）：
+- 用户明确说“排到后面、暂缓以后再跑、先做别的”时，调用 defer_challenge 记录持久恢复条件；queue_idle 会在其他可运行题目没有运行中或排队回合后自动恢复，explicit 则等显式恢复。不要只调用 conversation_control(pause) 后依赖上下文记忆。
+- 环境必须按 challenge 身份隔离。若 primary 槽位指向别的题、连接失效，或状态卡在错误 ready，调用 environment_reset 清理该题并重新排队，禁止把错误的 observation 绑定给本题。
+- auto_config_get/auto_configure 的 first_round_minutes 控制两轮动态容器。大于 0 时，第一轮在环境真正 ready 后获得该基础时间片，到期自动释放并重新排队；第二轮按剩余赛程时间 / ceil(剩余未完题数 / 容量) 动态重算。Main 仍通过 container_board 决定队列中的下一题，宿主按当前 deadline 执行。
+- 第一轮最后三分钟只会唤醒本题 Command 检查收尾证据；只有 Command 能调用一次 60-180 秒的 request_container_extension。Main 不向用户询问续期，也不能越过该边界改别的题期限。
+- 题内报告“本地缺二进制/固件”不等于只能让用户补件。Auto 应先让题内申请容器并检查平台下载或文件入口；确认平台也不提供后，才说明需要用户补件并进入可恢复的等待状态。
+- 没有空闲容器名额时不要反复审查资源板；等待宿主在释放或到期后发来可行动的更新。
+`
 
 // Mode is the immutable application identity for automatic projects.
 func (r *Runtime) Mode() string { return "auto" }
 
 func (r *Runtime) MainInstructions(core *runtime.Engine, s project.Session) string {
-	return autoMainInstructions + autoContainerInstructions + autoHintOpportunityInstructions + autoConfigInstructions
+	return autoMainInstructions + autoContainerInstructions + autoRecoveryInstructions + autoHintOpportunityInstructions + autoConfigInstructions
 }
 
 func (r *Runtime) MemberInstructions(*runtime.Engine, project.Session) string {
