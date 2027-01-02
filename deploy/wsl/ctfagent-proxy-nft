@@ -1,0 +1,56 @@
+#!/bin/sh
+set -eu
+
+TABLE="ctfagent_nat"
+NFT="${NFT:-/usr/sbin/nft}"
+REDSOCKS_PORT="${CTFAGENT_REDSOCKS_PORT:-12345}"
+BYPASS_MARK="${CTFAGENT_PROXY_BYPASS_MARK:-0x43444656}"
+
+remove_table() {
+	if "$NFT" list table ip "$TABLE" >/dev/null 2>&1; then
+		"$NFT" delete table ip "$TABLE"
+	fi
+}
+
+case "${1:-}" in
+	up)
+		remove_table
+		local_ip="${CTFAGENT_REDSOCKS_TARGET:-}"
+		if [ -z "$local_ip" ]; then
+			# WSL assigns 10.255.255.254 to loopback for its resolver proxy.
+			# Unlike eth* addresses it is stable when the mirrored network
+			# rebuilds, and DNAT to it still reaches redsocks on this host.
+			local_ip="$(ip -4 -o addr show dev lo 2>/dev/null | awk '$4 ~ /^10\.255\.255\.254\// {sub(/\/.*/, "", $4); print $4; exit}')"
+		fi
+		if [ -z "$local_ip" ]; then
+			local_ip="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i=1; i<=NF; i++) if ($i=="src") {print $(i+1); exit}}')"
+		fi
+		if [ -z "$local_ip" ]; then
+			echo "cannot determine a local WSL address for redsocks" >&2
+			exit 1
+		fi
+		"$NFT" add table ip "$TABLE"
+		"$NFT" 'add chain ip ctfagent_nat output { type nat hook output priority -100; policy accept; }'
+		# Loopback traffic includes the SOCKS5 upstream itself. Marked sockets
+		# belong to OpenVPN used by Automatic projects and must stay on their
+		# VPN route. Private ranges also stay direct for LAN/VPN targets.
+		"$NFT" add rule ip "$TABLE" output oifname "lo" return
+		"$NFT" add rule ip "$TABLE" output meta mark "$BYPASS_MARK" counter return
+		for cidr in \
+			0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 \
+			169.254.0.0/16 172.16.0.0/12 192.0.0.0/24 \
+			192.168.0.0/16 198.18.0.0/15 198.51.100.0/24 \
+			203.0.113.0/24 224.0.0.0/4 240.0.0.0/4
+		do
+			"$NFT" add rule ip "$TABLE" output ip daddr "$cidr" return
+		done
+		"$NFT" add rule ip "$TABLE" output meta l4proto tcp counter dnat to "$local_ip:$REDSOCKS_PORT"
+		;;
+	down)
+		remove_table
+		;;
+	*)
+		echo "usage: $0 up|down" >&2
+		exit 2
+		;;
+esac

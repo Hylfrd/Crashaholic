@@ -141,6 +141,66 @@ LANG = "C.UTF-8"
 	}
 }
 
+func TestCommandInjectsCommandScopedProxy(t *testing.T) {
+	root := t.TempDir()
+	project := filepath.Join(root, "project")
+	work := filepath.Join(project, "work", "session")
+	r := &Runtime{
+		Vars: map[string]string{
+			"NO_PROXY": "internal.invalid",
+			"no_proxy": "internal.invalid",
+		},
+		Path:  []string{"/bin", "/usr/bin"},
+		Shell: "/bin/sh",
+	}
+	scope := Scope{
+		ProjectDir: project,
+		WorkDir:    work,
+		SessionID:  "proxy-session",
+		Proxy:      "http://127.0.0.1:10808",
+	}
+	cmd, err := r.Command(t.Context(), scope, "/bin/sh", "-c", "true")
+	if err != nil {
+		t.Fatal(err)
+	}
+	values := make(map[string]string, len(cmd.Env))
+	for _, entry := range cmd.Env {
+		key, value, ok := strings.Cut(entry, "=")
+		if ok {
+			values[key] = value
+		}
+	}
+	for _, key := range []string{"HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"} {
+		if values[key] != "http://127.0.0.1:10808" {
+			t.Fatalf("%s=%q env=%v", key, values[key], cmd.Env)
+		}
+	}
+	if values["NO_PROXY"] != "internal.invalid" || values["no_proxy"] != "internal.invalid" {
+		t.Fatalf("configured NO_PROXY was overwritten: %v", cmd.Env)
+	}
+
+	r.Vars = nil
+	scope.Proxy = "socks5://127.0.0.1:1080"
+	cmd, err = r.Command(t.Context(), scope, "/bin/sh", "-c", "true")
+	if err != nil {
+		t.Fatal(err)
+	}
+	values = make(map[string]string, len(cmd.Env))
+	for _, entry := range cmd.Env {
+		key, value, ok := strings.Cut(entry, "=")
+		if ok {
+			values[key] = value
+		}
+	}
+	if values["ALL_PROXY"] != "socks5h://127.0.0.1:1080" || !strings.Contains(values["NO_PROXY"], "10.0.0.0/8") {
+		t.Fatalf("socks proxy env=%v", cmd.Env)
+	}
+	scope.Proxy = "socks4://127.0.0.1:1080"
+	if _, err := r.Command(t.Context(), scope, "/bin/sh", "-c", "true"); err == nil {
+		t.Fatal("unsupported proxy scheme was accepted")
+	}
+}
+
 func TestLoadRejectsLegacyAndEscapingManifests(t *testing.T) {
 	if _, err := Load(t.TempDir(), ""); err == nil {
 		t.Fatal("empty runtime accepted")
@@ -402,5 +462,57 @@ await capture(process.argv[3]);
 	}
 	if err := r.RemoveSessionScratch(project, scope.SessionID); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestBundledProxyIntegration(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux sandbox integration")
+	}
+	root := os.Getenv("CTFAGENT_BUNDLED_ENV_ROOT")
+	proxy := strings.TrimSpace(os.Getenv("CTFAGENT_TEST_PROXY"))
+	target := strings.TrimSpace(os.Getenv("CTFAGENT_TEST_URL"))
+	if root == "" || proxy == "" || target == "" {
+		t.Skip("set CTFAGENT_BUNDLED_ENV_ROOT, CTFAGENT_TEST_PROXY and CTFAGENT_TEST_URL")
+	}
+	r, err := Load(root, "environment/linux-amd64")
+	if err != nil {
+		t.Fatal(err)
+	}
+	project := filepath.Join(t.TempDir(), "proxy-project")
+	work := filepath.Join(project, "work")
+	if err := os.MkdirAll(work, 0700); err != nil {
+		t.Fatal(err)
+	}
+	scope := Scope{
+		ProjectDir: project,
+		WorkDir:    work,
+		SessionID:  "proxy-integration",
+		Proxy:      proxy,
+	}
+	script := `
+set -eu
+test "$HTTPS_PROXY" = "$2"
+test "$https_proxy" = "$2"
+test "$ALL_PROXY" = "$2"
+case ",$NO_PROXY," in
+  *,127.0.0.1,*) ;;
+  *) echo "missing loopback NO_PROXY" >&2; exit 1 ;;
+esac
+python3 -c 'import sys,urllib.request; urllib.request.urlopen(sys.argv[1], timeout=25).read(64)' "$1"
+curl -fsSL --max-time 25 "$1" | head -c 64 >/dev/null
+printf proxy-integration-ok
+`
+	cmd, err := r.Command(t.Context(), scope, "/bin/bash", "--noprofile", "--norc", "-c", script, "proxy-check", target, proxy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &output, &output
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("bundled proxy integration: %v: %s", err, output.String())
+	}
+	if !strings.Contains(output.String(), "proxy-integration-ok") {
+		t.Fatalf("proxy integration output=%q", output.String())
 	}
 }

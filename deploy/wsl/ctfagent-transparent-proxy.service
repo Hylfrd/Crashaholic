@@ -1,0 +1,14 @@
+[Unit]
+Description=Route project public TCP through redsocks without touching marked VPN sockets
+After=network-online.target redsocks.service
+Requires=redsocks.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/libexec/ctfagent-proxy-nft up
+ExecStop=/usr/local/libexec/ctfagent-proxy-nft down
+
+[Install]
+WantedBy=multi-user.target

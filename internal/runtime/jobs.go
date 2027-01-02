@@ -163,6 +163,7 @@ func (r *Engine) launch(call context.Context, s project.Session, shell, command 
 	cmd, err := tools.Runtime.Command(ctx, environment.Scope{
 		ProjectDir: r.P.Dir, WorkDir: session.WorkDir,
 		SourceDir: session.SourceDir, SharedDir: session.SharedDir, SessionID: session.ID,
+		Proxy: r.sandboxProxy(),
 	}, shell, shellArgs(shell, command)...)
 	if err != nil {
 		cancel()

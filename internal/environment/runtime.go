@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -74,6 +75,9 @@ type Scope struct {
 	SourceDir  string
 	SharedDir  string
 	SessionID  string
+	// Proxy is an optional command-scoped outbound proxy. It is applied only
+	// to this child environment; the service and VPN processes never inherit it.
+	Proxy string
 }
 
 // Load reads a manifest from dataRoot/configured and validates every
@@ -353,6 +357,10 @@ func (r *Runtime) Resolve(command string) string {
 
 // Env builds a complete allowlisted environment for non-sandboxed test hosts.
 func (r *Runtime) Env(workDir, sourceDir, sharedDir string) []string {
+	return sortedEnvironment(r.environmentValues(workDir, sourceDir, sharedDir))
+}
+
+func (r *Runtime) environmentValues(workDir, sourceDir, sharedDir string) map[string]string {
 	home := filepath.Join(workDir, ".home")
 	tmp := filepath.Join(workDir, ".tmp")
 	cache := filepath.Join(workDir, ".cache")
@@ -372,10 +380,10 @@ func (r *Runtime) Env(workDir, sourceDir, sharedDir string) []string {
 	if sharedDir != "" {
 		values["CTF_SHARED_DIR"] = sharedDir
 	}
-	return sortedEnvironment(values)
+	return values
 }
 
-func (r *Runtime) sandboxEnv(scope Scope) []string {
+func (r *Runtime) sandboxEnv(scope Scope) ([]string, error) {
 	values := make(map[string]string, len(r.Vars)+16)
 	for key, value := range r.Vars {
 		values[key] = value
@@ -396,7 +404,50 @@ func (r *Runtime) sandboxEnv(scope Scope) []string {
 	if scope.SharedDir != "" {
 		values["CTF_SHARED_DIR"] = scope.SharedDir
 	}
-	return sortedEnvironment(values)
+	if err := applyScopeProxy(values, scope.Proxy); err != nil {
+		return nil, err
+	}
+	return sortedEnvironment(values), nil
+}
+
+const defaultNoProxy = "localhost,127.0.0.0/8,::1,10.0.0.0/8,100.64.0.0/10,169.254.0.0/16,172.16.0.0/12,192.168.0.0/16,198.18.0.0/15,fc00::/7,fe80::/10"
+
+// applyScopeProxy adds conventional proxy variables without inheriting any
+// host environment. NO_PROXY keeps loopback and private/VPN networks on their
+// direct routes so a public egress proxy cannot capture private targets.
+func applyScopeProxy(values map[string]string, raw string) error {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" ||
+		u.Path != "" && u.Path != "/" {
+		return errors.New("proxy address must be an HTTP(S) or SOCKS5 URL without credentials")
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" && scheme != "socks5" && scheme != "socks5h" {
+		return errors.New("proxy address must use http, https, socks5 or socks5h")
+	}
+	value := u.String()
+	all := value
+	if scheme == "socks5" {
+		remoteDNS := *u
+		remoteDNS.Scheme = "socks5h"
+		all = remoteDNS.String()
+	}
+	values["HTTP_PROXY"], values["http_proxy"] = value, value
+	values["HTTPS_PROXY"], values["https_proxy"] = value, value
+	values["ALL_PROXY"], values["all_proxy"] = all, all
+	noProxy := strings.TrimSpace(values["NO_PROXY"])
+	if noProxy == "" {
+		noProxy = strings.TrimSpace(values["no_proxy"])
+	}
+	if noProxy == "" {
+		noProxy = defaultNoProxy
+	}
+	values["NO_PROXY"], values["no_proxy"] = noProxy, noProxy
+	return nil
 }
 
 func sortedEnvironment(values map[string]string) []string {
@@ -562,7 +613,11 @@ func (r *Runtime) Command(ctx context.Context, scope Scope, executable string, a
 		}
 		cmd := exec.CommandContext(ctx, executable, args...)
 		cmd.Dir = workDir
-		cmd.Env = r.Env(workDir, scope.SourceDir, scope.SharedDir)
+		values := r.environmentValues(workDir, scope.SourceDir, scope.SharedDir)
+		if err := applyScopeProxy(values, scope.Proxy); err != nil {
+			return nil, err
+		}
+		cmd.Env = sortedEnvironment(values)
 		return cmd, nil
 	}
 	if !r.validSandboxExecutable(executable) {
@@ -638,7 +693,10 @@ func (r *Runtime) Command(ctx context.Context, scope Scope, executable string, a
 	// Bubblewrap receives only the runtime's allowlisted environment, never the
 	// supervisor's model keys, contest credentials, or global desktop-library
 	// overrides.
-	cmd.Env = r.sandboxEnv(scope)
+	cmd.Env, err = r.sandboxEnv(scope)
+	if err != nil {
+		return nil, err
+	}
 	return cmd, nil
 }
 

@@ -18,6 +18,10 @@ import (
 const (
 	maxLogBytes       = 512 << 10
 	processStopWindow = 5 * time.Second
+	// ProxyBypassMark is applied to OpenVPN's own sockets. The WSL
+	// transparent-proxy nft rules return this mark before redirecting public
+	// TCP, so Automatic VPN traffic never enters redsocks.
+	ProxyBypassMark = "0x43444656"
 )
 
 var (
@@ -176,7 +180,7 @@ func (m *Manager) Start() (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
-	cmd := exec.Command(executable, "--cd", m.dir, "--config", m.configPath, "--script-security", "0")
+	cmd := exec.Command(executable, openVPNArgs(m.dir, m.configPath)...)
 	cmd.Dir = m.dir
 	cmd.Env = secureenv.Sanitize(os.Environ())
 	if libraryDir != "" {
@@ -213,6 +217,15 @@ func (m *Manager) Start() (Status, error) {
 	status.PID = pid
 	status.Diagnostic = "OpenVPN process started; waiting for tunnel initialization"
 	return status, nil
+}
+
+func openVPNArgs(dir, configPath string) []string {
+	return []string{
+		"--cd", dir,
+		"--config", configPath,
+		"--script-security", "0",
+		"--mark", ProxyBypassMark,
+	}
 }
 
 // resolveExecutable prefers the OpenVPN build shipped beside the project data

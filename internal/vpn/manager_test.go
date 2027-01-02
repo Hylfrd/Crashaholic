@@ -135,3 +135,15 @@ func TestManagerResolvesProjectBundledOpenVPN(t *testing.T) {
 		t.Fatalf("bundled executable path=%q library=%q err=%v", path, libDir, err)
 	}
 }
+
+func TestOpenVPNBypassesTransparentPublicProxy(t *testing.T) {
+	args := strings.Join(openVPNArgs("/project/vpn", "/project/vpn/config.ovpn"), " ")
+	for _, want := range []string{
+		"--script-security 0",
+		"--mark " + ProxyBypassMark,
+	} {
+		if !strings.Contains(args, want) {
+			t.Fatalf("OpenVPN arguments missing %q: %s", want, args)
+		}
+	}
+}
