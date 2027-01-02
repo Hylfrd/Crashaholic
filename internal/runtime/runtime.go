@@ -7,7 +7,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"net/http"
 	"sync"
 	"time"
 
@@ -34,18 +33,17 @@ type Application interface {
 type ApplicationFactory func(*Engine) Application
 
 type Engine struct {
-	P                 *project.Project
-	Config            settings.Config
-	vpn               *vpnmanager.Manager
-	run               Runner
-	app               Application
-	ctx               context.Context
-	cancel            context.CancelCauseFunc
-	mu                sync.Mutex
-	usageMu           sync.Mutex
-	routeMu           sync.Mutex
-	webFetches        singleflight.Group
-	platformDiscovery singleflight.Group
+	P          *project.Project
+	Config     settings.Config
+	vpn        *vpnmanager.Manager
+	run        Runner
+	app        Application
+	ctx        context.Context
+	cancel     context.CancelCauseFunc
+	mu         sync.Mutex
+	usageMu    sync.Mutex
+	routeMu    sync.Mutex
+	webFetches singleflight.Group
 	// One writer per Session, even if new messages arrive during a tool call.
 	active              map[string]runningTurn
 	jobs                map[string]*shellTask
@@ -54,7 +52,6 @@ type Engine struct {
 	network             chan struct{}
 	eventWake           chan struct{}
 	platformWake        chan struct{}
-	platformHealthProbe func(context.Context, *http.Client) error
 	wg                  sync.WaitGroup
 	paused              bool
 	managed             bool
@@ -279,7 +276,7 @@ func openRuntime(parent context.Context, p *project.Project, c settings.Config, 
 		run = agent.RunLocal
 	}
 	ctx, cancel := context.WithCancelCause(parent)
-	r := &Engine{P: p, Config: c, vpn: vpnmanager.Open(p.Dir), run: run, ctx: ctx, cancel: cancel, active: map[string]runningTurn{}, wake: make(chan struct{}, 1), network: make(chan struct{}, 1), eventWake: make(chan struct{}, 1), platformWake: make(chan struct{}, 1), platformHealthProbe: probeTSecBenchVPN}
+	r := &Engine{P: p, Config: c, vpn: vpnmanager.Open(p.Dir), run: run, ctx: ctx, cancel: cancel, active: map[string]runningTurn{}, wake: make(chan struct{}, 1), network: make(chan struct{}, 1), eventWake: make(chan struct{}, 1), platformWake: make(chan struct{}, 1)}
 	if err := r.initializeModelRoutes(); err != nil {
 		cancel(err)
 		return nil, err
