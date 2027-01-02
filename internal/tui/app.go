@@ -51,6 +51,25 @@ type app struct {
 	note                           string
 	hits                           []hit
 	w, h                           int
+	refreshing                     bool
+	refreshCh                      chan refreshData
+	lastAutoRefresh                time.Time
+}
+
+type refreshRequest struct {
+	backend            *backend
+	topicID, sessionID string
+	expand             bool
+	fold               map[int64]bool
+}
+
+type refreshData struct {
+	backend          *backend
+	board            board
+	selected, member int
+	lines            []line
+	progress         turnProgress
+	err              error
 }
 
 type hit struct {
@@ -69,7 +88,7 @@ func Run(ctx context.Context, cfg settings.Config) error {
 	defer s.Fini()
 	s.EnableMouse(tcell.MouseDragEvents)
 	s.EnablePaste()
-	a := &app{ctx: ctx, cfg: cfg, screen: s, clip: make(chan clipResult, 1), action: make(chan actionResult, 1)}
+	a := &app{ctx: ctx, cfg: cfg, screen: s, clip: make(chan clipResult, 1), action: make(chan actionResult, 1), refreshCh: make(chan refreshData, 1)}
 	defer a.close()
 	defer a.resetComposer()
 	a.list()
@@ -79,7 +98,7 @@ func Run(ctx context.Context, cfg settings.Config) error {
 	go s.ChannelEvents(events, done)
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
-	animation := time.NewTicker(125 * time.Millisecond)
+	animation := time.NewTicker(250 * time.Millisecond)
 	defer animation.Stop()
 	var skipPaste bool
 	a.draw()
@@ -132,6 +151,9 @@ func Run(ctx context.Context, cfg settings.Config) error {
 			}
 		case result := <-a.prefs.pending:
 			a.modelResponse(result)
+		case data := <-a.refreshCh:
+			a.refreshing = false
+			a.applyRefresh(data)
 		case <-tick.C:
 			// The terminal owns uncommitted IME text and does not send a
 			// composition-start event. Avoid moving its cursor on timer ticks.
@@ -146,11 +168,14 @@ func Run(ctx context.Context, cfg settings.Config) error {
 				}
 				break
 			}
-			previous, lines, note, progress := a.board, a.lines, a.note, a.progress
-			a.refresh()
-			if note == a.note && progress == a.progress && reflect.DeepEqual(previous, a.board) && reflect.DeepEqual(lines, a.lines) && a.panelOptions == nil {
+			if a.refreshing || time.Since(a.lastAutoRefresh) < 2*time.Second {
 				continue
 			}
+			a.lastAutoRefresh = time.Now()
+			a.refreshing = true
+			req := a.captureRefresh()
+			go func() { a.refreshCh <- a.fetchRefresh(req) }()
+			continue
 		case ev, ok := <-events:
 			if !ok {
 				return nil
@@ -248,17 +273,81 @@ func (a *app) current() (topic, session) {
 }
 
 func (a *app) refresh() {
+	a.applyRefresh(a.fetchRefresh(a.captureRefresh()))
+}
+
+func (a *app) captureRefresh() refreshRequest {
+	req := refreshRequest{backend: a.backend, expand: a.expandMessages}
+	if a.backend == nil {
+		return req
+	}
+	t, s := a.current()
+	req.topicID, req.sessionID = t.ID, s.ID
+	if len(a.messageFold) > 0 {
+		req.fold = make(map[int64]bool, len(a.messageFold))
+		for key, value := range a.messageFold {
+			req.fold[key] = value
+		}
+	}
+	return req
+}
+
+func (a *app) fetchRefresh(req refreshRequest) refreshData {
+	data := refreshData{backend: req.backend, selected: -1, member: -1}
+	if req.backend == nil {
+		return data
+	}
+	raw, err := req.backend.snapshot()
+	if err != nil {
+		data.err = err
+		return data
+	}
+	data.board = grouped(raw)
+	data.selected, data.member = 0, 0
+	for i, row := range data.board.Topics {
+		if row.ID != req.topicID {
+			continue
+		}
+		data.selected = i
+		if i > 0 {
+			data.member = -1
+		}
+		for j, member := range row.Sessions {
+			if member.ID == req.sessionID {
+				data.member = j
+			}
+		}
+		break
+	}
+	if data.selected < 0 || data.selected >= len(data.board.Topics) {
+		return data
+	}
+	topic := data.board.Topics[data.selected]
+	if data.member < 0 || data.member >= len(topic.Sessions) {
+		return data
+	}
+	session := topic.Sessions[data.member]
+	if session.ID == "" {
+		return data
+	}
+	data.lines, data.progress, err = req.backend.history(session.ID, session.Override, data.board, req.expand, req.fold)
+	data.err = err
+	return data
+}
+
+func (a *app) applyRefresh(data refreshData) {
 	if a.backend == nil {
 		return
 	}
-	t, s := a.current()
-	b, err := a.backend.snapshot()
-	if err != nil {
+	if data.backend != a.backend {
+		return
+	}
+	if data.err != nil {
 		a.disconnected = true
 		a.board.Phase = "连接中断"
 		a.note = "状态暂不可用，正在重新连接。Esc 返回首页"
 		if len(a.board.Topics) == 0 {
-			a.note = err.Error()
+			a.note = data.err.Error()
 		}
 		return
 	}
@@ -266,23 +355,12 @@ func (a *app) refresh() {
 		a.note = "后台已连接"
 		a.disconnected = false
 	}
-	a.board = grouped(b)
-	a.selected, a.member = 0, 0
-	for i, row := range a.board.Topics {
-		if row.ID == t.ID {
-			a.selected = i
-			if i > 0 {
-				a.member = -1
-			}
-			for j, m := range row.Sessions {
-				if m.ID == s.ID {
-					a.member = j
-				}
-			}
-			break
-		}
+	a.board = data.board
+	a.selected, a.member = data.selected, data.member
+	if a.selected < 0 {
+		a.selected, a.member = 0, 0
 	}
-	a.read()
+	a.lines, a.progress, a.preview = data.lines, data.progress, nil
 }
 
 func (a *app) read() {
