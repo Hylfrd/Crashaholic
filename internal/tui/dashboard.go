@@ -69,6 +69,8 @@ func flagState(t topic) (string, tcell.Color) {
 		return "已发现", mint
 	case "REJECTED":
 		return "未通过", red
+	case "RETRYABLE":
+		return "等待环境后重试", gold
 	case "UNKNOWN":
 		if t.Reviewable {
 			return "待 Main 复核", gold

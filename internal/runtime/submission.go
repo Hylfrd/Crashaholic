@@ -540,7 +540,7 @@ func (r *Engine) submitFlagAvailable() bool {
 
 func (r *Engine) submitFlagTool(s project.Session) tool.CoreTool {
 	return ctxSpec("submit_flag",
-		"提交本题候选 Flag 并核验平台回执。优先传 report_flag 返回的 flag_id；解题角色也可只传 value，由宿主先登记再去重。Engine 使用 Main 绑定的当前平台提交接口，单题只发送一次，保存完整回执并更新 ACCEPTED/REJECTED/DUPLICATE/ERROR/UNKNOWN。除 ERROR 在配置或工具修复后由 Main 明确重投外，其他状态不要再次提交。",
+		"提交本题候选 Flag 并核验平台回执。优先传 report_flag 返回的 flag_id；解题角色也可只传 value，由宿主先登记再去重。Engine 使用 Main 绑定的当前平台提交接口并保存完整回执。Auto 题需要运行时，若环境已停止会返回 ENVIRONMENT_REQUIRED 且不发送；若平台在环境不活跃时错误地返回否定，结果会保存为 RETRYABLE，环境恢复后可按同一 flag_id 重试。ACCEPTED/REJECTED/DUPLICATE/SUBMITTING/UNKNOWN 是缓存状态，不会再次发送。",
 		[]field{
 			{name: "flag_id", optional: true, description: "report_flag 返回的候选编号。"},
 			{name: "value", optional: true, description: "尚未登记过的原始候选值；已登记候选请改用 flag_id。"},
@@ -611,6 +611,10 @@ func (r *Engine) submitFlag(ctx context.Context, s project.Session, a args) (any
 	if !r.live(o.Server) {
 		return nil, errors.New("项目已暂停、未运行或平台绑定已变更，未发送提交")
 	}
+	envBefore := r.submissionEnvironmentStatus(f.ChallengeID, c.Version)
+	if envBefore.Required && !envBefore.Ready {
+		return submissionEnvironmentRequired(f, envBefore), nil
+	}
 	payload, rawArgs, err := buildSubmissionArguments(binding, c, f.Value)
 	if err != nil {
 		return nil, err
@@ -660,6 +664,10 @@ func (r *Engine) submitFlag(ctx context.Context, s project.Session, a args) (any
 	if !r.live(o.Server) {
 		return nil, errors.New("项目已暂停或平台绑定已变更，未发送提交")
 	}
+	envAtSend := r.submissionEnvironmentStatus(f.ChallengeID, c.Version)
+	if envAtSend.Required && !envAtSend.Ready {
+		return submissionEnvironmentRequired(f, envAtSend), nil
+	}
 	// SetFlagStatus checks the previous state and current revision in one
 	// transaction. Only the caller that entered SUBMITTING may send.
 	if err := r.P.SetFlagStatus(f.ID, "SUBMITTING", "controlled flag submission"); err != nil {
@@ -697,12 +705,24 @@ func (r *Engine) submitFlag(ctx context.Context, s project.Session, a args) (any
 		ref = index.add(binding.Method, rawArgs, text, data)
 	}
 	status, evidence := binding.interpret(data, isError)
+	envAfter := r.submissionEnvironmentStatus(f.ChallengeID, c.Version)
+	retryableEnvironment := envBefore.Required && status == "REJECTED" &&
+		(!envBefore.Ready || !envAfter.Ready)
+	if retryableEnvironment {
+		status = flagStatusRetryable
+	}
 	receipt := contest.Receipt{
 		Status: strings.ToLower(status), Feedback: submissionFeedback(data, text), Evidence: evidence,
 		ObservationRef: ref,
 	}
+	if retryableEnvironment {
+		receipt.Unresolved = submissionEnvironmentRetryNote(envBefore, envAfter)
+		receipt.ReviewedBy = "runtime:environment-gate"
+	}
 	if status != "UNKNOWN" {
-		receipt.ReviewedBy = "runtime:binding"
+		if receipt.ReviewedBy == "" {
+			receipt.ReviewedBy = "runtime:binding"
+		}
 	}
 	progressData, _ := data.(map[string]any)
 	return r.finishSubmission(f, receipt, progressData)
@@ -719,6 +739,11 @@ func (r *Engine) finishSubmission(f project.Flag, receipt contest.Receipt, data 
 	pulse(r.network)
 	out := submissionState(f, false)
 	out["submitted"] = receipt.Unresolved == ""
+	if strings.EqualFold(receipt.Status, flagStatusRetryable) {
+		out["retryable"] = true
+		out["reason"] = "environment_inactive"
+		out["submitted"] = true
+	}
 	if progress, progressErr := r.P.FlagProgress(f.ChallengeID, challengeVersion(r, f.ChallengeID)); progressErr == nil {
 		out["progress"] = progress
 	}
@@ -990,8 +1015,15 @@ func submissionFeedback(data any, text string) string {
 }
 
 func submissionState(f project.Flag, duplicate bool) map[string]any {
+	status := strings.ToUpper(f.Status)
+	// A cached ACCEPTED candidate is already solved, so replaying it is a
+	// duplicate in the same sense as the platform's duplicate response.
+	// Cached REJECTED/RETRYABLE calls are only local cache hits and must not
+	// masquerade as platform duplicates.
+	reportedDuplicate := duplicate && (status == "ACCEPTED" || status == "DUPLICATE")
 	out := map[string]any{
-		"flag_id": f.ID, "challenge_id": f.ChallengeID, "status": strings.ToUpper(f.Status), "duplicate": duplicate,
+		"flag_id": f.ID, "challenge_id": f.ChallengeID, "status": status,
+		"duplicate": reportedDuplicate, "cached": duplicate,
 	}
 	var receipt contest.Receipt
 	if json.Unmarshal([]byte(f.Receipt), &receipt) == nil {
@@ -1006,6 +1038,84 @@ func submissionState(f project.Flag, duplicate bool) map[string]any {
 		}
 	}
 	return out
+}
+
+const flagStatusRetryable = "RETRYABLE"
+
+type submissionEnvironment struct {
+	Required bool
+	Ready    bool
+	State    string
+	LeaseID  string
+}
+
+// submissionEnvironmentStatus derives whether a platform submission needs a
+// live automatic-project environment. A stale primary slot is deliberately
+// insufficient after a lease has existed: only a current ready request and
+// active lease prove that the instance was not stopped.
+func (r *Engine) submissionEnvironmentStatus(challengeID string, version int) submissionEnvironment {
+	if r == nil || r.P == nil || r.P.Info.Mode != "auto" || challengeID == "" {
+		return submissionEnvironment{Ready: true}
+	}
+	var expected int
+	var state, leaseID string
+	err := r.P.DB.QueryRow(`SELECT expected,state,lease_id FROM challenge_environment
+ WHERE challenge_id=? AND version=?`, challengeID, version).Scan(&expected, &state, &leaseID)
+	if errors.Is(err, sql.ErrNoRows) || expected == 0 {
+		return submissionEnvironment{Ready: true}
+	}
+	if err != nil {
+		return submissionEnvironment{Required: true, Ready: false, State: "unknown"}
+	}
+	env := submissionEnvironment{Required: true, State: state, LeaseID: leaseID}
+	var active, total int
+	if err := r.P.DB.QueryRow(`SELECT
+ coalesce(sum(CASE WHEN state='active' THEN 1 ELSE 0 END),0),count(*)
+ FROM environment_leases WHERE challenge_id=? AND version=?`, challengeID, version).Scan(&active, &total); err != nil {
+		return env
+	}
+	if state == "ready" && leaseID != "" && active > 0 {
+		env.Ready = true
+		return env
+	}
+	// Inline environments registered before managed leases existed have no
+	// lease history. Permit them only while their primary slot is ready.
+	if total == 0 && state == "ready" {
+		var slotReady int
+		if err := r.P.DB.QueryRow(`SELECT count(*) FROM environment_slots
+ WHERE challenge_id=? AND slot='primary' AND state='ready'`, challengeID).Scan(&slotReady); err == nil && slotReady > 0 {
+			env.Ready = true
+		}
+	}
+	return env
+}
+
+func submissionEnvironmentRequired(f project.Flag, env submissionEnvironment) map[string]any {
+	message := "Auto 题目的平台实例当前未处于可提交状态；未向平台发送 Flag。请先恢复该题容器环境，再使用同一 flag_id 重试。"
+	return map[string]any{
+		"flag_id": f.ID, "challenge_id": f.ChallengeID,
+		"status": "ENVIRONMENT_REQUIRED", "submitted": false,
+		"environment_state": env.State, "lease_id": env.LeaseID,
+		"message": message,
+	}
+}
+
+func submissionEnvironmentRetryNote(before, after submissionEnvironment) string {
+	return fmt.Sprintf("平台返回否定判定时题目环境不处于 ready/active（提交前：%s，返回后：%s）；这不是可靠的 Flag 否定证据，已保存为可重试候选。恢复运行环境后可按同一 flag_id 重试。",
+		submissionEnvironmentLabel(before), submissionEnvironmentLabel(after))
+}
+
+func submissionEnvironmentLabel(env submissionEnvironment) string {
+	if !env.Required {
+		return "no-environment-requirement"
+	}
+	if env.Ready {
+		return "ready/active"
+	}
+	if env.State == "" {
+		return "inactive"
+	}
+	return env.State
 }
 
 func (r *Engine) askMainToBindSubmission(f project.Flag, c project.Challenge, server string) error {
