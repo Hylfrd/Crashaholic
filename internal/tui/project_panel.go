@@ -153,8 +153,8 @@ func (p *projectPanel) apply(value string) error {
 	v := strings.TrimSpace(value)
 	if p.row == projectAutoLimit {
 		n, err := strconv.Atoi(v)
-		if err != nil || n < 1 || n > 20 {
-			return fmt.Errorf("请输入 1 到 20 之间的整数")
+		if err != nil || n < 1 || n > autop.MaxAutoChallenges {
+			return fmt.Errorf("请输入 1 到 %d 之间的整数", autop.MaxAutoChallenges)
 		}
 		p.autoMax = n
 		return nil

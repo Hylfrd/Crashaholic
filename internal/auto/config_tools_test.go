@@ -108,7 +108,7 @@ func TestAutoMainConfiguresProjectWithoutResettingOtherFields(t *testing.T) {
 		"web_search":"true",
 		"gpt_helper":"false",
 		"gemini_helper":"false",
-		"auto_max_challenges":7,
+		"auto_max_challenges":999,
 		"container_capacity":3,
 		"container_lease_seconds":90,
 		"run_state":"keep"
@@ -143,7 +143,7 @@ func TestAutoMainConfiguresProjectWithoutResettingOtherFields(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if policy.MaxActiveChallenges != 7 {
+	if policy.MaxActiveChallenges != MaxAutoChallenges {
 		t.Fatalf("auto admission policy = %+v", policy)
 	}
 
@@ -214,6 +214,7 @@ func TestAutoMainRejectsInvalidConfigurationWithoutChangingStoredValues(t *testi
 		`{"container_capacity":-1}`,
 		`{"container_lease_seconds":-1}`,
 		`{"auto_max_challenges":0}`,
+		`{"auto_max_challenges":1000}`,
 	} {
 		if isErr, _ := callAutoConfigTool(t, configure, input); !isErr {
 			t.Fatalf("invalid configuration was accepted: %s", input)
@@ -232,6 +233,25 @@ func TestAutoMainRejectsInvalidConfigurationWithoutChangingStoredValues(t *testi
 		if maxAfter != maxBefore || leaseAfter != leaseBefore {
 			t.Fatalf("invalid configuration %s changed environment policy", input)
 		}
+	}
+}
+
+func TestAutoPolicyAcceptsMaximum999AndRejectsOutOfRangeValues(t *testing.T) {
+	r, _ := openAutoConfigRuntime(t)
+	if _, err := r.SetAutoMaxActive(MaxAutoChallenges); err != nil {
+		t.Fatalf("maximum auto admission limit was rejected: %v", err)
+	}
+	for _, value := range []int{0, MaxAutoChallenges + 1} {
+		if _, err := r.SetAutoMaxActive(value); err == nil {
+			t.Fatalf("out-of-range auto admission limit was accepted: %d", value)
+		}
+	}
+	policy, err := readPolicy(r.P.DB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if policy.MaxActiveChallenges != MaxAutoChallenges {
+		t.Fatalf("rejected policy changed stored limit to %d", policy.MaxActiveChallenges)
 	}
 }
 

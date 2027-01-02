@@ -6,10 +6,14 @@ package auto
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/Hylfrd/Crashaholic/internal/dbschema"
 )
+
+// MaxAutoChallenges is the largest number of challenges Auto may admit at once.
+const MaxAutoChallenges = 999
 
 const autoSchema = `
 CREATE TABLE IF NOT EXISTS auto_policy(
@@ -90,8 +94,8 @@ func readPolicy(db *sql.DB) (Policy, error) {
 }
 
 func writePolicy(db *sql.DB, maxActive int) (Policy, error) {
-	if maxActive < 1 || maxActive > 20 {
-		return Policy{}, errors.New("max active challenges must be between 1 and 20")
+	if maxActive < 1 || maxActive > MaxAutoChallenges {
+		return Policy{}, fmt.Errorf("max active challenges must be between 1 and %d", MaxAutoChallenges)
 	}
 	now := time.Now().UnixMilli()
 	if _, err := db.Exec(`UPDATE auto_policy SET max_active_challenges=?,updated_ms=? WHERE id=1`, maxActive, now); err != nil {

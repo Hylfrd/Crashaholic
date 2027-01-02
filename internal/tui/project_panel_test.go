@@ -154,13 +154,13 @@ func TestProjectSettingsAutomaticLimitOnlyForAutomaticProjects(t *testing.T) {
 	if got := len(autoPanel.fields()); got != 7 {
 		t.Fatalf("automatic project fields = %d, want 7", got)
 	}
-	if err := autoPanel.apply("12"); err != nil || autoPanel.autoMax != 12 {
+	if err := autoPanel.apply("999"); err != nil || autoPanel.autoMax != 999 {
 		t.Fatalf("apply automatic limit: max=%d err=%v", autoPanel.autoMax, err)
 	}
 	if err := autoPanel.apply("0"); err == nil {
 		t.Fatal("zero automatic limit was accepted")
 	}
-	if err := autoPanel.apply("21"); err == nil {
+	if err := autoPanel.apply("1000"); err == nil {
 		t.Fatal("oversized automatic limit was accepted")
 	}
 	manualPanel := &projectPanel{mode: "manual", autoMax: 0}

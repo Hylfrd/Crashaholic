@@ -2,6 +2,7 @@ package auto
 
 import (
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -31,7 +32,7 @@ func (r *Runtime) configTools(core *runtime.Engine) []tool.CoreTool {
 				runtime.OptionalChoiceField("web_search", "可选：true/false。", "true", "false"),
 				runtime.OptionalChoiceField("gpt_helper", "可选：true/false。", "true", "false"),
 				runtime.OptionalChoiceField("gemini_helper", "可选：true/false。", "true", "false"),
-				runtime.IntegerField("auto_max_challenges", "可选：自动接题在办上限，1-20。", 1, 20, true),
+				runtime.IntegerField("auto_max_challenges", fmt.Sprintf("可选：自动接题在办上限，1-%d。", MaxAutoChallenges), 1, MaxAutoChallenges, true),
 				runtime.IntegerField("container_capacity", "可选：容器并发容量；0 表示尚未配置/禁用分配。", 0, 9_007_199_254_740_991, true),
 				runtime.IntegerField("container_lease_seconds", "可选：容器租约秒数；0 表示不按时间自动过期。", 0, 9_007_199_254_740_991, true),
 				runtime.OptionalChoiceField("run_state", "可选：keep 不额外启停，start 启动，stop 停止。", "keep", "start", "stop"),
@@ -160,8 +161,8 @@ func (r *Runtime) autoConfigure(core *runtime.Engine, a runtime.ToolArgs) (any, 
 	autoMax := 0
 	if text := strings.TrimSpace(a["auto_max_challenges"]); text != "" {
 		autoMax, err = strconv.Atoi(text)
-		if err != nil || autoMax < 1 || autoMax > 20 {
-			return nil, errors.New("auto_max_challenges 必须在 1-20")
+		if err != nil || autoMax < 1 || autoMax > MaxAutoChallenges {
+			return nil, fmt.Errorf("auto_max_challenges 必须在 1-%d", MaxAutoChallenges)
 		}
 	}
 	maxEnv, leaseMS, err := core.EnvironmentPolicy()
