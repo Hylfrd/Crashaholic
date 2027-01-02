@@ -1,0 +1,49 @@
+schema_version: 1
+id: "knowledge:{{stable-slug}}"
+kind: knowledge
+title: "{{concept-or-claim-title}}"
+summary: "{{one-sentence-retrieval-description}}"
+status: draft
+
+index:
+  canonical_keys:
+    - "{{stable-protocol-algorithm-or-standard-name}}"
+  aliases: []
+  keywords: []
+  tags: []
+  languages:
+    - "{{BCP47-language-tag}}"
+  applies_to:
+    - product: "{{optional-product-or-context}}"
+      versions: []
+      platforms: []
+
+knowledge:
+  definition: "{{concise-definition-or-empty-if-not-definitional}}"
+  statements:
+    - id: k1
+      text: "{{one-atomic-claim}}" # Keep one independently verifiable claim here.
+      scope: "{{where-or-when-this-claim-holds}}"
+      qualifiers: []
+  prerequisites: []
+  model:
+    description: "{{state-machine-formula-model-or-empty}}"
+    formula: ""
+  distinctions: []
+  examples: []
+  non_examples: []
+  common_misconceptions: []
+
+relations: []
+# - type: related
+#   target: "knowledge:{{other-slug}}"
+#   note: "{{why-the-records-are-related}}"
+
+evidence:
+  - supports:
+      - knowledge.statements.k1
+    source_id: "source:{{source-id}}"
+    locator:
+      kind: "{{page|section|line|byte|json_pointer|url_fragment}}"
+      value: "{{exact-location}}"
+    quote: "{{short-exact-supporting-text}}"

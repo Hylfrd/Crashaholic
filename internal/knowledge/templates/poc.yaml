@@ -1,0 +1,72 @@
+schema_version: 1
+id: "poc:{{stable-slug}}"
+kind: poc
+title: "{{implementation-or-experiment-title}}"
+summary: "{{what-this-proof-of-concept-demonstrates-in-one-sentence}}"
+status: draft
+
+index:
+  canonical_keys:
+    - "{{optional-vulnerability-id-or-technique-label}}"
+  aliases: []
+  keywords: []
+  tags: []
+  languages:
+    - "{{source-or-implementation-language}}"
+  applies_to:
+    - product: "{{target-product-or-environment}}"
+      versions: []
+      platforms: []
+
+poc:
+  targets:
+    - kind: vulnerability
+      id: "vulnerability:{{canonical-id}}"
+      role: implements
+  environment:
+    operating_systems: []
+    runtimes: []
+    dependencies: []
+  artifacts:
+    - name: "{{filename}}"
+      role: "{{entry|library|payload|configuration|fixture|evidence}}"
+      media_type: "{{IANA-media-type}}"
+      sha256: "{{lowercase-sha256}}"
+      size_bytes: 0
+      storage_key: "sha256/{{lowercase-sha256}}"
+  invocation:
+    command: |-
+      {{command-template-without-real-target-values}}
+    arguments: []
+  expected_observations:
+    - "{{observable-evidence-that-does-not-imply-a-successful-attack}}"
+  limitations: []
+  false_positives: []
+  verification:
+    level: unverified # unverified | static_validated | locally_reproduced | source_reported
+    note: ""
+  execution:
+    run_policy: manual_only # never_auto | manual_only | sandbox_after_explicit_approval
+    network: unknown # never | optional | required | unknown
+    privilege: unknown # none | user | elevated | unknown
+    destructive: unknown
+    side_effects: []
+
+relations: []
+# - type: uses
+#   target: "skill:{{supporting-skill-slug}}"
+#   note: "{{what-the-skill-provides}}"
+
+evidence:
+  - supports:
+      - poc.expected_observations
+      - poc.verification
+    source_id: "source:{{source-id}}"
+    locator:
+      kind: "{{page|section|line|byte|json_pointer|url_fragment}}"
+      value: "{{exact-location}}"
+    quote: "{{short-exact-supporting-text}}"
+
+# PoC code and binaries are immutable artifacts, not inline trusted tool code.
+# Default run_policy is manual_only; importing or retrieving this record must
+# never execute it automatically.
