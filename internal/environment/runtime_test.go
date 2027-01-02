@@ -496,7 +496,7 @@ test "$HTTPS_PROXY" = "$2"
 test "$https_proxy" = "$2"
 test "$ALL_PROXY" = "$2"
 case ",$NO_PROXY," in
-  *,127.0.0.1,*) ;;
+  *,127.0.0.0/8,*|*,127.0.0.1,*) ;;
   *) echo "missing loopback NO_PROXY" >&2; exit 1 ;;
 esac
 python3 -c 'import sys,urllib.request; urllib.request.urlopen(sys.argv[1], timeout=25).read(64)' "$1"
