@@ -101,6 +101,24 @@ func (r *Engine) platformEventsLoop() {
 			}
 			if kind == settings.AccessAPI || kind == settings.AccessSDK {
 				if _, configured, profileErr := r.platformProfile(opts.Server); profileErr != nil || !configured {
+					discovered := false
+					var discoveryErr error
+					if kind == settings.AccessAPI {
+						discovered, discoveryErr = r.ensureDiscoveredAPIPlatform(r.ctx, opts.Server)
+						if discovered {
+							backoff = time.Second
+							continue
+						}
+						if discoveryErr != nil {
+							closeClient()
+							_ = r.recordPlatformSyncError(opts.Server, discoveryErr)
+							if !waitPlatformBackoff(r.ctx, backoff) {
+								return
+							}
+							backoff = min(backoff*2, 30*time.Second)
+							continue
+						}
+					}
 					closeClient()
 					_ = r.enqueueProfileSetup(opts.Server)
 					cause := profileErr
@@ -149,6 +167,21 @@ func (r *Engine) platformEventsLoop() {
 						return
 					}
 					backoff = time.Second
+					continue
+				}
+			}
+			if r.requiresBenchmarkVPN(opts.Server) {
+				probeClient, probeErr := probeHTTPClient(r.Config)
+				if probeErr == nil && r.platformHealthProbe != nil {
+					probeErr = r.platformHealthProbe(r.ctx, probeClient)
+				}
+				if probeErr != nil {
+					closeClient()
+					_ = r.recordPlatformSyncError(opts.Server, probeErr)
+					if !waitPlatformBackoff(r.ctx, backoff) {
+						return
+					}
+					backoff = min(backoff*2, 30*time.Second)
 					continue
 				}
 			}

@@ -101,6 +101,11 @@ func (r *Engine) openPlatform(ctx context.Context, server string) (platformSessi
 	if err != nil {
 		return nil, err
 	}
+	if kind == settings.AccessAPI {
+		if _, err := r.ensureDiscoveredAPIPlatform(ctx, server); err != nil {
+			return nil, err
+		}
+	}
 	profile, ok, err := r.platformProfile(server)
 	if err != nil {
 		return nil, err
